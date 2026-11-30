@@ -4,7 +4,11 @@ const PAIRS = Object.freeze({
   LTCUSD: "LTC/USD", XRPUSD: "XRP/USD"
 });
 const DERIV = Object.freeze({STEP_INDEX:"stpRNG", US30:"OTC_DJI", XAUUSD:"frxXAUUSD"});
-const TF = 300;
+const TF = 300; // retained for inactive Kraken M5 parser
+export const FOCUS = Object.freeze({
+  STEP_INDEX:Object.freeze([300]), US30:Object.freeze([300]), XAUUSD:Object.freeze([300,900])
+});
+export function allowedFocus(symbol,tf){return FOCUS[symbol]?.includes(tf)===true;}
 const LIMIT = 48;
 
 export function parseKraken(payload, pair, now, last = null) {
@@ -39,7 +43,7 @@ export function parseKraken(payload, pair, now, last = null) {
 }
 
 // Public Deriv Options history only; no authentication or trading operations.
-async function derivRequest(symbol) {
+async function derivRequest(symbol,tf) {
   const res = await fetch("https://api.derivws.com/trading/v1/options/ws/public", {
     headers:{Upgrade:"websocket"},redirect:"error",signal:AbortSignal.timeout(12000)
   });
@@ -66,14 +70,15 @@ async function derivRequest(symbol) {
     try {
       ws.accept();
       ws.send(JSON.stringify({ticks_history:symbol,style:"candles",end:"latest",
-        granularity:TF,count:LIMIT+2,req_id:1}));
+        granularity:tf,count:LIMIT+2,req_id:1}));
     } catch(e){finish(e);}
   });
 }
 
-export function parseDeriv(payload,symbol,now,last=null,continuous=false) {
+export function parseDeriv(payload,symbol,now,last=null,continuous=false,tf=300) {
+  if(tf!==300&&tf!==900)throw new Error("TIMEFRAME_INVALID");
   if(payload?.error || payload?.msg_type!=="candles" || payload.req_id!==1 ||
-      payload.echo_req?.ticks_history!==symbol || Number(payload.echo_req?.granularity)!==TF ||
+      payload.echo_req?.ticks_history!==symbol || Number(payload.echo_req?.granularity)!==tf ||
       !Array.isArray(payload.candles) || !payload.candles.length || payload.candles.length>LIMIT+2)
     throw new Error("PROVIDER_RESPONSE_INVALID");
   let previous=0;
@@ -83,16 +88,16 @@ export function parseDeriv(payload,symbol,now,last=null,continuous=false) {
     if(raw.some(v=>v===null||v===""||!["string","number"].includes(typeof v)))
       throw new Error("INVALID_CANDLE");
     const [t,o,h,l,c]=raw.map(Number);
-    if(!Number.isSafeInteger(t)||t<=previous||t<=0||t%TF||
+    if(!Number.isSafeInteger(t)||t<=previous||t<=0||t%tf||
         ![o,h,l,c].every(Number.isFinite)||l<=0||h<Math.max(o,c)||l>Math.min(o,c)||h<l)
       throw new Error("INVALID_CANDLE");
     previous=t;
-    if(t+TF<=now&&(last===null||t>last))rows.push([t,o,h,l,c,null]);
+    if(t+tf<=now&&(last===null||t>last))rows.push([t,o,h,l,c,null]);
   }
   const selected=last===null?rows.slice(-LIMIT):rows.slice(0,LIMIT);
   let prior=last,gap=false;
   for(const row of selected){
-    if(prior!==null&&row[0]!==prior+TF)gap=true;
+    if(prior!==null&&row[0]!==prior+tf)gap=true;
     prior=row[0];
   }
   if(gap&&continuous)throw new Error("HISTORY_GAP");
@@ -104,18 +109,19 @@ async function collectOne(env) {
   const db = env.RESEARCH_DB;
   const now = Math.floor(Date.now()/1000);
   const market = await db.prepare(`
-    SELECT m.symbol, m.provider, m.provider_symbol, c.last_candle_epoch
+    SELECT m.symbol, m.provider, m.provider_symbol, m.timeframe_seconds, c.last_candle_epoch
     FROM quorum_markets m LEFT JOIN quorum_collectors c
       ON c.symbol=m.symbol AND c.provider=m.provider
       AND c.timeframe_seconds=m.timeframe_seconds
     WHERE m.enabled=1 AND m.provider='DERIV_PUBLIC'
-      AND m.symbol IN ('STEP_INDEX','US30','XAUUSD')
-      AND m.timeframe_seconds=300
-    ORDER BY COALESCE(c.last_attempt_at,0),m.symbol LIMIT 1
+      AND ((m.symbol IN ('STEP_INDEX','US30') AND m.timeframe_seconds=300)
+        OR (m.symbol='XAUUSD' AND m.timeframe_seconds IN (300,900)))
+    ORDER BY COALESCE(c.last_attempt_at,0),m.symbol,m.timeframe_seconds LIMIT 1
   `).first();
   if (!market) return;
   const symbol=market.symbol, pair=DERIV[symbol];
-  const key=[symbol,market.provider,TF];
+  const tf=market.timeframe_seconds;
+  const key=[symbol,market.provider,tf];
   await db.prepare(`
     INSERT INTO quorum_collectors
       (symbol,provider,timeframe_seconds,last_attempt_at,status)
@@ -124,10 +130,10 @@ async function collectOne(env) {
     DO UPDATE SET last_attempt_at=excluded.last_attempt_at,status='COLLECTING'
   `).bind(...key,now).run();
   try {
-    if (!pair || pair!==market.provider_symbol) throw new Error("MARKET_MAPPING_INVALID");
+    if (!pair || pair!==market.provider_symbol || !allowedFocus(symbol,tf)) throw new Error("MARKET_MAPPING_INVALID");
     const last=market.last_candle_epoch ?? null;
-    const payload=await derivRequest(pair);
-    const {candles,gap}=parseDeriv(payload,pair,now,last,symbol==="STEP_INDEX");
+    const payload=await derivRequest(pair,tf);
+    const {candles,gap}=parseDeriv(payload,pair,now,last,symbol==="STEP_INDEX",tf);
     if (!candles.length && last===null) throw new Error("NO_CLOSED_CANDLES");
     const latest=candles.at(-1)?.[0] ?? last;
     const statements=[];
@@ -141,11 +147,11 @@ async function collectOne(env) {
       `).bind(...chunk.flatMap(row=>[...key,...row])));
     }
     const status=gap?"SESSION_GAP_UNVERIFIED":
-      now-(latest+TF)>900?"STALE_OR_MARKET_CLOSED_UNVERIFIED":"ONLINE";
+      now-(latest+tf)>Math.max(900,3*tf)?"STALE_OR_MARKET_CLOSED_UNVERIFIED":"ONLINE";
     if(gap) statements.push(db.prepare(`
       INSERT INTO quorum_system_events(event_type,component,severity,message)
       VALUES ('CANDLE_GAP',?,'WARNING','Session-market gap requires calendar validation')
-    `).bind(symbol));
+    `).bind(symbol+":"+tf));
     statements.push(db.prepare(`
       UPDATE quorum_collectors
       SET last_candle_epoch=MAX(COALESCE(last_candle_epoch,0),?),
@@ -162,7 +168,7 @@ async function collectOne(env) {
       UPDATE quorum_collectors SET status=?,failure_count=failure_count+1
       WHERE symbol=? AND provider=? AND timeframe_seconds=?
     `).bind(status,...key).run();
-    console.warn("Quorum collector blocked",symbol,status);
+    console.warn("Quorum collector blocked",symbol,tf,status);
   }
 }
 
@@ -176,7 +182,8 @@ export default {
       const r=await env.RESEARCH_DB.prepare("SELECT 1 AS connected").first();
       if (r?.connected!==1) throw new Error("DB");
       return Response.json({application:"Quorum AI",environment:"CLOUD",worker_status:"ONLINE",
-        database_status:"CONNECTED",collector:"DERIV_FOCUS_HANDLER_INSTALLED",
+        database_status:"CONNECTED",collector:"DERIV_FOCUS_M5_M15_HANDLER_INSTALLED",
+        version:"cloud-focus-v3",focus:FOCUS,
         research_engine:"PENDING",continuous_learning:"PENDING",trading_enabled:false},{headers});
     } catch {
       return Response.json({application:"Quorum AI",database_status:"CONNECTION_FAILED",
