@@ -1,3 +1,4 @@
+import {ctraderRoute} from "./ctrader.mjs";
 // Quorum cloud V5: bounded research, frozen forward trials, private dashboard.
 const PAIRS = Object.freeze({
   BTCUSD: "BTC/USD", ETHUSD: "ETH/USD",
@@ -487,6 +488,7 @@ async function offlineResearch(db,now){
 export default {
   async fetch(request, env, ctx) {
     const path = new URL(request.url).pathname;
+    if(path.startsWith("/api/ctrader/")){const ct=await ctraderRoute(request,env,ctx,authorizeOwnerRequest);return ct??new Response("Not found",{status:404});}
     if (request.method!=="GET") return new Response("Method not allowed",{status:405});
     if (path==="/api/research") {
       if (!await authorizeOwnerRequest(request,env,ctx)) return Response.json({error:"OWNER_AUTH_REQUIRED"},{status:403,headers:{"Cache-Control":"no-store"}});
@@ -506,7 +508,7 @@ export default {
       if (r?.connected!==1) throw new Error("DB");
       return Response.json({application:"Quorum AI",environment:"CLOUD",worker_status:"ONLINE",
         database_status:"CONNECTED",collector:"DERIV_FOCUS_M5_M15_HANDLER_INSTALLED",
-        version:"cloud-focus-v10.2",focus:FOCUS,dashboard:"/dashboard",
+        version:"cloud-focus-v11",focus:FOCUS,dashboard:"/dashboard",
         research_engine:"INSTALLED_NOT_ACCEPTED",continuous_learning:"PROSPECTIVE_EVIDENCE_REQUIRED",trading_enabled:false},{headers});
     } catch {
       return Response.json({application:"Quorum AI",database_status:"CONNECTION_FAILED",
