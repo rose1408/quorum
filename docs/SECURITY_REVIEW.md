@@ -26,3 +26,9 @@ permissions protect the DB and manifests. Keep all local data outside Git.
 - Strategy comparisons are research-only; no operational promotion.
 
 Do not merge or deploy until appropriate acceptance and owner authorization.
+
+Subsequent hardening: v3 candidates require candle openings strictly after the
+recorded creation time, and externally supplied paper outcomes must include an
+opening time after freeze. Earlier lineages are retained but not reused for v3
+prospective learning. A local SQLite online backup command now checks integrity
+and refuses overwrite; restore drills and Windows host validation remain open.

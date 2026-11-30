@@ -129,3 +129,10 @@ costs. Local use: python -m quorum.public_verify kraken_spot (or deriv_public).
 Optional monetary_paper manifest fields: currency, risk_fraction,
 adverse_price_buffer, fees_per_lot, remaining_budget. Estimates are persisted only
 for available MT5 terminal-confirmed proposals; never execution-authorized.
+
+V3 learning lineages intentionally exclude pre-freeze historical backfill from
+forward evidence and virtual paper accounts. Prior research is retained but not
+used in this lineage. External paper JSON rows now require opened and closed
+UTC epoch seconds (opened strictly after candidate creation and dataset cutoff).
+Back up each local DB separately: python -m quorum.backup quorum.sqlite3 research-data/backup.sqlite3
+The destination must not exist and the parent directory must already exist.

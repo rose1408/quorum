@@ -5,6 +5,7 @@ import json
 from .agents import MarketObserver,make_strategy
 from .agents.strategy_analyst import Context
 from .paper import new_account,advance,marked_equity
+from .provenance import prospective_start
 
 MATCH_BARS=1000
 MIN_TRADES=20
@@ -19,10 +20,10 @@ def run_lifecycle(db,symbol,policy,candles,profile,news,equity,now):
     costs=profile.costs
     if profile.news_multiplier>1:
         costs=costs.with_news([e.ts for e in news if e.impact>=2],profile.news_multiplier,profile.news_window_s)
-    records=db.execute("SELECT id,bars,evidence FROM research WHERE symbol=? AND policy=? ORDER BY id",
+    records=db.execute("SELECT id,bars,evidence,created FROM research WHERE symbol=? AND policy=? ORDER BY id",
                        (symbol,policy)).fetchall()
     qualified=[]
-    for ident,bars,raw in records:
+    for ident,bars,raw,created in records:
         e=json.loads(raw)
         if not e.get("exam_passed") or not e.get("family"):
             continue
@@ -34,7 +35,10 @@ def run_lifecycle(db,symbol,policy,candles,profile,news,equity,now):
             return lambda h:strategy.signal(symbol,h,observer)
         signal=signal_for(e)
         row=db.execute("SELECT state FROM virtual_accounts WHERE candidate_id=?",(ident,)).fetchone()
-        state=json.loads(row[0]) if row else new_account(equity,bars)
+        start=prospective_start(candles,bars,created)
+        if start>=len(candles):
+            continue
+        state=json.loads(row[0]) if row else new_account(equity,start)
         baseline=next((v["metrics"]["expectancy_r"] for v in e.get("exam",[]) if v["agent"]=="validator" and v.get("metrics")),None)
         for trade in advance(state,candles,signal,costs,baseline=baseline):
             db.execute("INSERT OR IGNORE INTO virtual_trades VALUES(?,?,?,?)",(ident,trade["opened"],trade["closed"],encode(trade)))
@@ -43,7 +47,7 @@ def run_lifecycle(db,symbol,policy,candles,profile,news,equity,now):
             db.execute("INSERT OR IGNORE INTO suspended_candidates VALUES(?,?,?)",(ident,now,"virtual paper drift or drawdown"))
             continue
         forward=db.execute("SELECT evidence FROM forward_evidence WHERE candidate_id=? ORDER BY rowid DESC LIMIT 1",(ident,)).fetchone()
-        if forward and json.loads(forward[0]).get("status")=="candidate_for_review":
+        if forward and json.loads(forward[0]).get("prospective") and json.loads(forward[0]).get("status")=="candidate_for_review":
             qualified.append((ident,bars,e,signal_for))
     row=db.execute("SELECT candidate_id FROM research_champions WHERE symbol=? AND policy=?",(symbol,policy)).fetchone()
     champ=next((x for x in qualified if row and x[0]==row[0]),None)

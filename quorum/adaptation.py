@@ -39,7 +39,7 @@ def prior_observations(db, symbol, policy):
     out = []
     for a,b in rows:
         candidate, forward = json.loads(a), json.loads(b)
-        if "observed_at" in forward:
+        if forward.get("prospective") and "observed_at" in forward:
             out.append((candidate["family"], forward["start"], forward["end"], forward["adjusted_r"],
                         forward["status"], forward["observed_at"]))
     return out

@@ -21,6 +21,7 @@ from .scan import analyze_symbol
 from .types import Vote
 from .adaptation import choose_grids, prior_observations
 from .agents.strategy_lab import DEFAULT_GRIDS
+from .provenance import prospective_start
 
 
 def canonical(value):
@@ -73,6 +74,11 @@ def connect(path):
             PRIMARY KEY(symbol,policy));
         CREATE TABLE IF NOT EXISTS monetary_estimates (
             candidate_id INTEGER PRIMARY KEY,evidence TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS paper_provenance (
+            symbol TEXT NOT NULL,candidate_id INTEGER NOT NULL,trade_id TEXT NOT NULL,opened INTEGER NOT NULL,
+            PRIMARY KEY(symbol,candidate_id,trade_id));
+        CREATE INDEX IF NOT EXISTS research_lineage ON research(symbol,policy,id);
+        CREATE INDEX IF NOT EXISTS paper_candidate_closed ON paper_outcomes(candidate_id,closed);
         CREATE TABLE IF NOT EXISTS errors (
             created INTEGER NOT NULL, symbol TEXT NOT NULL, message TEXT NOT NULL);
     """)
@@ -98,7 +104,8 @@ def profile_from(spec):
 
 
 def run_market(db, spec, root, equity, now=None):
-    now = int(time.time()) if now is None else now
+    real_clock = now is None
+    now = int(time.time()) if real_clock else now
     symbol = spec["symbol"]
     profile = profile_from(spec)
     instrument = None
@@ -138,7 +145,7 @@ def run_market(db, spec, root, equity, now=None):
         raise ValueError("XAU news profile requires a calendar")
     # Cost/context changes start a new experiment lineage.
     policy = hashlib.sha256(canonical({"spec": spec, "profile": asdict(profile), "equity": equity,
-                                       "engine": "learning-v2"}).encode()).hexdigest()
+                                       "engine": "learning-v3-prospective"}).encode()).hexdigest()
     digest = fingerprint(candles)
     from .agents.flow_analyst import FlowAnalyst
     flow = FlowAnalyst().analyze(symbol,candles,MarketObserver(quality=quality))
@@ -170,9 +177,9 @@ def run_market(db, spec, root, equity, now=None):
             raise ValueError("historical calendar revised; version the source")
         if len(candles) <= bars or fingerprint(candles[:bars]) != old_digest:
             raise ValueError("history revised or truncated; start a new explicitly versioned source")
-    cohort = db.execute("SELECT id,digest,bars,evidence FROM research WHERE symbol=? AND policy=? ORDER BY id",
+    cohort = db.execute("SELECT id,digest,bars,evidence,created FROM research WHERE symbol=? AND policy=? ORDER BY id",
                         (symbol, policy)).fetchall()
-    for ident, old_digest, bars, raw in cohort:
+    for ident, old_digest, bars, raw, created in cohort:
         old = json.loads(raw)
         if not (old.get("family") and old.get("exam_passed")):
             continue
@@ -184,7 +191,8 @@ def run_market(db, spec, root, equity, now=None):
                           (ident,)).fetchone()
         if last and json.loads(last[0]).get("trades", 0) >= 30:
             continue  # freeze the first completed forward evaluation
-        if len(candles) - bars < 100:
+        start=prospective_start(candles,bars,created)
+        if len(candles) - start < 100:
             continue
         if old.get("family"):
             context = Context(profile.tz_offset_hours, profile.day_start_hour, tuple(news))
@@ -193,11 +201,11 @@ def run_market(db, spec, root, equity, now=None):
             costs = profile.costs
             if profile.news_multiplier > 1:
                 costs = costs.with_news([e.ts for e in news if e.impact >= 2], profile.news_multiplier, profile.news_window_s)
-            trades = simulate_detail(candles, lambda h: strategy.signal(symbol, h, observer), bars, None, costs)
+            trades = simulate_detail(candles, lambda h: strategy.signal(symbol, h, observer), start, None, costs)
             # Lock the first 30 completed trades and their exact evaluation end.
             trades = trades[:30]
             end = trades[-1].exit + 1 if len(trades) == 30 else len(candles)
-            adjusted = drift_adjusted_r(trades, candles, bars, end)
+            adjusted = drift_adjusted_r(trades, candles, start, end)
             from .agents.skeptic import Skeptic
             verdict = Skeptic(min_trades=30).assess(adjusted)
             net = expectancy([t.r for t in trades])
@@ -205,7 +213,8 @@ def run_market(db, spec, root, equity, now=None):
             if len(trades) >= 30:
                 status = "candidate_for_review" if net > 0 and verdict.vote == Vote.APPROVE else "rejected_forward"
             evidence = {"trades": len(trades), "expectancy_r": net,
-                        "adjusted_r": expectancy(adjusted), "start": candles[bars].ts,
+                        "adjusted_r": expectancy(adjusted), "start": candles[start].ts,
+                        "prospective":True,"candidate_created":created,
                         "end": candles[end-1].ts + profile.timeframe_s, "observed_at": now,
                         "status": status, "skeptic": asdict(verdict)}
             db.execute("INSERT OR IGNORE INTO forward_evidence VALUES(?,?,?)",
@@ -231,10 +240,12 @@ def run_market(db, spec, root, equity, now=None):
                 "reason": analysis.decision.reason, "status": "research_only", "orders_enabled": False,
                 "adaptation": adaptation, "holdout_start": cutoff,
                 "holdout_kind": "rolling_exploratory", "monetary_sizing_verified": False,
+                "engine":"learning-v3-prospective",
                 "cutoff": candles[-1].ts + profile.timeframe_s,
                 "news_prefix": [asdict(e) for e in news]}
     cur = db.execute("INSERT INTO research(symbol,policy,digest,bars,cutoff,created,evidence) VALUES(?,?,?,?,?,?,?)",
-               (symbol, policy, digest, len(candles), candles[-1].ts + profile.timeframe_s, now, canonical(evidence)))
+               (symbol, policy, digest, len(candles), candles[-1].ts + profile.timeframe_s,
+                int(time.time()) if real_clock else now, canonical(evidence)))
     proposal= getattr(analysis.decision,"proposal",None)
     if instrument is not None and proposal is not None and spec.get("monetary_paper"):
         from .instruments import model_lots
@@ -259,18 +270,25 @@ def import_paper(db, path):
     with db:
         for row in rows:
             symbol, ident, trade_id = row["symbol"], row["candidate_id"], row["trade_id"]
-            closed, net, slip = row["closed"], row["net_r"], row["slippage_r"]
+            opened,closed,net,slip = row["opened"],row["closed"],row["net_r"],row["slippage_r"]
             if (not isinstance(trade_id, str) or not trade_id or not isinstance(closed, int)
-                    or closed > time.time() or not all(math.isfinite(v) for v in (net, slip))):
+                    or not isinstance(opened,int) or not 0<opened<closed<=time.time()
+                    or not all(math.isfinite(v) for v in (net, slip))):
                 raise ValueError("invalid paper outcome")
-            candidate = db.execute("SELECT cutoff,evidence FROM research WHERE id=? AND symbol=?", (ident, symbol)).fetchone()
-            if not candidate or closed <= candidate[0] or not json.loads(candidate[1]).get("exam_passed"):
+            candidate = db.execute("SELECT cutoff,evidence,created FROM research WHERE id=? AND symbol=?", (ident, symbol)).fetchone()
+            if (not candidate or opened<=max(candidate[0],candidate[2])
+                    or not json.loads(candidate[1]).get("exam_passed")):
                 raise ValueError("paper outcome is not linked to a qualified candidate")
             values = (symbol, ident, trade_id, closed, net, slip)
             old = db.execute("SELECT * FROM paper_outcomes WHERE symbol=? AND candidate_id=? AND trade_id=?",
                              values[:3]).fetchone()
             if old and tuple(old) != values:
                 raise ValueError("paper outcome revision refused")
+            provenance=db.execute("SELECT opened FROM paper_provenance WHERE symbol=? AND candidate_id=? AND trade_id=?",
+                                  values[:3]).fetchone()
+            if provenance and provenance[0]!=opened:
+                raise ValueError("paper opening time revision refused")
+            db.execute("INSERT OR IGNORE INTO paper_provenance VALUES(?,?,?,?)",(*values[:3],opened))
             db.execute("INSERT OR IGNORE INTO paper_outcomes VALUES(?,?,?,?,?,?)", values)
             if paper_status(db, ident)["halt"]:
                 db.execute("INSERT OR IGNORE INTO suspended_candidates VALUES(?,?,?)",
@@ -278,7 +296,7 @@ def import_paper(db, path):
 
 
 def paper_status(db, candidate_id):
-    rows = db.execute("SELECT net_r,slippage_r FROM paper_outcomes WHERE candidate_id=? ORDER BY closed DESC,trade_id LIMIT 30",
+    rows = db.execute("SELECT p.net_r,p.slippage_r FROM paper_outcomes p JOIN paper_provenance q USING(symbol,candidate_id,trade_id) WHERE p.candidate_id=? ORDER BY p.closed DESC,p.trade_id LIMIT 30",
                       (candidate_id,)).fetchall()
     avg = expectancy([r[0] for r in rows])
     slip = expectancy([r[1] for r in rows])

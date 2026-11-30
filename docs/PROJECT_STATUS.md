@@ -31,3 +31,11 @@ complete feature-level dashboard and remote security are not yet accepted.
 Public-data verification workflow added for Kraken and Deriv, explicitly
 historical replay only; actual prospective performance and broker cost evidence
 remain mandatory acceptance gates. Source-level security review in SECURITY_REVIEW.md.
+
+Verified checkpoint 7ee643d: 193 unit tests and 15 evaluations passed on
+Python 3.10 and 3.12. Public data workflow run 46351700306 succeeded on 60c4a05:
+Kraken BTCUSD reported 720 closed candles; Deriv Step Index reported 999.
+Two research replays each; zero forward observations/virtual trades in that run.
+Costs were hypothetical; no prospective performance or profitability verified.
+V3 now excludes backfilled candles predating candidate creation from prospective
+learning and paper simulation. Backup command and regression tests added.

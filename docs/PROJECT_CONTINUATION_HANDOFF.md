@@ -12,3 +12,7 @@ Integrated cycle next acceptance: inspect newest CI, verify native feeds locally
 collect sufficient real chronological history and prospective observations, validate
 MT5 contract and fee data, exercise scheduler recovery on Windows, complete UI
 features and independent security review. No real execution or deployment.
+
+Latest public-data smoke (46351700306): both feeds passed. No prospective
+observations; do not interpret historical replay as forward verification. Use
+v3 lineage and actual new bars after freeze. Recheck latest unit/system CI.
