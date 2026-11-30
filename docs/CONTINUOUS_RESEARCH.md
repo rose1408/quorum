@@ -101,3 +101,14 @@ The monetary sizing helper in instruments.py is paper-only and requires fresh
 terminal-confirmed values plus explicitly supplied fees and adverse price buffer.
 It is not yet connected to legacy scan decisions. Actual terminal verification
 must be performed locally; do not commit terminal settings or account data.
+
+## Independent virtual paper accounts and research comparisons
+Frozen candidates now receive independent virtual quote-unit accounts with
+next-open fills, conservative stop/target ordering, modeled costs, realized
+equity, open positions, durable trade rows and drift/drawdown suspension.
+These are not broker lots or external paper fills and are not portfolio results.
+The research champion is an observational baseline, not an operational strategy.
+A challenger can qualify for manual review only after both candidates are frozen
+and forward-qualified, on the same subsequent 1,000-bar interval with at least
+20 completed trades each. No automatic operational promotion. These thresholds
+are initial research policy, not a statistically validated guarantee.

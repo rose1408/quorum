@@ -61,6 +61,13 @@ def connect(path):
         CREATE TABLE IF NOT EXISTS instrument_observations (
             symbol TEXT NOT NULL, source TEXT NOT NULL, observed INTEGER NOT NULL, evidence TEXT NOT NULL,
             PRIMARY KEY(symbol,source,observed));
+        CREATE TABLE IF NOT EXISTS virtual_accounts (candidate_id INTEGER PRIMARY KEY,state TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS virtual_trades (candidate_id INTEGER NOT NULL,opened INTEGER NOT NULL,closed INTEGER NOT NULL,
+            evidence TEXT NOT NULL,PRIMARY KEY(candidate_id,opened,closed));
+        CREATE TABLE IF NOT EXISTS research_champions (symbol TEXT NOT NULL,policy TEXT NOT NULL,candidate_id INTEGER NOT NULL,
+            created INTEGER NOT NULL,PRIMARY KEY(symbol,policy));
+        CREATE TABLE IF NOT EXISTS comparisons (champion INTEGER NOT NULL,challenger INTEGER NOT NULL,evidence TEXT NOT NULL,
+            PRIMARY KEY(champion,challenger));
         CREATE TABLE IF NOT EXISTS errors (
             created INTEGER NOT NULL, symbol TEXT NOT NULL, message TEXT NOT NULL);
     """)
@@ -191,6 +198,8 @@ def run_market(db, spec, root, equity, now=None):
                         "status": status, "skeptic": asdict(verdict)}
             db.execute("INSERT OR IGNORE INTO forward_evidence VALUES(?,?,?)",
                        (ident, digest, canonical(evidence)))
+    from .lifecycle import run_lifecycle
+    run_lifecycle(db,symbol,policy,candles,profile,news,equity,now)
     # Retrain at most once per configured number of new bars, but continue
     # checking forward cohorts on every fresh input.
     retrain_bars = spec.get("retrain_bars", 288)

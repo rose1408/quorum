@@ -1,0 +1,87 @@
+"""Separate virtual accounts for frozen research candidates, not broker trading."""
+from __future__ import annotations
+
+import math
+from dataclasses import asdict
+from .backtest import Prefix, risk_of
+from .types import Side
+
+
+def new_account(equity, start):
+    if not math.isfinite(equity) or equity<=0:
+        raise ValueError("invalid simulated equity")
+    return {"initial_equity":equity,"equity":equity,"peak":equity,"drawdown":0.0,
+            "next":start,"pending":None,"position":None,"closed":0,"last_r":[],"halt":False}
+
+
+def advance(state,candles,signal,costs,end=None,baseline=None):
+    """Sequentially consume unseen bars. Signal on close, fill next open.
+    One independent virtual account per candidate; no combined portfolio claim.
+    All money is hypothetical quote-unit accounting, not broker lots.
+    """
+    end=len(candles) if end is None else end
+    events=[]
+    for i in range(state["next"],end):
+        bar=candles[i]
+        pos=state["position"]
+        if not pos and state["pending"] and not state["halt"]:
+            p=state["pending"]
+            state["pending"]=None
+            side=1 if p["side"]=="long" else -1
+            risk=side*(bar.open-p["stop"])
+            reward=side*(p["target"]-bar.open) if p["target"] is not None else None
+            if risk>0 and (reward is None or reward>0) and (p["exit_ts"] is None or bar.ts<p["exit_ts"]):
+                # Entry costs and a modest adverse buffer are modeled; gaps may exceed budget.
+                base=costs.round_trip(bar.ts)
+                budget=.01*state["equity"]
+                size=min(budget/(risk+base), state["equity"]/bar.open)
+                if size>0:
+                    pos={"entry":bar.open,"stop":p["stop"],"target":p["target"],"exit_ts":p["exit_ts"],
+                         "side":side,"size":size,"risk":risk,"base":base,"time":bar.ts}
+                    state["position"]=pos
+        if pos:
+            side=pos["side"]
+            price=None
+            if pos["exit_ts"] is not None and bar.ts>=pos["exit_ts"]:
+                price=bar.open
+            elif side==1 and bar.low<=pos["stop"]:
+                price=min(bar.open,pos["stop"])
+            elif side==-1 and bar.high>=pos["stop"]:
+                price=max(bar.open,pos["stop"])
+            elif pos["target"] is not None and ((side==1 and bar.high>=pos["target"]) or
+                                                (side==-1 and bar.low<=pos["target"])):
+                price=pos["target"]
+            if price is not None:
+                cost=pos["base"]+costs.holding_cost(pos["entry"],bar.ts-pos["time"])
+                move=side*(price-pos["entry"])-cost
+                pnl=move*pos["size"]
+                state["equity"]+=pnl
+                state["peak"]=max(state["peak"],state["equity"])
+                state["drawdown"]=max(state["drawdown"],1-state["equity"]/state["peak"])
+                net_r=move/pos["risk"]
+                state["closed"]+=1
+                state["last_r"]=(state["last_r"]+[net_r])[-30:]
+                events.append({"opened":pos["time"],"closed":bar.ts,"entry":pos["entry"],"exit":price,
+                               "size":pos["size"],"side":side,"pnl":pnl,"net_r":net_r,
+                               "equity":state["equity"],"kind":"simulated"})
+                state["position"]=None
+        if state["equity"]<=0 or state["drawdown"]>=.10:
+            state["halt"]=True
+        if baseline is not None and len(state["last_r"])>=10:
+            avg=sum(state["last_r"])/len(state["last_r"])
+            if avg<=0 or baseline-avg>.6:
+                state["halt"]=True
+        if not state["position"] and not state["halt"]:
+            p=signal(Prefix(candles,i+1))
+            if p is not None and math.isfinite(risk_of(p)) and risk_of(p)>0:
+                state["pending"]={**asdict(p),"side":p.side.value}
+        state["next"]=i+1
+    return events
+
+
+def marked_equity(state, candle, costs):
+    p=state["position"]
+    if not p:
+        return state["equity"]
+    move=p["side"]*(candle.close-p["entry"])-p["base"]-costs.holding_cost(p["entry"],candle.ts-p["time"])
+    return state["equity"]+p["size"]*move
