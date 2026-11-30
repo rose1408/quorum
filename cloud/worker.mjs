@@ -1,4 +1,4 @@
-// Quorum cloud phase 1: read-only public health; scheduled, bounded Kraken ingestion.
+// Quorum cloud V4: public dashboard shell and bounded read-only market ingestion.
 const PAIRS = Object.freeze({
   BTCUSD: "BTC/USD", ETHUSD: "ETH/USD",
   LTCUSD: "LTC/USD", XRPUSD: "XRP/USD"
@@ -118,7 +118,7 @@ async function collectOne(env) {
         OR (m.symbol='XAUUSD' AND m.timeframe_seconds IN (300,900)))
     ORDER BY COALESCE(c.last_attempt_at,0),m.symbol,m.timeframe_seconds LIMIT 1
   `).first();
-  if (!market) return;
+  if (!market) return "NO_ENABLED_STREAMS";
   const symbol=market.symbol, pair=DERIV[symbol];
   const tf=market.timeframe_seconds;
   const key=[symbol,market.provider,tf];
@@ -159,6 +159,7 @@ async function collectOne(env) {
       WHERE symbol=? AND provider=? AND timeframe_seconds=?
     `).bind(latest,now,status,...key));
     await db.batch(statements);
+    return status;
   } catch (error) {
     const known=["PROVIDER_RESPONSE_INVALID","PROVIDER_ROW_COUNT","INVALID_CANDLE",
       "HISTORY_GAP","MARKET_MAPPING_INVALID","PROVIDER_HTTP_ERROR","NO_CLOSED_CANDLES",
@@ -169,6 +170,7 @@ async function collectOne(env) {
       WHERE symbol=? AND provider=? AND timeframe_seconds=?
     `).bind(status,...key).run();
     console.warn("Quorum collector blocked",symbol,tf,status);
+    return status;
   }
 }
 
@@ -176,6 +178,12 @@ export default {
   async fetch(request, env) {
     const path = new URL(request.url).pathname;
     if (request.method!=="GET") return new Response("Method not allowed",{status:405});
+    if (path==="/dashboard") return new Response(DASHBOARD,{headers:{
+      "Content-Type":"text/html; charset=utf-8",
+      "Cache-Control":"no-store",
+      "X-Content-Type-Options":"nosniff",
+      "Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+    }});
     if (path!=="/" && path!=="/api/health") return new Response("Not found",{status:404});
     const headers={"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"};
     try {
@@ -183,7 +191,7 @@ export default {
       if (r?.connected!==1) throw new Error("DB");
       return Response.json({application:"Quorum AI",environment:"CLOUD",worker_status:"ONLINE",
         database_status:"CONNECTED",collector:"DERIV_FOCUS_M5_M15_HANDLER_INSTALLED",
-        version:"cloud-focus-v3",focus:FOCUS,
+        version:"cloud-focus-v4",focus:FOCUS,dashboard:"/dashboard",
         research_engine:"PENDING",continuous_learning:"PENDING",trading_enabled:false},{headers});
     } catch {
       return Response.json({application:"Quorum AI",database_status:"CONNECTION_FAILED",
@@ -191,6 +199,21 @@ export default {
     }
   },
   async scheduled(controller,env) {
-    await collectOne(env);
+    const db=env.RESEARCH_DB;
+    const started=Math.floor(Date.now()/1000);
+    await db.prepare(`INSERT INTO quorum_workers(worker_id,worker_type,status,heartbeat_at)
+      VALUES ('cloud-market-collector','MARKET_COLLECTOR','RUNNING',?)
+      ON CONFLICT(worker_id) DO UPDATE SET status='RUNNING',heartbeat_at=excluded.heartbeat_at`).bind(started).run();
+    try {
+      const status=await collectOne(env);
+      await db.prepare("UPDATE quorum_workers SET status=?,heartbeat_at=? WHERE worker_id='cloud-market-collector'")
+        .bind(status,Math.floor(Date.now()/1000)).run();
+    } catch(error) {
+      await db.prepare("UPDATE quorum_workers SET status='SCHEDULER_FAILED',heartbeat_at=? WHERE worker_id='cloud-market-collector'")
+        .bind(Math.floor(Date.now()/1000)).run();
+      throw error;
+    }
   }
 };
+
+const DASHBOARD = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Quorum AI | Research Cloud</title><style>\n:root{color-scheme:dark;--bg:#0b1220;--panel:#121d2f;--line:#25334a;--muted:#a4b5cb;--teal:#57dfc5;--gold:#f2c478}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:#eaf1fb;font:14px system-ui,sans-serif}a{color:var(--teal)}.layout{display:grid;grid-template-columns:224px 1fr;min-height:100vh}aside{background:#0e1727;border-right:1px solid var(--line);padding:26px 20px} .brand{font-size:22px;font-weight:800;letter-spacing:.12em}.brand b{color:var(--teal)}small,.muted{color:var(--muted)}nav{display:grid;gap:8px;margin:38px 0}nav a,nav span{padding:12px;border-radius:8px;color:var(--muted);text-decoration:none}nav a{color:var(--teal);background:#17313a}main{padding:30px;max-width:1600px;width:100%;margin:auto}header{display:flex;justify-content:space-between;align-items:center;gap:15px;flex-wrap:wrap}h1{font-size:28px;margin:7px 0}h2{font-size:18px;margin:0 0 14px}.eyebrow{font-size:11px;letter-spacing:.15em;text-transform:uppercase;color:var(--teal)}.chip{border:1px solid var(--line);padding:8px 12px;border-radius:20px;color:var(--teal);font-size:12px}.cards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin:24px 0}.panel,.market{border:1px solid var(--line);background:var(--panel);border-radius:14px;padding:20px}.market h3{font-size:19px;margin:12px 0}.gold{color:var(--gold)}.metric{font-size:22px;font-weight:700;margin:10px 0}.grid{display:grid;grid-template-columns:2fr 1fr;gap:14px}.chart{height:240px;background:repeating-linear-gradient(0deg,transparent 0 47px,#223047 48px 49px),repeating-linear-gradient(90deg,transparent 0 79px,#223047 80px 81px);border:1px solid var(--line);display:grid;place-content:center;text-align:center;padding:15px;border-radius:9px}.chart strong{background:var(--panel);padding:10px;border-radius:8px}.statusrow{display:flex;justify-content:space-between;gap:10px;padding:14px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}.statusrow:last-child{border:0}.statusrow strong{font-size:12px;text-align:right}.lower{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:14px}footer{padding:20px 0;color:var(--muted);font-size:12px}button{border:1px solid var(--line);background:#193342;color:var(--teal);padding:9px 14px;border-radius:7px;cursor:pointer}button:focus-visible,a:focus-visible{outline:2px solid var(--teal)}@media(max-width:1050px){.layout{grid-template-columns:185px 1fr}.cards{grid-template-columns:repeat(2,1fr)}main{padding:20px}.grid{grid-template-columns:1fr}}@media(max-width:640px){.layout{display:block}aside{padding:16px 20px}nav{display:flex;overflow:auto;margin:14px 0 0;white-space:nowrap}nav a,nav span{padding:8px}main{padding:16px}.lower{grid-template-columns:1fr}.market,.panel{padding:14px}.market h3{font-size:17px}h1{font-size:24px}}\n</style></head><body><div class=\"layout\"><aside><div class=\"brand\">QUORUM <b>AI</b></div><small>Autonomous market research</small><nav aria-label=\"Research workspace\"><a href=\"#overview\">Overview</a><a href=\"#markets\">Market data</a><a href=\"#health\">System health</a><span>Research agents · planned</span><span>Strategy lab · planned</span><span>Learning · planned</span><span>Virtual portfolio · planned</span></nav><small>Independent research environment<br>Read only / no real orders</small></aside><main id=\"overview\"><header><div><div class=\"eyebrow\">Cloud research workspace</div><h1>Research overview</h1><div class=\"muted\">Three instruments. Four research streams.</div></div><div class=\"chip\">REAL ORDERS DISABLED</div></header><section class=\"cards\" id=\"markets\" aria-label=\"Market streams\"><article class=\"market\"><small>SYNTHETIC / M5</small><h3>Step Index</h3><div class=\"metric\">—</div><small>Feed verification pending</small></article><article class=\"market\"><small>METALS / M5</small><h3 class=\"gold\">XAUUSD</h3><div class=\"metric\">—</div><small>Feed verification pending</small></article><article class=\"market\"><small>METALS / M15</small><h3 class=\"gold\">XAUUSD</h3><div class=\"metric\">—</div><small>Feed verification pending</small></article><article class=\"market\"><small>INDEX / M5</small><h3>US30</h3><div class=\"metric\">—</div><small>Feed verification pending</small></article></section><section class=\"grid\"><article class=\"panel\"><div class=\"eyebrow\">Market workspace</div><h2>Price action</h2><div class=\"chart\"><strong>Awaiting verified market data</strong><small>Chart integration pending</small></div></article><article class=\"panel\" id=\"health\"><div class=\"eyebrow\">Live health</div><h2>Cloud infrastructure</h2><div class=\"statusrow\"><span>Worker</span><strong id=\"worker\">Checking</strong></div><div class=\"statusrow\"><span>Database</span><strong id=\"db\">Checking</strong></div><div class=\"statusrow\"><span>Collector code</span><strong id=\"collector\">Checking</strong></div><div class=\"statusrow\"><span>Research engine</span><strong id=\"research\">Pending</strong></div><div class=\"statusrow\"><span>Continuous learning</span><strong id=\"learning\">Pending</strong></div><button id=\"refresh\" type=\"button\">Refresh health</button><p class=\"muted\" id=\"checked\" role=\"status\">No health response yet.</p></article></section><section class=\"lower\"><article class=\"panel\"><div class=\"eyebrow\">Strategy evidence</div><h2>Champion / challenger</h2><p class=\"muted\">No validated cloud experiments yet. Historical and prospective outcomes will be reported separately.</p></article><article class=\"panel\"><div class=\"eyebrow\">Risk & safety</div><h2>Virtual portfolio</h2><p class=\"muted\">Paper-trading engine pending. No real broker credentials or order routing.</p></article></section><footer>QUORUM AI · Cloudflare Workers + D1 · Public setup overview only. Private research data and trading records are not exposed.</footer></main></div><script>\nconst set=(id,value)=>document.getElementById(id).textContent=value;\nasync function refresh(){const btn=document.getElementById('refresh');btn.disabled=true;try{const r=await fetch('/api/health',{cache:'no-store'});const d=await r.json();set('worker',r.ok&&d.worker_status==='ONLINE'?'ONLINE':'UNVERIFIED');set('db',d.database_status==='CONNECTED'?'CONNECTED':'UNVERIFIED');set('collector',r.ok&&d.version==='cloud-focus-v4'?'INSTALLED / NOT FEED VERIFIED':'UNVERIFIED');set('research',d.research_engine||'UNVERIFIED');set('learning',d.continuous_learning||'UNVERIFIED');set('checked','Last checked: '+new Date().toLocaleString('en-PH',{timeZone:'Asia/Manila'})+' PHT');}catch{for(const id of ['worker','db','collector','research','learning'])set(id,'UNVERIFIED');set('checked','Health check unavailable.');}finally{btn.disabled=false}}\ndocument.getElementById('refresh').addEventListener('click',refresh);refresh();\n</script></body></html>";
