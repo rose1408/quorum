@@ -8,6 +8,13 @@ from ..backtest import NO_COSTS, CostModel, cost_r
 from ..types import Proposal, Side, Verdict, Vote
 
 
+@dataclass(frozen=True)
+class ExistingExposure:
+    symbol: str
+    side: Side
+    modeled_loss: float  # in account currency, supplied by the account owner
+
+
 @dataclass
 class AccountState:
     equity: float
@@ -17,6 +24,21 @@ class AccountState:
     peak_equity: Optional[float] = None
     consecutive_losses: int = 0
     existing_risk: Optional[float] = None  # monetary loss reserved for existing positions
+    exposures: tuple = ()  # ExistingExposure records; no inference from count alone
+
+    def reconciled_risk(self) -> Optional[float]:
+        if not isinstance(self.open_positions, int) or self.open_positions < 0:
+            return None
+        if self.open_positions != len(self.exposures):
+            return None
+        if any(not isinstance(x, ExistingExposure) or not x.symbol or not isinstance(x.side, Side)
+               or not math.isfinite(x.modeled_loss) or x.modeled_loss < 0 for x in self.exposures):
+            return None
+        total = sum(x.modeled_loss for x in self.exposures)
+        if self.existing_risk is not None:
+            if not math.isfinite(self.existing_risk) or not math.isclose(total, self.existing_risk, abs_tol=1e-8):
+                return None
+        return total
 
 
 @dataclass(frozen=True)
@@ -64,8 +86,9 @@ class RiskManager:
             return no("invalid account counts")
         if account.existing_risk is not None and (not math.isfinite(account.existing_risk) or account.existing_risk < 0):
             return no("invalid existing risk")
-        if account.open_positions and account.existing_risk is None:
-            return no("existing position risk is unknown")
+        reserved = account.reconciled_risk()
+        if reserved is None:
+            return no("existing position risk is unknown or unreconciled")
         if account.kill_switch:
             return no("kill switch is on")
         if account.equity <= 0:
@@ -102,7 +125,7 @@ class RiskManager:
         loss_per_unit = risk + round_trip + costs.holding_cost(p.entry, horizon) + L.gap_buffer
         if (loss_per_unit - risk - L.gap_buffer) / risk > L.max_cost_r:
             return no("stressed costs exceed risk cost limit")
-        remaining = L.max_daily_loss * account.equity + min(0.0, account.daily_pnl) - (account.existing_risk or 0.0)
+        remaining = L.max_daily_loss * account.equity + min(0.0, account.daily_pnl) - reserved
         budget = min(account.equity * L.risk_per_trade, remaining)
         if budget <= 0:
             return no("no remaining daily risk budget")
@@ -113,7 +136,7 @@ class RiskManager:
             if size > cap:
                 size, note = cap, note + ", size capped by exposure limit"
         if L.size_step:
-            size = math.floor(size / L.size_step + 1e-9) * L.size_step
+            size = math.floor(size / L.size_step) * L.size_step
         if L.min_size is not None and size < L.min_size:
             return no(f"the right size for this stop is below the smallest tradable size of {L.min_size:g}; "
                       "the account is too small for this stop distance at this risk per trade")

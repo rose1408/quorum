@@ -54,12 +54,10 @@ class PortfolioRiskManager:
         approved.sort(key=expectancy, reverse=True)
         if not math.isfinite(account.equity) or account.equity <= 0:
             return PortfolioPlan((), (), 0.0, ("invalid equity",))
-        existing = account.existing_risk
-        if account.open_positions and existing is None:
-            return PortfolioPlan((), tuple((a.symbol, "existing risk unknown") for a in approved), 0.0, ())
-        if existing is not None and (not math.isfinite(existing) or existing < 0):
-            return PortfolioPlan((), (), 0.0, ("invalid existing risk",))
-        reserved = (existing or 0.0) / account.equity
+        existing = account.reconciled_risk()
+        if existing is None:
+            return PortfolioPlan((), tuple((a.symbol, "existing risk unknown or unreconciled") for a in approved), 0.0, ())
+        reserved = existing / account.equity
         slots = max(0, L.max_positions - account.open_positions)
         chosen, skipped, total = [], [], reserved
 
@@ -73,13 +71,27 @@ class PortfolioRiskManager:
             if not math.isfinite(risk_frac) or risk_frac <= 0:
                 skipped.append((a.symbol, "invalid risk"))
                 continue
-            if account.open_positions:
-                skipped.append((a.symbol, "existing position correlation is unknown"))
-                continue
             if len(chosen) >= slots:
                 skipped.append((a.symbol, f"position limit of {L.max_positions} reached"))
                 continue
             clash = None
+            unknown = False
+            for exposure in account.exposures:
+                if exposure.symbol == a.symbol:
+                    clash = (exposure.symbol, 1.0)
+                    break
+                key = tuple(sorted((a.symbol, exposure.symbol)))
+                link = flow.correlation.get(key) if flow is not None else None
+                if link is None or not math.isfinite(link):
+                    unknown = True
+                    break
+                same = 1 if p.side == exposure.side else -1
+                if same * link >= L.max_correlation:
+                    clash = (exposure.symbol, link)
+                    break
+            if unknown:
+                skipped.append((a.symbol, "existing position correlation is unknown"))
+                continue
             for other in chosen:
                 same = 1 if p.side == other.decision.proposal.side else -1
                 link = flow.corr(a.symbol, other.symbol) if flow is not None else 0.0

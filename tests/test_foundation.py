@@ -67,3 +67,12 @@ class FoundationTests(unittest.TestCase):
             candle = {"epoch": 300, "open": 1, "high": 2, "low": 1, "close": 2}
             self.assertEqual(ingest({"granularity_seconds": 300, "candles": [candle]}, path, 300, now=599), 0)
             self.assertFalse(path.exists())
+
+    def test_reconciles_existing_exposures(self):
+        from quorum.agents.risk_manager import ExistingExposure
+        account = AccountState(1000, open_positions=1, existing_risk=5,
+                               exposures=(ExistingExposure("Y", Side.SHORT, 5),))
+        self.assertEqual(account.reconciled_risk(), 5)
+        self.assertEqual(RiskManager(RiskLimits(max_open_positions=2)).review(self.p, account).vote, Vote.APPROVE)
+        account.existing_risk = 1
+        self.assertEqual(RiskManager(RiskLimits(max_open_positions=2)).review(self.p, account).vote, Vote.REJECT)
