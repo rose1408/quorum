@@ -19,5 +19,5 @@ test("private route uses native context and blocks unauthorized database access"
  const blocked=await worker.fetch(request,{...env,RESEARCH_DB:db},context("wrong",env.QUORUM_OWNER_EMAIL));
  assert.equal(blocked.status,403);assert.equal(queries,0);
  const allowed=await worker.fetch(request,{...env,RESEARCH_DB:db},context(env.QUORUM_ACCESS_AUD,env.QUORUM_OWNER_EMAIL));
- assert.equal(allowed.status,200);assert.equal(queries,13);assert.equal((await allowed.json()).trading_enabled,false);
+ assert.equal(allowed.status,200);assert.equal(queries,14);assert.equal((await allowed.json()).trading_enabled,false);
 });
