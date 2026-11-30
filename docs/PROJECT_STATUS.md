@@ -44,3 +44,8 @@ Finalization: prospective adaptive-vs-full-grid matched-window trials added;
 virtual accounts now apply daily loss, marked drawdown and losing-streak gates;
 suspended virtual positions continue protective exits. No actual prospective
 comparative results claimed. Tests pending.
+
+Added adaptive-vs-static prospective trials, Windows CI, narrow source/history
+security checks, local readiness evidence CLI and Windows setup guide. Real
+broker costs, all-market history, nonoverlapping prospective results and
+independent security acceptance remain unverified.

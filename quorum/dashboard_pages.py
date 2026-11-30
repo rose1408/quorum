@@ -27,24 +27,26 @@ def page_data(path,page):
         "market":"SELECT symbol,observed,json_extract(evidence,'$.source') AS source,json_extract(evidence,'$.timeframe_s') AS timeframe,json_extract(evidence,'$.flow') AS flow FROM market_observations ORDER BY observed DESC LIMIT 50",
         "agents":"SELECT id,symbol,json_extract(evidence,'$.exam') AS votes FROM research ORDER BY id DESC LIMIT 30",
         "lab":"SELECT id,symbol,json_extract(evidence,'$.candidates') AS experiments FROM research ORDER BY id DESC LIMIT 20",
-        "learning":"SELECT id,symbol,json_extract(evidence,'$.adaptation') AS learning_policy FROM research ORDER BY id DESC LIMIT 50",
+        "learning":"SELECT id,symbol,json_extract(evidence,'$.adaptation.mode') AS search_mode,json_extract(evidence,'$.adaptation.selected') AS families,cutoff FROM research ORDER BY id DESC LIMIT 50",
         "champions":"SELECT champion,challenger,evidence FROM comparisons ORDER BY rowid DESC LIMIT 50",
         "knowledge":"SELECT id,symbol,policy,digest,cutoff,created FROM research ORDER BY id DESC LIMIT 100",
         "forward":"SELECT candidate_id,digest,evidence FROM forward_evidence ORDER BY rowid DESC LIMIT 50",
-        "paper":"SELECT candidate_id,opened,closed,evidence FROM virtual_trades ORDER BY closed DESC LIMIT 100",
-        "portfolio":"SELECT candidate_id,state FROM virtual_accounts ORDER BY candidate_id DESC LIMIT 50",
+        "paper":"SELECT candidate_id,opened,closed,json_extract(evidence,'$.net_r') AS net_R,json_extract(evidence,'$.pnl') AS simulated_PnL,json_extract(evidence,'$.equity') AS virtual_equity FROM virtual_trades ORDER BY closed DESC LIMIT 100",
+        "portfolio":"SELECT candidate_id,json_extract(state,'$.equity') AS virtual_equity,json_extract(state,'$.drawdown') AS drawdown,json_extract(state,'$.closed') AS completed_trades,json_extract(state,'$.halt') AS suspended FROM virtual_accounts ORDER BY candidate_id DESC LIMIT 50",
         "risk":"SELECT candidate_id,created,reason FROM suspended_candidates ORDER BY created DESC LIMIT 50",
         "sources":"SELECT symbol,bars,cutoff,digest FROM dataset_checkpoint ORDER BY cutoff DESC LIMIT 50",
         "workers":"SELECT symbol,updated,state FROM worker_status ORDER BY symbol",
         "diagnostics":"SELECT created,symbol,message FROM errors ORDER BY created DESC LIMIT 100",
         "settings":"SELECT 'disabled' AS real_orders,'read_only' AS access,'local' AS hosting"}
         data=query(db,statements[page])
+        if page=="learning":
+            data["extra"]=query(db,"SELECT candidate_id,created,json_extract(result,'$.outcome') AS matched_trial_outcome,result FROM learning_trials ORDER BY created DESC LIMIT 50")
         if page=="market":
             data["charts"]=[(s,json.loads(e)) for s,e in db.execute("SELECT symbol,evidence FROM market_observations ORDER BY observed DESC LIMIT 8")]
         if page=="risk":
             data["extra"]=query(db,"SELECT candidate_id,evidence FROM monetary_estimates ORDER BY candidate_id DESC LIMIT 50")
         if page=="paper":
-            data["extra"]=query(db,"SELECT candidate_id,state FROM virtual_accounts ORDER BY candidate_id DESC LIMIT 50")
+            data["extra"]=query(db,"SELECT candidate_id,json_extract(state,'$.equity') AS virtual_equity,json_extract(state,'$.position') AS open_position,json_extract(state,'$.drawdown') AS drawdown,json_extract(state,'$.halt') AS halted FROM virtual_accounts ORDER BY candidate_id DESC LIMIT 50")
         if page=="champions":
             data["extra"]=query(db,"SELECT symbol,candidate_id,created FROM research_champions ORDER BY symbol")
         if page=="diagnostics":

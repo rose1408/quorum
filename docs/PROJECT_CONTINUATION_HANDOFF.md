@@ -16,3 +16,8 @@ features and independent security review. No real execution or deployment.
 Latest public-data smoke (46351700306): both feeds passed. No prospective
 observations; do not interpret historical replay as forward verification. Use
 v3 lineage and actual new bars after freeze. Recheck latest unit/system CI.
+
+Use LOCAL_ACCEPTANCE.md and quorum.readiness to collect owner-side evidence.
+Readiness never grants execution or release authority. The learning_trials table
+records matched prospective adaptive/static comparisons; do not claim an edge
+from a single or overlapping window.

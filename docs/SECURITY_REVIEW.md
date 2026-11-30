@@ -32,3 +32,8 @@ recorded creation time, and externally supplied paper outcomes must include an
 opening time after freeze. Earlier lineages are retained but not reused for v3
 prospective learning. A local SQLite online backup command now checks integrity
 and refuses overwrite; restore drills and Windows host validation remain open.
+
+Automated source/history checks cover a small set of prohibited call names and
+credential patterns in reachable Git blobs. Windows runner matrix added. These
+are not independent security certification, cannot detect all secret formats,
+and do not validate MT5 terminal operation. Dashboard headers strengthened.
