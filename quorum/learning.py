@@ -58,6 +58,9 @@ def connect(path):
             symbol TEXT PRIMARY KEY, updated INTEGER NOT NULL, state TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS suspended_candidates (
             candidate_id INTEGER PRIMARY KEY, created INTEGER NOT NULL, reason TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS instrument_observations (
+            symbol TEXT NOT NULL, source TEXT NOT NULL, observed INTEGER NOT NULL, evidence TEXT NOT NULL,
+            PRIMARY KEY(symbol,source,observed));
         CREATE TABLE IF NOT EXISTS errors (
             created INTEGER NOT NULL, symbol TEXT NOT NULL, message TEXT NOT NULL);
     """)
@@ -86,7 +89,13 @@ def run_market(db, spec, root, equity, now=None):
     now = int(time.time()) if now is None else now
     symbol = spec["symbol"]
     profile = profile_from(spec)
-    if spec.get("provider"):
+    if spec.get("provider") in ("deriv_public","deriv_mt5","exness_mt5"):
+        from .native_feeds import collect_native
+        _, instrument = collect_native(spec, root, now=now)
+        if instrument is not None:
+            db.execute("INSERT OR IGNORE INTO instrument_observations VALUES(?,?,?,?)",
+                       (symbol,spec["source"],instrument.observed_at,canonical(asdict(instrument))))
+    elif spec.get("provider"):
         from .providers import collect
         collect(spec, root, now=now)
     candles = load_candles(str(root / spec["csv"]), spec.get("utc_offset", 0))

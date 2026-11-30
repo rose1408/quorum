@@ -88,3 +88,16 @@ research still needs exports or accumulated data. Twelve Data requests are cappe
 at 5,000 rows; daily/weekly timezone handling is intentionally not implemented.
 See https://docs.kraken.com/api-reference/market-data/get-ohlc-data and
 https://support.twelvedata.com/en/articles/5745849-timezones.
+
+## Native read-only provider setup
+Optional extras: pip install -e ".[deriv]" or on Windows pip install -e ".[mt5]".
+Deriv public history uses the documented unauthenticated Options WebSocket,
+explicit provider_symbol, UTC and isolated source-specific files. MT5 requires
+an already logged-in DEMO terminal, explicit absolute terminal_path, exact
+expected_company and expected_server and provider_symbol. It never logs in or
+sends orders. Read-only profit calculations cross-check the reported loss tick
+value in account currency. The resulting observations are stored separately.
+The monetary sizing helper in instruments.py is paper-only and requires fresh
+terminal-confirmed values plus explicitly supplied fees and adverse price buffer.
+It is not yet connected to legacy scan decisions. Actual terminal verification
+must be performed locally; do not commit terminal settings or account data.

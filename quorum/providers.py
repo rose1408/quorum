@@ -88,6 +88,9 @@ def twelve_snapshot(payload, symbol, timeframe):
 def collect(spec, root, request=get_json, now=None):
     """Opt-in collection. Provider identity, symbol and timeframe are explicit."""
     provider, symbol, tf = spec["provider"], spec["symbol"], spec["timeframe_s"]
+    if provider in ("deriv_public","deriv_mt5","exness_mt5"):
+        from .native_feeds import collect_native
+        return collect_native(spec,root,now=now)[0]
     if spec["source"] != provider or spec.get("utc_offset", 0) != 0 or tf not in INTERVALS:
         raise ProviderError("provider, UTC or timeframe mismatch")
     # Keep automatic provider files under a dedicated namespace, preventing accidental feed mixing.
