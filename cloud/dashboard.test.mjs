@@ -7,7 +7,7 @@ test("private research refuses unauthenticated requests",async()=>{const r=await
 
 test("scheduler heartbeat survives an empty enabled set",async()=>{
  const calls=[];
- const db={prepare(sql){return {bind(...args){calls.push({sql,args});return this},async run(){},async all(){return {results:[]}}}}};
+ const db={prepare(sql){return {bind(...args){calls.push({sql,args});return this},async run(){},async first(){return null},async all(){return {results:[]}}}}};
  await worker.scheduled({}, {RESEARCH_DB:db});
  assert.equal(calls.length,2);assert.equal(calls[1].args[0],"NO_ENABLED_STREAMS");
 });
