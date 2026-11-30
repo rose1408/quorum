@@ -3,3 +3,4 @@ CREATE UNIQUE INDEX IF NOT EXISTS quorum_v12_active ON quorum_v12_jobs(symbol,pr
 CREATE INDEX IF NOT EXISTS quorum_v12_stream ON quorum_v12_jobs(symbol,provider,timeframe_seconds,cutoff);
 CREATE TABLE IF NOT EXISTS quorum_v12_history(symbol TEXT NOT NULL,provider TEXT NOT NULL,timeframe_seconds INTEGER NOT NULL,next_end INTEGER NOT NULL,status TEXT NOT NULL,updated_at INTEGER NOT NULL,pages INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(symbol,provider,timeframe_seconds));
 INSERT OR IGNORE INTO quorum_schema(version,description) VALUES(9,'V12 exploratory research jobs, source coverage and bounded history checkpoints');
+CREATE UNIQUE INDEX IF NOT EXISTS quorum_shadow_one_market_slot ON quorum_shadow_accounts(symbol,timeframe_seconds) WHERE state IN ('ACTIVE','GAP_SUSPENDED');
