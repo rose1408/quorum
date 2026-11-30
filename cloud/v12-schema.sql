@@ -1,6 +1,6 @@
 CREATE TABLE IF NOT EXISTS quorum_v12_jobs(id TEXT PRIMARY KEY,symbol TEXT NOT NULL,provider TEXT NOT NULL,timeframe_seconds INTEGER NOT NULL,cutoff INTEGER NOT NULL,state TEXT NOT NULL,snapshot_json TEXT NOT NULL,hypotheses_json TEXT NOT NULL,scores_json TEXT NOT NULL,decision_json TEXT,forward_start INTEGER,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL);
 CREATE UNIQUE INDEX IF NOT EXISTS quorum_v12_active ON quorum_v12_jobs(symbol,provider,timeframe_seconds) WHERE state IN ('RUNNING','FROZEN');
 CREATE INDEX IF NOT EXISTS quorum_v12_stream ON quorum_v12_jobs(symbol,provider,timeframe_seconds,cutoff);
-CREATE TABLE IF NOT EXISTS quorum_v12_history(symbol TEXT NOT NULL,provider TEXT NOT NULL,timeframe_seconds INTEGER NOT NULL,next_end INTEGER NOT NULL,status TEXT NOT NULL,updated_at INTEGER NOT NULL,pages INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(symbol,provider,timeframe_seconds));
+CREATE TABLE IF NOT EXISTS quorum_v12_history(symbol TEXT NOT NULL,provider TEXT NOT NULL,timeframe_seconds INTEGER NOT NULL,next_end INTEGER NOT NULL,status TEXT NOT NULL,updated_at INTEGER NOT NULL,pages INTEGER NOT NULL DEFAULT 0,empty_pages INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(symbol,provider,timeframe_seconds));
 INSERT OR IGNORE INTO quorum_schema(version,description) VALUES(9,'V12 exploratory research jobs, source coverage and bounded history checkpoints');
 CREATE UNIQUE INDEX IF NOT EXISTS quorum_shadow_one_market_slot ON quorum_shadow_accounts(symbol,timeframe_seconds) WHERE state IN ('ACTIVE','GAP_SUSPENDED');
