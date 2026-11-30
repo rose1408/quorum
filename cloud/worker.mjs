@@ -44,7 +44,8 @@ export function parseKraken(payload, pair, now, last = null) {
 }
 
 // Public Deriv Options history only; no authentication or trading operations.
-export async function derivRequest(symbol,tf,Socket=globalThis.WebSocket,timeoutMs=12000) {
+export async function derivRequest(symbol,tf,Socket=globalThis.WebSocket,timeoutMs=12000,end="latest") {
+  if(end!=="latest"&&(!Number.isSafeInteger(end)||end<=0))throw Error("INVALID_HISTORY_BOUNDARY");
   return await new Promise((resolve,reject)=>{
     let ws,done=false,opened=false,timer;
     function finish(error,value) {
@@ -58,7 +59,7 @@ export async function derivRequest(symbol,tf,Socket=globalThis.WebSocket,timeout
       timer=setTimeout(()=>finish(new Error(opened?"DERIV_RESPONSE_TIMEOUT":"DERIV_CONNECT_TIMEOUT")),timeoutMs);
       ws.addEventListener("open",()=>{
         opened=true;
-        try{ws.send(JSON.stringify({ticks_history:symbol,style:"candles",end:"latest",
+        try{ws.send(JSON.stringify({ticks_history:symbol,style:"candles",end,
           granularity:tf,count:DERIV_LIMIT+2,req_id:1}));}
         catch{finish(new Error("DERIV_SEND_FAILED"));}
       });
@@ -130,7 +131,7 @@ async function collectOne(env) {
   const db = env.RESEARCH_DB;
   const now = Math.floor(Date.now()/1000);
   const market = await db.prepare(`
-    SELECT m.symbol, m.provider, m.provider_symbol, m.timeframe_seconds, c.last_candle_epoch, c.last_attempt_at, c.failure_count, c.status
+    SELECT m.symbol, m.provider, m.provider_symbol, m.timeframe_seconds, c.last_candle_epoch, c.last_attempt_at, c.failure_count, c.status, c.last_success_at
     FROM quorum_markets m LEFT JOIN quorum_collectors c
       ON c.symbol=m.symbol AND c.provider=m.provider
       AND c.timeframe_seconds=m.timeframe_seconds
@@ -142,9 +143,51 @@ async function collectOne(env) {
   const candidates=market.results;
   if (!candidates.length) return "NO_ENABLED_STREAMS";
   if(candidates.some(m=>m.status==="DERIV_API_RateLimit"&&now-(m.last_attempt_at??0)<120))return "PROVIDER_GLOBAL_COOLDOWN";
+  const history=await db.prepare("SELECT status,heartbeat_at FROM quorum_workers WHERE worker_id='cloud-history-backfill'").first();
+  if(history?.status==="DERIV_API_RateLimit"&&now-history.heartbeat_at<120)return "PROVIDER_GLOBAL_COOLDOWN";
+  // One provider request per invocation. A historical page may replace a live
+  // slot only when every configured stream has a recent successful poll.
+  const backfill=chooseBackfill(candidates,now,history);
+  if(backfill)return collectHistory(env,backfill,now);
   const eligible=candidates.find(m=>now-(m.last_attempt_at??0)>=Math.max(retryDelay(m.failure_count,m.status),m.failure_count?0:Math.min(180,m.timeframe_seconds)));
   if(!eligible)return "PROVIDER_COOLDOWN";
   return collectMarket(env,eligible,now);
+}
+// Recent market polls take priority over optional historical collection.
+export function chooseBackfill(markets,now,history){
+  if(!markets.length||Math.floor(now/60)%15!==0||now-(history?.heartbeat_at??0)<900)return null;
+  if(markets.some(m=>m.failure_count||!m.last_success_at||now-m.last_success_at>420||!m.last_candle_epoch))return null;
+  const sorted=markets.slice().sort((a,b)=>a.symbol.localeCompare(b.symbol)||a.timeframe_seconds-b.timeframe_seconds);
+  return sorted[Math.floor(now/900)%sorted.length];
+}
+export function historicalPage(payload,pair,tf,end,continuous){
+  if(!Number.isSafeInteger(end)||end<=0||Number(payload?.echo_req?.end)!==end)throw Error("HISTORY_BOUNDARY_MISMATCH");
+  const parsed=parseDeriv(payload,pair,end+1,null,continuous,tf);
+  if(!parsed.candles.length||parsed.candles.some(r=>r[0]+tf>end+1))throw Error("HISTORY_EMPTY_OR_OUTSIDE_BOUNDARY");
+  return parsed.candles;
+}
+async function collectHistory(env,market,now){
+  const db=env.RESEARCH_DB,key=[market.symbol,market.provider,market.timeframe_seconds],tf=key[2],pair=DERIV[key[0]];
+  const worker="cloud-history-backfill";
+  const save=(status)=>db.prepare("INSERT INTO quorum_workers(worker_id,worker_type,status,heartbeat_at) VALUES (?,'HISTORY_BACKFILL',?,?) ON CONFLICT(worker_id) DO UPDATE SET status=excluded.status,heartbeat_at=excluded.heartbeat_at").bind(worker,status,now);
+  await save("RUNNING").run();
+  try{
+    if(!pair||pair!==market.provider_symbol||!allowedFocus(key[0],tf))throw Error("MARKET_MAPPING_INVALID");
+    const earliest=(await db.prepare("SELECT MIN(epoch) AS oldest FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=?").bind(...key).first())?.oldest;
+    if(!earliest||earliest<=now-7*86400){await save("HISTORY_TARGET_REACHED").run();return "HISTORY_TARGET_REACHED";}
+    const end=earliest-1,payload=await derivRequest(pair,tf,globalThis.WebSocket,12000,end),rows=historicalPage(payload,pair,tf,end,key[0]==="STEP_INDEX");
+    if(rows.at(-1)[0]>=earliest)throw Error("HISTORY_BOUNDARY_MISMATCH");
+    const bounded=rows.filter(r=>r[0]>=now-7*86400);
+    const writes=[];
+    for(let i=0;i<bounded.length;i+=8){const chunk=bounded.slice(i,i+8);writes.push(db.prepare("INSERT OR IGNORE INTO quorum_candles(symbol,provider,timeframe_seconds,epoch,open,high,low,close,volume) VALUES "+chunk.map(()=>"(?,?,?,?,?,?,?,?,?)").join(",")).bind(...chunk.flatMap(r=>[...key,...r])));}
+    writes.push(save("HISTORY_PAGE_STORED"),db.prepare("INSERT INTO quorum_system_events(event_type,component,severity,message) VALUES ('HISTORY_BACKFILL',?,'INFO',?)").bind(key[0]+":"+tf,bounded.length+" older closed bars offered for immutable insertion"));
+    await db.batch(writes);return "HISTORY_PAGE_STORED";
+  }catch(error){
+    const msg=String(error?.message??"");
+    const status=/^DERIV_[A-Za-z0-9_]{1,64}$/.test(msg)?msg:"HISTORY_PAGE_REJECTED";
+    await save(status).run();
+    return status;
+  }
 }
 async function collectMarket(env,market,now){
   const db=env.RESEARCH_DB;
@@ -186,8 +229,7 @@ async function collectMarket(env,market,now){
         VALUES ${chunk.map(()=>"(?,?,?,?,?,?,?,?,?)").join(",")}
       `).bind(...chunk.flatMap(row=>[...key,...row])));
     }
-    const status=repair.conflicts?"DATA_REVISION_CONFLICT":gap?"HISTORY_GAP_UNVERIFIED":
-      now-(latest+tf)>Math.max(900,3*tf)?"STALE_OR_MARKET_CLOSED_UNVERIFIED":"ONLINE";
+    const status=repair.conflicts?"DATA_REVISION_CONFLICT":now-(latest+tf)>Math.max(900,3*tf)?"STALE_OR_MARKET_CLOSED_UNVERIFIED":gap?"HISTORY_GAP_UNVERIFIED":"ONLINE";
     if(excludedLeadingEpoch!==undefined && (last===null||excludedLeadingEpoch>last)) statements.push(db.prepare(`
       INSERT INTO quorum_system_events(event_type,component,severity,message)
       VALUES ('LEADING_FRAGMENT_EXCLUDED',?,'INFO',?)
@@ -206,7 +248,7 @@ async function collectMarket(env,market,now){
     `).bind(latest,now,status,...key));
     stage="D1_BATCH";
     await db.batch(statements);
-    return {status,key};
+    return {status,key,researchReady:!repair.conflicts&&now-(latest+tf)<=Math.max(900,3*tf)};
   } catch (error) {
     const known=["PROVIDER_RESPONSE_INVALID","PROVIDER_ROW_COUNT","INVALID_CANDLE",
       "HISTORY_GAP","MARKET_MAPPING_INVALID","PROVIDER_HTTP_ERROR","NO_CLOSED_CANDLES",
@@ -252,7 +294,7 @@ export default {
       if (r?.connected!==1) throw new Error("DB");
       return Response.json({application:"Quorum AI",environment:"CLOUD",worker_status:"ONLINE",
         database_status:"CONNECTED",collector:"DERIV_FOCUS_M5_M15_HANDLER_INSTALLED",
-        version:"cloud-focus-v8",focus:FOCUS,dashboard:"/dashboard",
+        version:"cloud-focus-v8.1",focus:FOCUS,dashboard:"/dashboard",
         research_engine:"INSTALLED_NOT_ACCEPTED",continuous_learning:"PROSPECTIVE_EVIDENCE_REQUIRED",trading_enabled:false},{headers});
     } catch {
       return Response.json({application:"Quorum AI",database_status:"CONNECTION_FAILED",
@@ -270,7 +312,7 @@ export default {
       const status=typeof result==="string"?result:result.status;
       await db.prepare("UPDATE quorum_workers SET status=?,heartbeat_at=? WHERE worker_id='cloud-market-collector'")
         .bind(status,Math.floor(Date.now()/1000)).run();
-      if(status==="ONLINE" && result.key) {
+      if((status==="ONLINE"||result.researchReady===true) && result.key) {
         const workerId="research:"+result.key.join(":");
         let researchStatus="RESEARCH_FAILED";
         try { researchStatus=await nextResearchCycle(db,result.key,Math.floor(Date.now()/1000)); }
