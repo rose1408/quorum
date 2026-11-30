@@ -325,7 +325,10 @@ export default {
           // the first discovery decision, before its future interval begins.
           const shadow=await db.prepare("SELECT next_epoch FROM quorum_shadow_accounts WHERE symbol=? AND provider=? AND timeframe_seconds=? AND state='ACTIVE' LIMIT 1").bind(...result.key).first();
           if(shadow&&shadow.next_epoch+result.key[2]<=n)researchStatus=await shadowCycle(db,result.key,n);
-          else researchStatus=await nextResearchCycle(db,result.key,n);
+          else {
+            const dirty=await db.prepare("SELECT id FROM quorum_cloud_trials WHERE symbol=? AND provider=? AND timeframe_seconds=? AND policy=? AND state='COMPLETED' AND NOT EXISTS (SELECT 1 FROM quorum_lifecycle_checkpoints c WHERE c.trial_id=quorum_cloud_trials.id) ORDER BY cutoff LIMIT 1").bind(...result.key,V8).first();
+            researchStatus=dirty?await persistLifecycle(db,result.key,dirty.id,n):await nextResearchCycle(db,result.key,n);
+          }
         }
         catch { console.warn("Quorum research deferred: schema, resource or research error"); }
         await db.prepare(`INSERT INTO quorum_workers(worker_id,worker_type,status,heartbeat_at)
@@ -820,7 +823,7 @@ export function parseCalendar(payload,date){
   if(payload?.error||payload?.msg_type!=="trading_times"||payload.req_id!==1||payload.echo_req?.trading_times!==date||!Array.isArray(payload.trading_times?.markets))throw Error("CALENDAR_RESPONSE_INVALID");
   const result=[];
   for(const market of payload.trading_times.markets)for(const sub of market.submarkets||[])for(const entry of sub.symbols||[]){
-    const symbol=Object.keys(DERIV).find(k=>DERIV[k]===entry.symbol);
+    const symbol=Object.keys(DERIV).find(k=>DERIV[k]===(entry.underlying_symbol??entry.symbol));
     if(!symbol)continue;
     const opens=entry.times?.open,closes=entry.times?.close;
     if(!Array.isArray(opens)||!Array.isArray(closes)||opens.length!==closes.length||opens.length>12||!opens.every(x=>typeof x==="string"&&/^(?:[01]\d|2[0-4]):[0-5]\d(?::[0-5]\d)?$/.test(x))||!closes.every(x=>typeof x==="string"&&/^(?:[01]\d|2[0-4]):[0-5]\d(?::[0-5]\d)?$/.test(x)))continue;
@@ -850,7 +853,7 @@ export function shadowStep(state,rows,i,v,final=false){
     const sig=v8Signal(rows,i-1,v);
     if(sig){
       const risk=sig.atr*v.stop,cost=.10*sig.atr,entry=b.open,stop=entry-sig.side*risk,target=entry+sig.side*risk*v.target;
-      const size=Math.min(.005*x.equity/(risk+cost),Math.max(0,x.equity-.97*x.dayStart)/(risk+cost),x.equity/entry);
+      const size=Math.min(.125/(risk+cost),.005*x.equity/(risk+cost),Math.max(0,x.equity-.97*x.dayStart)/(risk+cost),x.equity/entry);
       if(size>0&&stop>0&&target>0){x.position={side:sig.side,entry,stop,target,risk,cost,size,remaining:size,opened:b.epoch,age:0,partial:false,realized:0,netR:0};events.push({type:"OPEN",price:entry,size});}
     }
   }
@@ -903,6 +906,17 @@ export async function shadowCycle(db,key,now){
 // Descriptive uncertainty over non-overlapping cohort returns (not an IID trade
 // sample). Bonferroni screen uses number of tested variants, not winners alone.
 // No significance or certification claim for tiny or serially dependent samples.
+async function persistLifecycle(db,key,trialId,now){
+  const evidence=(await db.prepare("SELECT policy,state,forward_start,plan_json,result_json FROM quorum_cloud_trials WHERE symbol=? AND provider=? AND timeframe_seconds=? AND policy=? AND state='COMPLETED' ORDER BY cutoff DESC LIMIT 100").bind(...key,V8).all()).results;
+  const changes=v8Leaderboard(evidence),writes=[];
+  for(const x of changes){
+    const prev=await db.prepare("SELECT status FROM quorum_strategy_lifecycle WHERE symbol=? AND provider=? AND timeframe_seconds=? AND strategy_id=?").bind(...key,x.id).first();
+    writes.push(db.prepare("INSERT INTO quorum_strategy_lifecycle(symbol,provider,timeframe_seconds,strategy_id,status,evidence_json,updated_at) VALUES (?,?,?,?,?,?,?) ON CONFLICT(symbol,provider,timeframe_seconds,strategy_id) DO UPDATE SET status=excluded.status,evidence_json=excluded.evidence_json,updated_at=excluded.updated_at").bind(...key,x.id,x.status,JSON.stringify(x),now));
+    if(prev?.status!==x.status)writes.push(discoveryEvent(db,trialId+":"+x.id+":"+x.status,key,"STRATEGY_"+x.status,x.id+" | "+x.windows+" independent windows | review only",now));
+  }
+  writes.push(db.prepare("INSERT OR IGNORE INTO quorum_lifecycle_checkpoints(trial_id,processed_at) VALUES (?,?)").bind(trialId,now));
+  await db.batch(writes);return "STRATEGY_LIFECYCLE_UPDATED";
+}
 export function statisticalAudit(returns,tested){
   const xs=returns.filter(Number.isFinite),n=xs.length,m=Math.max(1,tested|0);
   if(n<20)return {n,tested:m,status:"INSUFFICIENT_WINDOWS"};
