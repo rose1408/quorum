@@ -40,3 +40,8 @@ threshold is not adequate proof for every market/strategy; inspect calendar
 coverage, sample size, quality and actual costs. A prospective candidate must
 exist before its evaluation bars occur; importing old data cannot close this gate.
 No production claim is made until the independent acceptance review.
+
+All evidence pages except Dashboard have a local read-only search filter over
+bounded recent results. Portfolio Intelligence includes aligned return
+correlations only when sufficient matching closed bars exist; it is not an
+aggregate account. No remote dashboard access is authorized.

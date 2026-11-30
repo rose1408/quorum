@@ -43,6 +43,11 @@ def page_data(path,page):
             data["extra"]=query(db,"SELECT candidate_id,created,json_extract(result,'$.outcome') AS matched_trial_outcome,result FROM learning_trials ORDER BY created DESC LIMIT 50")
         if page=="market":
             data["charts"]=[(s,json.loads(e)) for s,e in db.execute("SELECT symbol,evidence FROM market_observations ORDER BY observed DESC LIMIT 8")]
+        if page=="portfolio":
+            from .portfolio_view import correlation_rows
+            data["extra"]=correlation_rows(db,int(time.time()))
+        if page=="sources":
+            data["extra"]=query(db,"SELECT symbol,source,observed,json_extract(evidence,'$.currency') AS account_currency,json_extract(evidence,'$.tick_size') AS tick_size,json_extract(evidence,'$.tick_loss') AS tick_loss,json_extract(evidence,'$.min_lot') AS min_lot,json_extract(evidence,'$.lot_step') AS lot_step FROM instrument_observations ORDER BY observed DESC LIMIT 50")
         if page=="risk":
             data["extra"]=query(db,"SELECT candidate_id,evidence FROM monetary_estimates ORDER BY candidate_id DESC LIMIT 50")
         if page=="paper":
@@ -66,7 +71,16 @@ def nav():
     return "<nav>"+" ".join('<a href="/'+k+'">'+html.escape(v)+'</a>' for k,v in PAGES.items())+"</nav>"
 
 
-def render_page(page,data):
+def render_page(page,data,search=""):
+    if search:
+        term=search.casefold()
+        data=dict(data)
+        for key in ("rows",):
+            data[key]=[row for row in data[key] if any(term in str(v).casefold() for v in row)]
+        if "extra" in data:
+            data["extra"]={**data["extra"],"rows":[row for row in data["extra"]["rows"] if any(term in str(v).casefold() for v in row)]}
+        if "charts" in data:
+            data["charts"]=[(s,e) for s,e in data["charts"] if term in s.casefold() or term in e["source"].casefold()]
     esc=lambda x:html.escape(str(x))
     def table(d):
         headings="".join("<th>"+esc(x)+"</th>" for x in d["columns"])
@@ -94,15 +108,16 @@ def render_page(page,data):
                        "".join(shapes)+"</svg><p>Last closed UTC epoch "+esc(e["last_closed"])+"</p>")
         return "".join(out)
     notices={"market":"Recorded closed candles and market flow; not live streaming.",
-             "portfolio":"Independent virtual accounts, not a combined portfolio or real broker exposure.",
+             "portfolio":"Independent virtual accounts and measured aligned return correlations. Not a combined portfolio or real broker exposure.",
              "agents":"Recorded historical exam votes only, not live agent status.",
              "settings":"Read-only settings summary; edit the local manifest to configure research.",
              "paper":"Simulated virtual trades, separate from externally imported paper outcomes.",
              "workers":"Scheduler heartbeat is a recent observation, not a guarantee of live activity.",
              "champions":"Research ranking only; no operational strategy promotion."}
-    return """<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+    return ("""<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <title>Quorum AI</title><style>body{background:#101b2d;color:#e4ecf4;font:15px system-ui;padding:24px}
 a{color:#78e0ed;display:inline-block;padding:8px}nav{background:#1b2b43;padding:8px;border-radius:8px}
 .scroll{overflow:auto}table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:10px;
 border-bottom:1px solid #354962;max-width:550px;overflow-wrap:anywhere;vertical-align:top}p{color:#b3c4d5}</style>
-<h1>QUORUM AI</h1><p>Local research · Read only · Orders disabled</p>"""+nav()+"<h2>"+esc(PAGES[page])+"</h2><p>"+esc(notices.get(page,"Recorded research evidence only."))+"</p>"+charts()+table(data)+(table(data["extra"]) if "extra" in data else "")+"</html>"
+<h1>QUORUM AI</h1><p>Local research · Read only · Orders disabled</p>"""+nav()+"<h2>"+esc(PAGES[page])+"</h2><p>"+esc(notices.get(page,"Recorded research evidence only."))+"</p>"+
+    '<form method="get" action="/'+esc(page)+'"><label for="q">Filter recorded evidence</label> <input id="q" name="q" maxlength="100" value="'+esc(search)+'"> <button type="submit">Search</button> <a href="/'+esc(page)+'">Clear</a></form>'+charts()+table(data)+(table(data["extra"]) if "extra" in data else "")+"</html>")

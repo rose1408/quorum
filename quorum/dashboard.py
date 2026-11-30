@@ -8,6 +8,7 @@ import sqlite3
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from contextlib import closing
+from urllib.parse import urlsplit,parse_qs
 from .dashboard_pages import PAGES,page_data,render_page,nav
 
 
@@ -61,7 +62,22 @@ def main(argv=None):
         p.error("invalid local port")
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
-            if self.path not in ("/", "/api/status") and self.path.lstrip("/") not in PAGES:
+            if len(self.path)>2048:
+                self.send_error(414)
+                return
+            try:
+                url=urlsplit(self.path)
+                if url.scheme or url.netloc:
+                    raise ValueError("absolute URL forbidden")
+                route=url.path
+                params=parse_qs(url.query,max_num_fields=4)
+                search=params.get("q",[""])[0]
+                if len(search)>100 or set(params)-{"q"}:
+                    raise ValueError("invalid search")
+            except ValueError:
+                self.send_error(400)
+                return
+            if route not in ("/", "/api/status") and route.lstrip("/") not in PAGES:
                 self.send_error(404)
                 return
             # Prevent arbitrary Host headers and DNS rebinding.
@@ -69,21 +85,21 @@ def main(argv=None):
                 self.send_error(403)
                 return
             try:
-                page = self.path.lstrip("/")
+                page = route.lstrip("/")
                 if page in PAGES and page != "dashboard":
-                    body = render_page(page,page_data(a.db,page)).encode()
+                    body = render_page(page,page_data(a.db,page),search).encode()
                 else:
                     data = snapshot(a.db)
-                    body = (json.dumps(data, allow_nan=False) if self.path == "/api/status" else
+                    body = (json.dumps(data, allow_nan=False) if route == "/api/status" else
                             render(data).replace("<main>",nav()+"<main>",1)).encode()
                 self.send_response(200)
-                self.send_header("Content-Type", "application/json" if self.path == "/api/status" else "text/html; charset=utf-8")
+                self.send_header("Content-Type", "application/json" if route == "/api/status" else "text/html; charset=utf-8")
                 self.send_header("Cache-Control", "no-store")
                 self.send_header("X-Content-Type-Options", "nosniff")
                 self.send_header("Referrer-Policy", "no-referrer")
                 self.send_header("Cross-Origin-Resource-Policy", "same-origin")
                 self.send_header("X-Frame-Options", "DENY")
-                self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+                self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
                 self.end_headers()
                 self.wfile.write(body)
             except (sqlite3.Error, ValueError, KeyError):

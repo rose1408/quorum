@@ -49,3 +49,8 @@ Added adaptive-vs-static prospective trials, Windows CI, narrow source/history
 security checks, local readiness evidence CLI and Windows setup guide. Real
 broker costs, all-market history, nonoverlapping prospective results and
 independent security acceptance remain unverified.
+
+Dashboard evidence filters and source metadata view added. Portfolio page now
+shows actual aligned closed-return correlations with at least 30 observations;
+missing/unmatched data is not interpreted as zero correlation. This remains
+read-only research, not consolidated account exposure.
