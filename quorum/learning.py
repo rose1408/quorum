@@ -299,8 +299,13 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.interval < 60:
         parser.error("interval must be at least 60 seconds")
-    db = connect(args.db)
+    # Keep the legacy worker and scheduler from writing concurrently.
+    from .scheduler import exclusive
+    lock = exclusive(str(Path(args.db).resolve())+".writer.lock")
+    lock.__enter__()
+    db = None
     try:
+        db = connect(args.db)
         if args.import_paper:
             import_paper(db, args.import_paper)
         if args.paper_status is not None:
@@ -315,7 +320,9 @@ def main(argv=None):
     except KeyboardInterrupt:
         return 0
     finally:
-        db.close()
+        if db is not None:
+            db.close()
+        lock.__exit__(None,None,None)
 
 
 if __name__ == "__main__":

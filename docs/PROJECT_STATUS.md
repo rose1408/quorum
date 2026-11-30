@@ -21,3 +21,9 @@ on each of Python 3.10 and 3.12. Later adaptive, dashboard, provider and integra
 tests require separate CI verification. Read-only Kraken and Twelve Data adapters
 now exist; live credentials, provider entitlements and network operation remain
 unverified. Deriv and MT5 native connectors are still outstanding.
+
+Integrated cycle: native Deriv and MT5 demo adapters, terminal loss metadata,
+monetary paper sizing helper, virtual accounts, matched-window comparisons,
+persistent scheduler, and read-only dashboard routes implemented on development
+branch. Live provider and MT5 verification, real prospective learning evidence,
+complete feature-level dashboard and remote security are not yet accepted.

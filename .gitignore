@@ -13,3 +13,7 @@ paper_ledger.jsonl
 *.sqlite3-*
 research-data/
 quorum.local.json
+
+*.lock
+*.sqlite3-wal
+*.sqlite3-shm

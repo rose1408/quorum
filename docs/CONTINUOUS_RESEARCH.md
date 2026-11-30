@@ -112,3 +112,13 @@ A challenger can qualify for manual review only after both candidates are frozen
 and forward-qualified, on the same subsequent 1,000-bar interval with at least
 20 completed trades each. No automatic operational promotion. These thresholds
 are initial research policy, not a statistically validated guarantee.
+
+## Persistent scheduler
+Run `python -m quorum.scheduler quorum.local.json --db quorum.sqlite3`.
+It persists due times, retry backoff and job heartbeat in a separate control DB;
+uses a single subprocess at a time and a shared OS writer lock; terminates jobs
+on timeout. Use --pause/--resume to change scheduling (pause does not interrupt
+a running job) or --once for a single pass. Do not run multiple direct data writers.
+The local dashboard now has all 15 named page routes with read-only evidence tables.
+Charts, editable configuration, full portfolio aggregation, and remote authentication
+remain incomplete. Heartbeats represent recent observations only.

@@ -7,3 +7,8 @@ The next priorities are full worker integration tests (append/defer/restart,
 calendar revision, candidate suspension), independent provider adapters,
 broker contract metadata, and equivalent champion/challenger evaluation.
 Never merge or deploy without authorization. Do not modify Premium Fusion AI.
+
+Integrated cycle next acceptance: inspect newest CI, verify native feeds locally,
+collect sufficient real chronological history and prospective observations, validate
+MT5 contract and fee data, exercise scheduler recovery on Windows, complete UI
+features and independent security review. No real execution or deployment.

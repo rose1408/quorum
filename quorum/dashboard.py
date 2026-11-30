@@ -8,6 +8,7 @@ import sqlite3
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from contextlib import closing
+from .dashboard_pages import PAGES,page_data,render_page,nav
 
 
 def snapshot(path):
@@ -60,7 +61,7 @@ def main(argv=None):
         p.error("invalid local port")
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
-            if self.path not in ("/", "/api/status"):
+            if self.path not in ("/", "/api/status") and self.path.lstrip("/") not in PAGES:
                 self.send_error(404)
                 return
             # Prevent arbitrary Host headers and DNS rebinding.
@@ -68,8 +69,13 @@ def main(argv=None):
                 self.send_error(403)
                 return
             try:
-                data = snapshot(a.db)
-                body = (json.dumps(data, allow_nan=False) if self.path == "/api/status" else render(data)).encode()
+                page = self.path.lstrip("/")
+                if page in PAGES and page != "dashboard":
+                    body = render_page(page,page_data(a.db,page)).encode()
+                else:
+                    data = snapshot(a.db)
+                    body = (json.dumps(data, allow_nan=False) if self.path == "/api/status" else
+                            render(data).replace("<main>",nav()+"<main>",1)).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json" if self.path == "/api/status" else "text/html; charset=utf-8")
                 self.send_header("Cache-Control", "no-store")
