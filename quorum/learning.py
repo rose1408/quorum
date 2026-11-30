@@ -68,6 +68,11 @@ def connect(path):
             created INTEGER NOT NULL,PRIMARY KEY(symbol,policy));
         CREATE TABLE IF NOT EXISTS comparisons (champion INTEGER NOT NULL,challenger INTEGER NOT NULL,evidence TEXT NOT NULL,
             PRIMARY KEY(champion,challenger));
+        CREATE TABLE IF NOT EXISTS market_observations (
+            symbol TEXT NOT NULL, policy TEXT NOT NULL, observed INTEGER NOT NULL, evidence TEXT NOT NULL,
+            PRIMARY KEY(symbol,policy));
+        CREATE TABLE IF NOT EXISTS monetary_estimates (
+            candidate_id INTEGER PRIMARY KEY,evidence TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS errors (
             created INTEGER NOT NULL, symbol TEXT NOT NULL, message TEXT NOT NULL);
     """)
@@ -96,6 +101,7 @@ def run_market(db, spec, root, equity, now=None):
     now = int(time.time()) if now is None else now
     symbol = spec["symbol"]
     profile = profile_from(spec)
+    instrument = None
     if spec.get("provider") in ("deriv_public","deriv_mt5","exness_mt5"):
         from .native_feeds import collect_native
         _, instrument = collect_native(spec, root, now=now)
@@ -134,6 +140,12 @@ def run_market(db, spec, root, equity, now=None):
     policy = hashlib.sha256(canonical({"spec": spec, "profile": asdict(profile), "equity": equity,
                                        "engine": "learning-v2"}).encode()).hexdigest()
     digest = fingerprint(candles)
+    from .agents.flow_analyst import FlowAnalyst
+    flow = FlowAnalyst().analyze(symbol,candles,MarketObserver(quality=quality))
+    db.execute("INSERT OR REPLACE INTO market_observations VALUES(?,?,?,?)",
+               (symbol,policy,now,canonical({"source":spec["source"],"timeframe_s":profile.timeframe_s,
+                    "last_closed":candles[-1].ts+profile.timeframe_s,"flow":asdict(flow),
+                    "candles":[asdict(c) for c in candles[-120:]]})))
     checkpoint = db.execute("SELECT bars,digest,cutoff,news FROM dataset_checkpoint WHERE symbol=? AND policy=?",
                             (symbol, policy)).fetchone()
     if checkpoint:
@@ -221,8 +233,21 @@ def run_market(db, spec, root, equity, now=None):
                 "holdout_kind": "rolling_exploratory", "monetary_sizing_verified": False,
                 "cutoff": candles[-1].ts + profile.timeframe_s,
                 "news_prefix": [asdict(e) for e in news]}
-    db.execute("INSERT INTO research(symbol,policy,digest,bars,cutoff,created,evidence) VALUES(?,?,?,?,?,?,?)",
+    cur = db.execute("INSERT INTO research(symbol,policy,digest,bars,cutoff,created,evidence) VALUES(?,?,?,?,?,?,?)",
                (symbol, policy, digest, len(candles), candles[-1].ts + profile.timeframe_s, now, canonical(evidence)))
+    proposal= getattr(analysis.decision,"proposal",None)
+    if instrument is not None and proposal is not None and spec.get("monetary_paper"):
+        from .instruments import model_lots
+        mp=spec["monetary_paper"]
+        # These are owner supplied assumptions, not account state or execution permission.
+        try:
+            estimate=model_lots(instrument,symbol=symbol,currency=mp["currency"],now=now,equity=equity,
+                risk_fraction=mp["risk_fraction"],entry=proposal.entry,stop=proposal.stop,
+                adverse_price_buffer=mp["adverse_price_buffer"]+profile.costs.round_trip(proposal.ts),
+                fees_per_lot=mp["fees_per_lot"],remaining_budget=mp["remaining_budget"])
+        except (ValueError,KeyError,TypeError):
+            estimate={"status":"blocked_invalid_monetary_inputs","orders_enabled":False}
+        db.execute("INSERT INTO monetary_estimates VALUES(?,?)",(cur.lastrowid,canonical(estimate)))
     return "recorded"
 
 

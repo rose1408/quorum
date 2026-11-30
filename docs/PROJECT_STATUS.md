@@ -27,3 +27,7 @@ monetary paper sizing helper, virtual accounts, matched-window comparisons,
 persistent scheduler, and read-only dashboard routes implemented on development
 branch. Live provider and MT5 verification, real prospective learning evidence,
 complete feature-level dashboard and remote security are not yet accepted.
+
+Public-data verification workflow added for Kraken and Deriv, explicitly
+historical replay only; actual prospective performance and broker cost evidence
+remain mandatory acceptance gates. Source-level security review in SECURITY_REVIEW.md.

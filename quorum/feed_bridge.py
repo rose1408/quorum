@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 import math
 import os
@@ -17,6 +18,23 @@ from pathlib import Path
 
 from .data import load_candles
 from .types import Candle
+
+
+def bind_source(destination, identity):
+    """Bind automatic-provider datasets to an immutable identity fingerprint."""
+    dest=Path(destination)
+    marker=dest.with_suffix(dest.suffix+".source")
+    digest=hashlib.sha256(json.dumps(identity,sort_keys=True).encode()).hexdigest()
+    if marker.exists():
+        if marker.read_text(encoding="utf-8").strip()!=digest:
+            raise ValueError("provider dataset identity mismatch")
+    else:
+        if dest.exists():
+            raise ValueError("existing dataset has no provider identity; use explicit migration")
+        marker.parent.mkdir(parents=True,exist_ok=True)
+        with marker.open("x",encoding="utf-8") as out:
+            out.write(digest+"\n")
+    return digest
 
 
 def ingest(snapshot, destination, timeframe, now=None):

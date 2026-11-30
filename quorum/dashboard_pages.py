@@ -24,7 +24,7 @@ def query(db,sql,args=()):
 def page_data(path,page):
     with closing(sqlite3.connect(Path(path).resolve().as_uri()+"?mode=ro",uri=True)) as db:
         statements={
-        "market":"SELECT symbol,source,observed,evidence FROM instrument_observations ORDER BY observed DESC LIMIT 50",
+        "market":"SELECT symbol,observed,json_extract(evidence,'$.source') AS source,json_extract(evidence,'$.timeframe_s') AS timeframe,json_extract(evidence,'$.flow') AS flow FROM market_observations ORDER BY observed DESC LIMIT 50",
         "agents":"SELECT id,symbol,json_extract(evidence,'$.exam') AS votes FROM research ORDER BY id DESC LIMIT 30",
         "lab":"SELECT id,symbol,json_extract(evidence,'$.candidates') AS experiments FROM research ORDER BY id DESC LIMIT 20",
         "learning":"SELECT id,symbol,json_extract(evidence,'$.adaptation') AS learning_policy FROM research ORDER BY id DESC LIMIT 50",
@@ -39,6 +39,10 @@ def page_data(path,page):
         "diagnostics":"SELECT created,symbol,message FROM errors ORDER BY created DESC LIMIT 100",
         "settings":"SELECT 'disabled' AS real_orders,'read_only' AS access,'local' AS hosting"}
         data=query(db,statements[page])
+        if page=="market":
+            data["charts"]=[(s,json.loads(e)) for s,e in db.execute("SELECT symbol,evidence FROM market_observations ORDER BY observed DESC LIMIT 8")]
+        if page=="risk":
+            data["extra"]=query(db,"SELECT candidate_id,evidence FROM monetary_estimates ORDER BY candidate_id DESC LIMIT 50")
         if page=="paper":
             data["extra"]=query(db,"SELECT candidate_id,state FROM virtual_accounts ORDER BY candidate_id DESC LIMIT 50")
         if page=="champions":
@@ -67,7 +71,27 @@ def render_page(page,data):
         rows="".join("<tr>"+"".join("<td>"+esc(x)+"</td>" for x in row)+"</tr>" for row in d["rows"])
         return '<div class="scroll"><table><thead><tr>'+headings+'</tr></thead><tbody>'+(
             rows or '<tr><td colspan="'+str(len(d["columns"]))+'">No recorded evidence</td></tr>')+'</tbody></table></div>'
-    notices={"market":"Terminal instrument evidence only; chart visualization is not implemented.",
+    def charts():
+        out=[]
+        for symbol,e in data.get("charts",[]):
+            bars=e["candles"][-80:]
+            if not bars:
+                continue
+            low=min(b["low"] for b in bars); high=max(b["high"] for b in bars)
+            scale=max(high-low,1e-9)
+            y=lambda p: 10+180*(high-p)/scale
+            width=640/len(bars)
+            shapes=[]
+            for i,b in enumerate(bars):
+                x=(i+.5)*width
+                color="#62d0ae" if b["close"]>=b["open"] else "#f08a94"
+                shapes.append(f'<line x1="{x:.2f}" x2="{x:.2f}" y1="{y(b["high"]):.2f}" y2="{y(b["low"]):.2f}" stroke="{color}"/>')
+                shapes.append(f'<rect x="{x-width*.3:.2f}" y="{min(y(b["open"]),y(b["close"])):.2f}" width="{width*.6:.2f}" height="{max(1,abs(y(b["open"])-y(b["close"]))):.2f}" fill="{color}"/>')
+            out.append("<h3>"+esc(symbol)+" · "+esc(e["source"])+" · "+esc(e["timeframe_s"])+"s</h3>"+
+                       '<svg viewBox="0 0 640 200" role="img" aria-label="Recorded closed candlesticks" style="width:100%;max-width:800px">'+
+                       "".join(shapes)+"</svg><p>Last closed UTC epoch "+esc(e["last_closed"])+"</p>")
+        return "".join(out)
+    notices={"market":"Recorded closed candles and market flow; not live streaming.",
              "portfolio":"Independent virtual accounts, not a combined portfolio or real broker exposure.",
              "agents":"Recorded historical exam votes only, not live agent status.",
              "settings":"Read-only settings summary; edit the local manifest to configure research.",
@@ -79,4 +103,4 @@ def render_page(page,data):
 a{color:#78e0ed;display:inline-block;padding:8px}nav{background:#1b2b43;padding:8px;border-radius:8px}
 .scroll{overflow:auto}table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:10px;
 border-bottom:1px solid #354962;max-width:550px;overflow-wrap:anywhere;vertical-align:top}p{color:#b3c4d5}</style>
-<h1>QUORUM AI</h1><p>Local research · Read only · Orders disabled</p>"""+nav()+"<h2>"+esc(PAGES[page])+"</h2><p>"+esc(notices.get(page,"Recorded research evidence only."))+"</p>"+table(data)+(table(data["extra"]) if "extra" in data else "")+"</html>"
+<h1>QUORUM AI</h1><p>Local research · Read only · Orders disabled</p>"""+nav()+"<h2>"+esc(PAGES[page])+"</h2><p>"+esc(notices.get(page,"Recorded research evidence only."))+"</p>"+charts()+table(data)+(table(data["extra"]) if "extra" in data else "")+"</html>"

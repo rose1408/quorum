@@ -122,3 +122,10 @@ a running job) or --once for a single pass. Do not run multiple direct data writ
 The local dashboard now has all 15 named page routes with read-only evidence tables.
 Charts, editable configuration, full portfolio aggregation, and remote authentication
 remain incomplete. Heartbeats represent recent observations only.
+
+The public-data workflow downloads public data into temporary storage and runs
+a chronological replay. It is not a real prospective test and uses hypothetical
+costs. Local use: python -m quorum.public_verify kraken_spot (or deriv_public).
+Optional monetary_paper manifest fields: currency, risk_fraction,
+adverse_price_buffer, fees_per_lot, remaining_budget. Estimates are persisted only
+for available MT5 terminal-confirmed proposals; never execution-authorized.

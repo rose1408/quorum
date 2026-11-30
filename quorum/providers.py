@@ -9,7 +9,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 
-from .feed_bridge import ingest
+from .feed_bridge import ingest, bind_source
 
 
 class ProviderError(Exception):
@@ -111,4 +111,5 @@ def collect(spec, root, request=get_json, now=None):
         raise ProviderError("unsupported provider or instrument")
     if not snapshot["candles"]:
         raise ProviderError("no committed candles")
+    bind_source(root/expected,{"provider":provider,"symbol":symbol,"timeframe_s":tf})
     return ingest(snapshot,root / expected,tf,now=now)

@@ -9,7 +9,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from .instruments import Instrument
-from .feed_bridge import ingest
+from .feed_bridge import ingest, bind_source
 
 DERIV_URL = "wss://api.derivws.com/trading/v1/options/ws/public"
 DERIV_TF = (60,120,180,300,600,900,1800,3600,7200,14400,28800,86400)
@@ -121,5 +121,7 @@ def collect_native(spec, root, now=None):
         snap,instrument=mt5_snapshot(spec,now=now)
     else:
         raise ValueError("unsupported native provider")
+    identity={k:spec.get(k) for k in ("provider","symbol","provider_symbol","timeframe_s","expected_company","expected_server")}
+    bind_source(root/expected,identity)
     added=ingest(snap,root/expected,tf,now=now)
     return added,instrument
