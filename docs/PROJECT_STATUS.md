@@ -15,3 +15,9 @@ contract conversions and verified cost metadata; stronger session calendars;
 independent forward cohorts and equivalent champion/challenger comparisons;
 paper simulator; worker leasing/heartbeats/recovery; authentication for remote
 dashboard; full security audit and real-data validation. No real orders.
+
+Verified subsequent checkpoint 86c8234: 181 unit tests and 15 evaluations passed
+on each of Python 3.10 and 3.12. Later adaptive, dashboard, provider and integration
+tests require separate CI verification. Read-only Kraken and Twelve Data adapters
+now exist; live credentials, provider entitlements and network operation remain
+unverified. Deriv and MT5 native connectors are still outstanding.

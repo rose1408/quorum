@@ -101,3 +101,61 @@ class FoundationTests(unittest.TestCase):
             self.assertFalse(data["orders_enabled"])
             self.assertIn("&lt;script&gt;", render(data))
             self.assertNotIn("<script>", render(data))
+
+    def test_kraken_discards_uncommitted_candle_and_checks_pair(self):
+        from quorum.providers import kraken_snapshot, ProviderError
+        payload = {"error": [], "result": {"BTC/USD": [[300,"1","2","1","2","1","1",1],
+                         [600,"2","3","2","3","2","1",1]], "last":600}}
+        data = kraken_snapshot(payload, "BTCUSD", 300)
+        self.assertEqual([c["epoch"] for c in data["candles"]], [300])
+        with self.assertRaises(ProviderError):
+            kraken_snapshot(payload,"ETHUSD",300)
+
+    def test_twelve_data_rejects_instrument_mismatch(self):
+        from quorum.providers import twelve_snapshot, ProviderError
+        payload = {"meta":{"symbol":"EUR/USD","interval":"5min"}, "values":[
+                   {"datetime":"2024-01-01 00:00:00","open":"1","high":"2","low":"1","close":"2"}]}
+        self.assertEqual(twelve_snapshot(payload,"EURUSD",300)["candles"][0]["epoch"],1704067200)
+        with self.assertRaises(ProviderError):
+            twelve_snapshot(payload,"GBPUSD",300)
+
+    def test_provider_paths_are_isolated(self):
+        from quorum.providers import collect, ProviderError
+        with tempfile.TemporaryDirectory() as folder:
+            with self.assertRaises(ProviderError):
+                collect(dict(provider="kraken_spot",source="kraken_spot",symbol="BTCUSD",
+                             timeframe_s=300,csv="wrong.csv"),Path(folder))
+
+    def test_checkpoint_survives_deferred_retraining_and_rejects_revision(self):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        from quorum.learning import run_market
+        from quorum.data import synthetic_candles
+        import csv
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            db = connect(root / "db.sqlite3")
+            candles = synthetic_candles(320)
+            spec = {"profile":"crypto","symbol":"X","source":"fixture","csv":"x.csv","timeframe_s":60,
+                    "costs":dict(spread=.001,slippage=0,fee=0,overnight_pct=0)}
+            def write(rows):
+                with (root / "x.csv").open("w",newline="") as out:
+                    w=csv.writer(out)
+                    w.writerow(("time","open","high","low","close"))
+                    for c in rows:
+                        w.writerow((c.ts,c.open,c.high,c.low,c.close))
+            fake = SimpleNamespace(strategy=None,params=None,exam_passed=False,exam=(),lab=None,
+                                   decision=SimpleNamespace(reason="fixture"))
+            with patch("quorum.learning.analyze_symbol",return_value=fake):
+                write(candles[:300])
+                with db:
+                    self.assertEqual(run_market(db,spec,root,1000,now=2000000000),"recorded")
+                write(candles[:310])
+                with db:
+                    self.assertIn("deferred",run_market(db,spec,root,1000,now=2000000000))
+                with db:
+                    self.assertEqual(run_market(db,spec,root,1000,now=2000000000),"unchanged")
+                write(candles[:305])
+                with self.assertRaises(ValueError), db:
+                    run_market(db,spec,root,1000,now=2000000000)
+            db.close()

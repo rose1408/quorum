@@ -86,6 +86,9 @@ def run_market(db, spec, root, equity, now=None):
     now = int(time.time()) if now is None else now
     symbol = spec["symbol"]
     profile = profile_from(spec)
+    if spec.get("provider"):
+        from .providers import collect
+        collect(spec, root, now=now)
     candles = load_candles(str(root / spec["csv"]), spec.get("utc_offset", 0))
     if not candles or infer_timeframe(candles) != profile.timeframe_s:
         raise ValueError("missing candles or wrong timeframe")

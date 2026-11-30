@@ -72,3 +72,19 @@ python -m quorum.dashboard --db quorum.sqlite3
 ```
 It binds only to loopback and shows database counts and last recorded cycles, not
 live worker heartbeats. No remote access, operational promotion, or order routing.
+
+## Opt-in provider adapters (unverified live connectivity)
+The worker supports intraday Kraken spot crypto and Twelve Data forex requests
+with explicit symbol mappings, bounded network retries, no redirects, source-
+specific dataset paths and closed-candle filtering. For example a BTCUSD
+manifest entry may use provider/source "kraken_spot", timeframe_s 300, profile
+"crypto", csv "research-data/kraken_spot/BTCUSD-300.csv", utc_offset 0 and explicit
+venue cost assumptions. Twelve Data requires QUORUM_TWELVEDATA_API_KEY set only
+in the local environment and an appropriate plan/owner-approved request budget.
+Use provider/source "twelve_data_forex" and the same path pattern. Neither adapter
+has been tested against the live endpoint in this development environment.
+Kraken returns at most 720 recent bars including one open candle; longer historical
+research still needs exports or accumulated data. Twelve Data requests are capped
+at 5,000 rows; daily/weekly timezone handling is intentionally not implemented.
+See https://docs.kraken.com/api-reference/market-data/get-ohlc-data and
+https://support.twelvedata.com/en/articles/5745849-timezones.

@@ -7,11 +7,12 @@ import json
 import sqlite3
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from contextlib import closing
 
 
 def snapshot(path):
     # Read-only mode; no schema creation or accidental blank database.
-    with sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True) as db:
+    with closing(sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)) as db:
         count = lambda table: db.execute("SELECT count(*) FROM " + table).fetchone()[0]
         research = db.execute("SELECT id,symbol,cutoff,evidence FROM research ORDER BY id DESC LIMIT 50").fetchall()
         candidates = []
