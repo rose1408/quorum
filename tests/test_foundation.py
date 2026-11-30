@@ -76,3 +76,28 @@ class FoundationTests(unittest.TestCase):
         self.assertEqual(RiskManager(RiskLimits(max_open_positions=2)).review(self.p, account).vote, Vote.APPROVE)
         account.existing_risk = 1
         self.assertEqual(RiskManager(RiskLimits(max_open_positions=2)).review(self.p, account).vote, Vote.REJECT)
+
+    def test_adaptation_uses_only_earlier_nonoverlapping_evidence(self):
+        from quorum.adaptation import choose_grids
+        grids = {"A": {}, "B": {}, "C": {}}
+        rows = [("B", 10, 20, .5, "candidate_for_review", 21),
+                ("B", 15, 25, .8, "candidate_for_review", 26),
+                ("C", 10, 20, 1, "candidate_for_review", 100)]
+        chosen, evidence = choose_grids(grids, rows, 50, 0)
+        self.assertEqual(evidence["observations"], {"A": 0, "B": 1, "C": 0})
+        self.assertIn("B", chosen)
+        self.assertEqual(len(chosen), 2)
+
+    def test_dashboard_uses_real_empty_db_and_escapes(self):
+        from quorum.dashboard import snapshot, render
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "research.sqlite3"
+            db = connect(path)
+            db.execute("INSERT INTO worker_status VALUES('<script>',1,'test')")
+            db.commit()
+            db.close()
+            data = snapshot(path)
+            self.assertEqual(data["research"], 0)
+            self.assertFalse(data["orders_enabled"])
+            self.assertIn("&lt;script&gt;", render(data))
+            self.assertNotIn("<script>", render(data))

@@ -19,6 +19,8 @@ from .data import load_candles, load_news
 from .profiles import PROFILES
 from .scan import analyze_symbol
 from .types import Vote
+from .adaptation import choose_grids, prior_observations
+from .agents.strategy_lab import DEFAULT_GRIDS
 
 
 def canonical(value):
@@ -49,6 +51,13 @@ def connect(path):
             symbol TEXT NOT NULL, candidate_id INTEGER NOT NULL, trade_id TEXT NOT NULL,
             closed INTEGER NOT NULL, net_r REAL NOT NULL, slippage_r REAL NOT NULL,
             PRIMARY KEY(symbol,candidate_id,trade_id));
+        CREATE TABLE IF NOT EXISTS dataset_checkpoint (
+            symbol TEXT NOT NULL, policy TEXT NOT NULL, bars INTEGER NOT NULL, digest TEXT NOT NULL,
+            cutoff INTEGER NOT NULL, news TEXT NOT NULL, PRIMARY KEY(symbol,policy));
+        CREATE TABLE IF NOT EXISTS worker_status (
+            symbol TEXT PRIMARY KEY, updated INTEGER NOT NULL, state TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS suspended_candidates (
+            candidate_id INTEGER PRIMARY KEY, created INTEGER NOT NULL, reason TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS errors (
             created INTEGER NOT NULL, symbol TEXT NOT NULL, message TEXT NOT NULL);
     """)
@@ -82,7 +91,15 @@ def run_market(db, spec, root, equity, now=None):
         raise ValueError("missing candles or wrong timeframe")
     if candles[-1].ts + profile.timeframe_s > now:
         raise ValueError("last candle not closed")
+    if len(candles) < 300:
+        raise ValueError("at least 300 candles required for research")
+    max_age = spec.get("max_age_s")
+    if max_age is not None and (not isinstance(max_age, int) or max_age < profile.timeframe_s):
+        raise ValueError("invalid max_age_s")
+    if max_age is not None and now - (candles[-1].ts + profile.timeframe_s) > max_age:
+        raise ValueError("stale dataset")
     news = load_news(str(root / spec["news"]), utc_offset_hours=spec.get("news_utc_offset", 0)) if spec.get("news") else ()
+    news = tuple(sorted((e for e in news if e.ts <= candles[-1].ts + profile.timeframe_s), key=lambda e: e.ts))
     quality = DataQualityAgent(session_market=profile.session_market,
                                news_times=tuple(e.ts for e in news if e.impact >= 2) if profile.news_multiplier > 1 else (),
                                news_window_s=profile.news_window_s)
@@ -96,11 +113,21 @@ def run_market(db, spec, root, equity, now=None):
         raise ValueError("XAU news profile requires a calendar")
     # Cost/context changes start a new experiment lineage.
     policy = hashlib.sha256(canonical({"spec": spec, "profile": asdict(profile), "equity": equity,
-                                       "engine": "learning-v1"}).encode()).hexdigest()
+                                       "engine": "learning-v2"}).encode()).hexdigest()
     digest = fingerprint(candles)
-    if db.execute("SELECT 1 FROM research WHERE symbol=? AND policy=? AND digest=?",
-                  (symbol, policy, digest)).fetchone():
-        return "unchanged"
+    checkpoint = db.execute("SELECT bars,digest,cutoff,news FROM dataset_checkpoint WHERE symbol=? AND policy=?",
+                            (symbol, policy)).fetchone()
+    if checkpoint:
+        bars, previous_digest, cutoff, prior_news = checkpoint
+        if len(candles) < bars or fingerprint(candles[:bars]) != previous_digest:
+            raise ValueError("history revised or truncated; version the source")
+        if json.loads(prior_news) != [asdict(e) for e in news if e.ts <= cutoff]:
+            raise ValueError("historical calendar revised; version the source")
+        if digest == previous_digest:
+            return "unchanged"
+    db.execute("INSERT OR REPLACE INTO dataset_checkpoint VALUES(?,?,?,?,?,?)",
+               (symbol, policy, len(candles), digest, candles[-1].ts + profile.timeframe_s,
+                canonical([asdict(e) for e in news])))
     # Refuse revised histories; evaluate an earlier frozen candidate cumulatively
     # on all appended bars, not a new candidate after every candle.
     prior = db.execute("SELECT id,digest,bars,evidence FROM research WHERE symbol=? AND policy=? ORDER BY id DESC LIMIT 1",
@@ -118,6 +145,8 @@ def run_market(db, spec, root, equity, now=None):
         old = json.loads(raw)
         if not (old.get("family") and old.get("exam_passed")):
             continue
+        if db.execute("SELECT 1 FROM suspended_candidates WHERE candidate_id=?", (ident,)).fetchone():
+            continue
         if len(candles) <= bars or fingerprint(candles[:bars]) != old_digest:
             continue
         last = db.execute("SELECT evidence FROM forward_evidence WHERE candidate_id=? ORDER BY rowid DESC LIMIT 1",
@@ -134,7 +163,10 @@ def run_market(db, spec, root, equity, now=None):
             if profile.news_multiplier > 1:
                 costs = costs.with_news([e.ts for e in news if e.impact >= 2], profile.news_multiplier, profile.news_window_s)
             trades = simulate_detail(candles, lambda h: strategy.signal(symbol, h, observer), bars, None, costs)
-            adjusted = drift_adjusted_r(trades, candles, bars)
+            # Lock the first 30 completed trades and their exact evaluation end.
+            trades = trades[:30]
+            end = trades[-1].exit + 1 if len(trades) == 30 else len(candles)
+            adjusted = drift_adjusted_r(trades, candles, bars, end)
             from .agents.skeptic import Skeptic
             verdict = Skeptic(min_trades=30).assess(adjusted)
             net = expectancy([t.r for t in trades])
@@ -143,7 +175,8 @@ def run_market(db, spec, root, equity, now=None):
                 status = "candidate_for_review" if net > 0 and verdict.vote == Vote.APPROVE else "rejected_forward"
             evidence = {"trades": len(trades), "expectancy_r": net,
                         "adjusted_r": expectancy(adjusted), "start": candles[bars].ts,
-                        "end": candles[-1].ts, "status": status, "skeptic": asdict(verdict)}
+                        "end": candles[end-1].ts + profile.timeframe_s, "observed_at": now,
+                        "status": status, "skeptic": asdict(verdict)}
             db.execute("INSERT OR IGNORE INTO forward_evidence VALUES(?,?,?)",
                        (ident, digest, canonical(evidence)))
     # Retrain at most once per configured number of new bars, but continue
@@ -153,15 +186,22 @@ def run_market(db, spec, root, equity, now=None):
         raise ValueError("retrain_bars must be an integer of at least 100")
     if prior and len(candles) - prior[2] < retrain_bars:
         return "forward evidence updated; retraining deferred"
-    analysis = analyze_symbol(symbol, candles, AccountState(equity), QuorumConfig(), profile=profile, news=news)
+    # Only use outcomes observed before the current search holdout begins.
+    cutoff = candles[int(len(candles) * .6)].ts
+    grids, adaptation = choose_grids(profile.grids or DEFAULT_GRIDS,
+                                    prior_observations(db, symbol, policy), cutoff, len(cohort))
+    analysis = analyze_symbol(symbol, candles, AccountState(equity), QuorumConfig(),
+                              profile=replace(profile, grids=grids), news=news)
     evidence = {"source": spec["source"], "family": analysis.strategy, "params": analysis.params,
                 "exam_passed": analysis.exam_passed, "exam": [asdict(v) for v in analysis.exam],
                 "candidates": [asdict(c) for c in analysis.lab.candidates] if analysis.lab else [],
                 "reason": analysis.decision.reason, "status": "research_only", "orders_enabled": False,
+                "adaptation": adaptation, "holdout_start": cutoff,
+                "holdout_kind": "rolling_exploratory", "monetary_sizing_verified": False,
                 "cutoff": candles[-1].ts + profile.timeframe_s,
                 "news_prefix": [asdict(e) for e in news]}
     db.execute("INSERT INTO research(symbol,policy,digest,bars,cutoff,created,evidence) VALUES(?,?,?,?,?,?,?)",
-               (symbol, policy, digest, len(candles), candles[-1].ts, now, canonical(evidence)))
+               (symbol, policy, digest, len(candles), candles[-1].ts + profile.timeframe_s, now, canonical(evidence)))
     return "recorded"
 
 
@@ -186,6 +226,9 @@ def import_paper(db, path):
             if old and tuple(old) != values:
                 raise ValueError("paper outcome revision refused")
             db.execute("INSERT OR IGNORE INTO paper_outcomes VALUES(?,?,?,?,?,?)", values)
+            if paper_status(db, ident)["halt"]:
+                db.execute("INSERT OR IGNORE INTO suspended_candidates VALUES(?,?,?)",
+                           (ident, int(time.time()), "paper drift threshold breached"))
 
 
 def paper_status(db, candidate_id):
@@ -198,6 +241,7 @@ def paper_status(db, candidate_id):
     baseline = next((v["metrics"]["expectancy_r"] for v in evidence.get("exam", [])
                      if v["agent"] == "validator" and v.get("metrics")), None)
     halt = len(rows) >= 10 and (slip > .2 or avg <= 0 or (baseline is not None and baseline - avg > .6))
+    halt = halt or bool(db.execute("SELECT 1 FROM suspended_candidates WHERE candidate_id=?", (candidate_id,)).fetchone())
     return {"candidate_id": candidate_id, "trades": len(rows), "net_r": avg,
             "slippage_r": slip, "halt": halt, "status": "paper_evidence_only"}
 
@@ -210,11 +254,16 @@ def cycle(db, manifest, root):
         try:
             with db:
                 status = run_market(db, spec, root, equity)
+            with db:
+                db.execute("INSERT OR REPLACE INTO worker_status VALUES(?,?,?)",
+                           (spec["symbol"], int(time.time()), status))
             print(spec["symbol"], status, flush=True)
         except Exception as exc:
             with db:
                 db.execute("INSERT INTO errors VALUES(?,?,?)",
-                           (int(time.time()), str(spec.get("symbol", "?")), type(exc).__name__ + ": " + str(exc)))
+                           (int(time.time()), str(spec.get("symbol", "?")), type(exc).__name__))
+                db.execute("INSERT OR REPLACE INTO worker_status VALUES(?,?,?)",
+                           (str(spec.get("symbol", "?")), int(time.time()), "blocked: " + type(exc).__name__))
             print(spec.get("symbol", "?"), "research blocked:", type(exc).__name__, flush=True)
 
 

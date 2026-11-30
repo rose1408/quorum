@@ -57,3 +57,18 @@ across multiple cohorts. External closed paper outcomes can be imported via
 operator-supplied net R and slippage R and do not automatically halt the older
 scan CLI. Future work: enforce persistent halt across every advisory path,
 validate contract conversions and integrate authenticated data acquisition.
+
+## Adaptive policy and local dashboard (development)
+The v2 lineage records every accepted dataset checkpoint, including cycles where
+retraining is deferred. Historical revisions are refused. Forward evidence is
+locked on the first 30 resolved trades. Research-family budgets adapt only from
+completed nonoverlapping forward observations recorded before the current holdout.
+A rotating exploration family prevents permanent exclusion. Rolling holdouts are
+exploratory, not independent confirmation. Paper drift creates a persistent
+candidate suspension in the worker; the legacy standalone scan is research only.
+Run the local read-only dashboard using:
+```
+python -m quorum.dashboard --db quorum.sqlite3
+```
+It binds only to loopback and shows database counts and last recorded cycles, not
+live worker heartbeats. No remote access, operational promotion, or order routing.
