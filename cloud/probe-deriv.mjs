@@ -17,10 +17,10 @@ for(const [symbol,tf] of [["stpRNG",300],["OTC_DJI",300],["frxXAUUSD",300],["frx
    if(l<=0||h<Math.max(o,c)||l>Math.min(o,c)||h<l)issues.ohlc++;
    previous=t;
   }
-  let status,closed=0;
-  try{const r=parseDeriv(p,symbol,Math.floor(Date.now()/1000),null,symbol==="stpRNG",tf);status="PARSED";closed=r.candles.length;}
+  let status,closed=0,excludedLeadingEpoch=null;
+  try{const r=parseDeriv(p,symbol,Math.floor(Date.now()/1000),null,symbol==="stpRNG",tf);status="PARSED";closed=r.candles.length;excludedLeadingEpoch=r.excludedLeadingEpoch??null;}
   catch(e){status=e.message;failed=true;}
-  console.log(JSON.stringify({symbol,tf,rows:rows.length,status,closed,issues,offsets:[...offsets].slice(0,10),first:rows[0]?.epoch,last:rows.at(-1)?.epoch}));
+  console.log(JSON.stringify({symbol,tf,rows:rows.length,status,closed,excludedLeadingEpoch,issues,offsets:[...offsets].slice(0,10),first:rows[0]?.epoch,last:rows.at(-1)?.epoch}));
  }catch(e){failed=true;console.log(JSON.stringify({symbol,tf,status:e.message}));}
 }
 if(failed)process.exitCode=1;

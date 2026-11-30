@@ -26,3 +26,16 @@ test("M15 validates its own granularity and candle boundaries",()=>{
   assert.equal(allowedFocus("STEP_INDEX",900),false);
   assert.equal(allowedFocus("BTCUSD",300),false);
 });
+
+test("session market leading off-grid history fragment is discarded, never rounded",()=>{
+ const make=epochs=>({...payload(epochs.map(row),"frxXAUUSD"),echo_req:{ticks_history:"frxXAUUSD",granularity:900}});
+ const p=make([644,900,1800,2700]);
+ const out=parseDeriv(p,"frxXAUUSD",2800,null,false,900);
+ assert.equal(out.excludedLeadingEpoch,644);
+ assert.deepEqual(out.candles.map(x=>x[0]),[900,1800]);
+ assert.throws(()=>parseDeriv(make([900,1544,1800]),"frxXAUUSD",2800,null,false,900),/INVALID_CANDLE/);
+ assert.throws(()=>parseDeriv(make([644,900]),"frxXAUUSD",2800,null,true,900),/INVALID_CANDLE/);
+ assert.throws(()=>parseDeriv(make([644]),"frxXAUUSD",2800,null,false,900),/INVALID_CANDLE/);
+ const bad=make([644,900]);bad.candles[0].high=1;
+ assert.throws(()=>parseDeriv(bad,"frxXAUUSD",2800,null,false,900),/INVALID_CANDLE/);
+});
