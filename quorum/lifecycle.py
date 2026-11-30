@@ -27,8 +27,7 @@ def run_lifecycle(db,symbol,policy,candles,profile,news,equity,now):
         e=json.loads(raw)
         if not e.get("exam_passed") or not e.get("family"):
             continue
-        if db.execute("SELECT 1 FROM suspended_candidates WHERE candidate_id=?",(ident,)).fetchone():
-            continue
+        suspended=bool(db.execute("SELECT 1 FROM suspended_candidates WHERE candidate_id=?",(ident,)).fetchone())
         def signal_for(e):
             strategy=make_strategy(e["family"],e["params"],context)
             observer=MarketObserver()
@@ -39,11 +38,14 @@ def run_lifecycle(db,symbol,policy,candles,profile,news,equity,now):
         if start>=len(candles):
             continue
         state=json.loads(row[0]) if row else new_account(equity,start)
+        if suspended:
+            state["halt"]=True
+            state["pending"]=None
         baseline=next((v["metrics"]["expectancy_r"] for v in e.get("exam",[]) if v["agent"]=="validator" and v.get("metrics")),None)
         for trade in advance(state,candles,signal,costs,baseline=baseline):
             db.execute("INSERT OR IGNORE INTO virtual_trades VALUES(?,?,?,?)",(ident,trade["opened"],trade["closed"],encode(trade)))
         db.execute("INSERT OR REPLACE INTO virtual_accounts VALUES(?,?)",(ident,encode(state)))
-        if state["halt"]:
+        if state["halt"] or suspended:
             db.execute("INSERT OR IGNORE INTO suspended_candidates VALUES(?,?,?)",(ident,now,"virtual paper drift or drawdown"))
             continue
         forward=db.execute("SELECT evidence FROM forward_evidence WHERE candidate_id=? ORDER BY rowid DESC LIMIT 1",(ident,)).fetchone()

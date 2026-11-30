@@ -79,6 +79,9 @@ def connect(path):
             PRIMARY KEY(symbol,candidate_id,trade_id));
         CREATE INDEX IF NOT EXISTS research_lineage ON research(symbol,policy,id);
         CREATE INDEX IF NOT EXISTS paper_candidate_closed ON paper_outcomes(candidate_id,closed);
+        CREATE TABLE IF NOT EXISTS learning_trials (
+            candidate_id INTEGER PRIMARY KEY, created INTEGER NOT NULL, bars INTEGER NOT NULL,
+            evidence TEXT NOT NULL, result TEXT);
         CREATE TABLE IF NOT EXISTS errors (
             created INTEGER NOT NULL, symbol TEXT NOT NULL, message TEXT NOT NULL);
     """)
@@ -107,6 +110,8 @@ def run_market(db, spec, root, equity, now=None):
     real_clock = now is None
     now = int(time.time()) if real_clock else now
     symbol = spec["symbol"]
+    if not isinstance(equity,(int,float)) or isinstance(equity,bool) or not math.isfinite(equity) or equity<=0:
+        raise ValueError("invalid research equity")
     profile = profile_from(spec)
     instrument = None
     if spec.get("provider") in ("deriv_public","deriv_mt5","exness_mt5"):
@@ -221,6 +226,8 @@ def run_market(db, spec, root, equity, now=None):
                        (ident, digest, canonical(evidence)))
     from .lifecycle import run_lifecycle
     run_lifecycle(db,symbol,policy,candles,profile,news,equity,now)
+    from .learning_trials import evaluate_trials
+    evaluate_trials(db,symbol,policy,candles,profile,news,equity,now)
     # Retrain at most once per configured number of new bars, but continue
     # checking forward cohorts on every fresh input.
     retrain_bars = spec.get("retrain_bars", 288)
@@ -246,6 +253,17 @@ def run_market(db, spec, root, equity, now=None):
     cur = db.execute("INSERT INTO research(symbol,policy,digest,bars,cutoff,created,evidence) VALUES(?,?,?,?,?,?,?)",
                (symbol, policy, digest, len(candles), candles[-1].ts + profile.timeframe_s,
                 int(time.time()) if real_clock else now, canonical(evidence)))
+    # Freeze an independently selected full-grid control when adaptation actually changes the search.
+    # Both arms will be assessed on exactly the same future interval after creation.
+    if adaptation.get("mode")=="adaptive_family_budget":
+        control=analyze_symbol(symbol,candles,AccountState(equity),QuorumConfig(),
+                               profile=replace(profile,grids=profile.grids or DEFAULT_GRIDS),news=news)
+        def arm(a):
+            return {"family":a.strategy,"params":a.params,"exam_passed":a.exam_passed}
+        frozen_at=int(time.time()) if real_clock else now
+        db.execute("INSERT INTO learning_trials VALUES(?,?,?,?,NULL)",
+                   (cur.lastrowid,frozen_at,len(candles),canonical({"adaptive":arm(analysis),"control":arm(control),
+                    "window_bars":1000,"minimum_closed_trades":20,"orders_enabled":False})))
     proposal= getattr(analysis.decision,"proposal",None)
     if instrument is not None and proposal is not None and spec.get("monetary_paper"):
         from .instruments import model_lots

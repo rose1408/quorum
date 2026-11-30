@@ -39,3 +39,8 @@ Two research replays each; zero forward observations/virtual trades in that run.
 Costs were hypothetical; no prospective performance or profitability verified.
 V3 now excludes backfilled candles predating candidate creation from prospective
 learning and paper simulation. Backup command and regression tests added.
+
+Finalization: prospective adaptive-vs-full-grid matched-window trials added;
+virtual accounts now apply daily loss, marked drawdown and losing-streak gates;
+suspended virtual positions continue protective exits. No actual prospective
+comparative results claimed. Tests pending.

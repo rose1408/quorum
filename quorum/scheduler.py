@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import sqlite3
 import subprocess
@@ -52,6 +53,9 @@ def control(path):
 
 def manifest_at(path):
     doc=json.loads(path.read_text(encoding="utf-8"))
+    equity=doc.get("equity",1000)
+    if isinstance(equity,bool) or not isinstance(equity,(int,float)) or not math.isfinite(equity) or equity<=0:
+        raise ValueError("invalid research equity")
     names=[s["symbol"] for s in doc["markets"]]
     if len(set(names))!=len(names) or any(not isinstance(n,str) or not n for n in names):
         raise ValueError("scheduler requires unique market names")
@@ -161,6 +165,8 @@ def main(argv=None):
                 paused=db.execute("SELECT value FROM settings WHERE key='paused'").fetchone()[0]=="1"
                 if not paused:
                     for spec in specs:
+                        if db.execute("SELECT value FROM settings WHERE key='paused'").fetchone()[0]=="1":
+                            break
                         row=db.execute("SELECT due,state FROM jobs WHERE symbol=?",(spec["symbol"],)).fetchone()
                         if row[0]<=time.time() and row[1]!="running":
                             run_one(db,manifest,db_path,spec,a.timeout)

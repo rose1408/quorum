@@ -136,3 +136,10 @@ used in this lineage. External paper JSON rows now require opened and closed
 UTC epoch seconds (opened strictly after candidate creation and dataset cutoff).
 Back up each local DB separately: python -m quorum.backup quorum.sqlite3 research-data/backup.sqlite3
 The destination must not exist and the parent directory must already exist.
+
+Adaptive search now freezes a full-grid control when the search budget actually
+changes. Both arms must use the same future 1,000-bar window. Outcomes are
+persisted, descriptive only, and require at least 20 closed trades in each arm.
+Virtual accounts are isolated; daily loss, marked drawdown and loss-streak gates
+apply; a suspended candidate cannot enter new positions but existing positions
+continue protective exit simulation.
