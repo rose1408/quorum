@@ -211,7 +211,8 @@ export function parseBiquote(p,symbol,tf,now){
 }
 export async function biquoteRequest(symbol,tf,fetcher=(url,init)=>globalThis.fetch(url,init)){
  if(!allowedProvider(symbol,tf,ALT))throw Error("BIQUOTE_MAPPING_INVALID");
- let r;try{r=await fetcher("https://biquote.io/api/"+symbol+"/ohlc?interval="+(tf===300?"5m":"15m")+"&limit=200",{redirect:"error",signal:AbortSignal.timeout(12000),headers:{Accept:"application/json"}})}catch{throw Error("BIQUOTE_NETWORK_ERROR")}
+ const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),12000);
+ let r;try{r=await fetcher("https://biquote.io/api/"+symbol+"/ohlc?interval="+(tf===300?"5m":"15m")+"&limit=200",{redirect:"manual",signal:abort.signal,headers:{Accept:"application/json"}})}catch(error){const status=abort.signal.aborted?"BIQUOTE_NETWORK_TIMEOUT":error?.name==="TypeError"?"BIQUOTE_NETWORK_TYPE_ERROR":"BIQUOTE_NETWORK_ERROR";throw Error(status)}finally{clearTimeout(timer)}
  if(!r.ok){const error=Error("BIQUOTE_HTTP_"+r.status);const raw=r.headers?.get("Retry-After");const secs=raw&&/^\d+$/.test(raw)?Number(raw):raw?Math.max(0,Math.ceil((Date.parse(raw)-Date.now())/1000)):0;error.retryAfter=Number.isFinite(secs)?secs:0;try{await r.body?.cancel()}catch{}throw error;}
  const raw=await r.text();if(raw.length>250000)throw Error("BIQUOTE_RESPONSE_OVERSIZE");
  try{return JSON.parse(raw)}catch{throw Error("BIQUOTE_JSON_INVALID")}
@@ -470,7 +471,7 @@ export default {
       if (r?.connected!==1) throw new Error("DB");
       return Response.json({application:"Quorum AI",environment:"CLOUD",worker_status:"ONLINE",
         database_status:"CONNECTED",collector:"DERIV_FOCUS_M5_M15_HANDLER_INSTALLED",
-        version:"cloud-focus-v10",focus:FOCUS,dashboard:"/dashboard",
+        version:"cloud-focus-v10.1",focus:FOCUS,dashboard:"/dashboard",
         research_engine:"INSTALLED_NOT_ACCEPTED",continuous_learning:"PROSPECTIVE_EVIDENCE_REQUIRED",trading_enabled:false},{headers});
     } catch {
       return Response.json({application:"Quorum AI",database_status:"CONNECTION_FAILED",
