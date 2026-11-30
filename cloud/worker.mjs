@@ -320,9 +320,12 @@ export default {
         let researchStatus="RESEARCH_FAILED";
         try {
           const n=Math.floor(Date.now()/1000);
-          // Alternate shadow and research to bound work; legacy cohorts unchanged.
-          if(Math.floor(n/60)%2===0)researchStatus=await nextResearchCycle(db,result.key,n);
-          else researchStatus=await shadowCycle(db,result.key,n);
+          // Prioritize one bar of active shadow work, then finish the frozen research
+          // cohort. Register the independent shadow experiment atomically with
+          // the first discovery decision, before its future interval begins.
+          const shadow=await db.prepare("SELECT next_epoch FROM quorum_shadow_accounts WHERE symbol=? AND provider=? AND timeframe_seconds=? AND state='ACTIVE' LIMIT 1").bind(...result.key).first();
+          if(shadow&&shadow.next_epoch+result.key[2]<=n)researchStatus=await shadowCycle(db,result.key,n);
+          else researchStatus=await nextResearchCycle(db,result.key,n);
         }
         catch { console.warn("Quorum research deferred: schema, resource or research error"); }
         await db.prepare(`INSERT INTO quorum_workers(worker_id,worker_type,status,heartbeat_at)
@@ -764,6 +767,7 @@ export async function v8Cycle(db,key,now){
     const state=plan.adaptiveQualified||plan.controlQualified?"FROZEN":"HISTORICAL_REJECTED",forward=Math.max(job.cutoff+tf,Math.ceil(now/tf)*tf);
     const writes=variants.map(v=>db.prepare("INSERT OR IGNORE INTO quorum_strategy_registry(symbol,provider,timeframe_seconds,strategy_id,definition_json,created_at) VALUES (?,?,?,?,?,?)").bind(...key,v.id,JSON.stringify(v),now));
     writes.push(db.prepare("INSERT OR IGNORE INTO quorum_cloud_trials(id,symbol,provider,timeframe_seconds,policy,cutoff,created_at,forward_start,state,plan_json,completed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)").bind(job.id,...key,V8,job.cutoff,now,forward,state,JSON.stringify(plan),state==="HISTORICAL_REJECTED"?now:null),db.prepare("UPDATE quorum_v8_jobs SET state='FINISHED',updated_at=? WHERE id=?").bind(now,job.id),discoveryEvent(db,job.id+":decision",key,state==="FROZEN"?"CANDIDATE_FROZEN":"HISTORICAL_REJECTED","V8 two chronological training slices, separate holdout and cost stress; "+state,now));
+    if(plan.adaptiveQualified)writes.push(db.prepare("INSERT OR IGNORE INTO quorum_shadow_accounts(id,symbol,provider,timeframe_seconds,strategy_json,forward_start,next_epoch,state,account_json,created_at,updated_at) SELECT ?,?,?,?,?,?,?,'ACTIVE',?,?,? WHERE NOT EXISTS (SELECT 1 FROM quorum_shadow_accounts WHERE symbol=? AND provider=? AND timeframe_seconds=? AND state IN ('ACTIVE','GAP_SUSPENDED'))").bind(job.id,...key,JSON.stringify(plan.adaptive.variant),forward,forward,JSON.stringify(initialShadow()),now,now,...key));
     await db.batch(writes);return state==="FROZEN"?"TRIAL_FROZEN":"HISTORICAL_REJECTED";
   }
   const all=(await db.prepare("SELECT epoch,open,high,low,close FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? AND epoch<=? ORDER BY epoch DESC LIMIT 136").bind(...key,now-tf).all()).results.reverse();
@@ -885,12 +889,7 @@ export function shadowStep(state,rows,i,v,final=false){
 // paper trades on already known candles. One atomic bar per scheduled step.
 export async function shadowCycle(db,key,now){
   const tf=key[2],row=await db.prepare("SELECT * FROM quorum_shadow_accounts WHERE symbol=? AND provider=? AND timeframe_seconds=? AND state='ACTIVE' ORDER BY created_at LIMIT 1").bind(...key).first();
-  if(!row){
-    const trial=await db.prepare("SELECT id,plan_json,forward_start FROM quorum_cloud_trials WHERE symbol=? AND provider=? AND timeframe_seconds=? AND policy=? AND state='FROZEN' AND forward_start>=? ORDER BY cutoff LIMIT 1").bind(...key,V8,Math.ceil(now/tf)*tf).first();
-    if(!trial)return "SHADOW_AWAITING_FUTURE_TRIAL";
-    const plan=JSON.parse(trial.plan_json);if(!plan.adaptiveQualified)return "SHADOW_NO_QUALIFIED_ARM";
-    await db.prepare("INSERT OR IGNORE INTO quorum_shadow_accounts(id,symbol,provider,timeframe_seconds,strategy_json,forward_start,next_epoch,state,account_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,'ACTIVE',?,?,?)").bind(trial.id,...key,JSON.stringify(plan.adaptive.variant),trial.forward_start,trial.forward_start,JSON.stringify(initialShadow()),now,now).run();return "SHADOW_REGISTERED";
-  }
+  if(!row)return "SHADOW_AWAITING_FUTURE_TRIAL";
   if(now<row.next_epoch+tf)return "SHADOW_AWAITING_BAR";
   const bars=await v8Rows(db,key,row.next_epoch-V8WARM*tf,row.next_epoch,V8WARM+1);
   if(bars.length!==V8WARM+1||bars[0]?.epoch!==row.next_epoch-V8WARM*tf||!validWindow(bars,tf)){
