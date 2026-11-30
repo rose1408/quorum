@@ -4,3 +4,22 @@ test("shadow checkpoint persists partial exits, no lookahead, stop first",()=>{c
 test("statistics cannot certify short or dependent samples",()=>{assert.equal(statisticalAudit([1,2],10).status,"INSUFFICIENT_WINDOWS");const r=statisticalAudit(Array(30).fill(1),12);assert.equal(r.status,"DESCRIPTIVE_ONLY_DEPENDENCE_UNVERIFIED");assert.ok(r.adjustedSignLower<1)});
 
 test("combined fixed initial stop reserve cannot exceed 0.5 normalized units across four slots",()=>{const v=v8Variants("STEP_INDEX",300,0)[0],bars=Array.from({length:42},(_,i)=>({epoch:(i+1)*300,open:100+i*.1,high:100.3+i*.1,low:99.95+i*.1,close:100.15+i*.1})),a=initialShadow();a.equity=1000;a.dayStart=1000;a.peak=1000;const r=shadowStep(a,bars,40,{...v,target:10});const p=r.state.position;if(p)assert.ok(p.size*(p.risk+p.cost)<=.125+1e-12);assert.ok(r.events.some(e=>e.type==="OPEN"));});
+
+import {DatabaseSync} from "node:sqlite";import {readFileSync} from "node:fs";import {shadowCycle} from "./worker.mjs";
+test("shadow account advances one closed bar atomically, restart preserves checkpoint, gap blocks replacement",async()=>{
+ const raw=new DatabaseSync(":memory:");
+ raw.exec("CREATE TABLE quorum_schema(version INTEGER PRIMARY KEY,description TEXT);CREATE TABLE quorum_candles(symbol TEXT,provider TEXT,timeframe_seconds INTEGER,epoch INTEGER,open REAL,high REAL,low REAL,close REAL,PRIMARY KEY(symbol,provider,timeframe_seconds,epoch));");
+ raw.exec(readFileSync(new URL("./v9-schema.sql",import.meta.url),"utf8"));
+ const db={prepare(sql){let args=[];const stmt=raw.prepare(sql);return {bind(...a){args=a;return this},async first(){return stmt.get(...args)??null},async all(){return {results:stmt.all(...args)}},async run(){return stmt.run(...args)}}},async batch(stmts){raw.exec("BEGIN");try{for(const s of stmts)await s.run();raw.exec("COMMIT")}catch(e){raw.exec("ROLLBACK");throw e}}};
+ const key=["STEP_INDEX","DERIV_PUBLIC",300],v=v8Variants("STEP_INDEX",300,0)[0],start=41*300,insert=raw.prepare("INSERT INTO quorum_candles VALUES(?,?,?,?,?,?,?,?)");
+ for(let i=1;i<=42;i++)insert.run(...key,i*300,100+i*.1,100.3+i*.1,99.95+i*.1,100.15+i*.1);
+ raw.prepare("INSERT INTO quorum_shadow_accounts VALUES (?,?,?,?,?,?,?,'ACTIVE',?,?,?)").run("test",...key,JSON.stringify(v),start,start,JSON.stringify(initialShadow()),start-1,start-1);
+ assert.equal(await shadowCycle(db,key,start+300),"SHADOW_BAR_STORED");
+ const a=raw.prepare("SELECT next_epoch,account_json FROM quorum_shadow_accounts").get();assert.equal(a.next_epoch,start+300);
+ assert.equal(await shadowCycle(db,key,start+300),"SHADOW_AWAITING_BAR");
+ assert.equal(await shadowCycle(db,key,start+600),"SHADOW_BAR_STORED");
+ assert.equal(raw.prepare("SELECT COUNT(*) n FROM quorum_shadow_bars").get().n,2);
+ assert.equal(await shadowCycle(db,key,start+900+3600),"SHADOW_GAP_SUSPENDED");
+ assert.equal(raw.prepare("SELECT state FROM quorum_shadow_accounts").get().state,"GAP_SUSPENDED");
+ raw.close();
+});
