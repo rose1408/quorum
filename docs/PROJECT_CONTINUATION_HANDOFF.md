@@ -21,3 +21,5 @@ Use LOCAL_ACCEPTANCE.md and quorum.readiness to collect owner-side evidence.
 Readiness never grants execution or release authority. The learning_trials table
 records matched prospective adaptive/static comparisons; do not claim an edge
 from a single or overlapping window.
+
+Cloud direction: read cloud/README.md, apply research-schema.sql only to Quorum D1, manually install worker.mjs, verify version cloud-focus-v5.1, verify four registered streams and Cron. Use enable-focus.sql and acceptance.sql. Confirm heartbeat, real candles, owner Access denial/readback, CPU and actual later trials before marking operational. No merge or automated deploy. Never modify Premium Fusion.

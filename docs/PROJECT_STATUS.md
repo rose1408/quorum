@@ -54,3 +54,5 @@ Dashboard evidence filters and source metadata view added. Portfolio page now
 shows actual aligned closed-return correlations with at least 30 observations;
 missing/unmatched data is not interpreted as zero correlation. This remains
 read-only research, not consolidated account exposure.
+
+Cloud V5.1: owner selected four streams, Cloudflare + GitHub free-first. V3 deployed health confirmed, but both collector/candle tables empty; no accepted scheduled collection. Integrated V5.1 Worker includes public shell, owner-gated data API, chart, deterministic research families, chronological holdout, frozen prospective trials, independent hypothetical paper accounts, research heartbeats and migration. V5 cloud tests and narrow security CI passed. V5.1 CI pending. No production deployment of V5.1 or Cloudflare runtime/CPU acceptance yet. Deriv public mappings and private Access config must be verified. No full Python parity, broker-certified costs, learning edge or execution authorization.
