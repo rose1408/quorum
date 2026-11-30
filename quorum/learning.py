@@ -45,6 +45,10 @@ def connect(path):
         CREATE TABLE IF NOT EXISTS forward_evidence (
             candidate_id INTEGER NOT NULL, digest TEXT NOT NULL, evidence TEXT NOT NULL,
             PRIMARY KEY(candidate_id, digest));
+        CREATE TABLE IF NOT EXISTS paper_outcomes (
+            symbol TEXT NOT NULL, candidate_id INTEGER NOT NULL, trade_id TEXT NOT NULL,
+            closed INTEGER NOT NULL, net_r REAL NOT NULL, slippage_r REAL NOT NULL,
+            PRIMARY KEY(symbol,candidate_id,trade_id));
         CREATE TABLE IF NOT EXISTS errors (
             created INTEGER NOT NULL, symbol TEXT NOT NULL, message TEXT NOT NULL);
     """)
@@ -78,11 +82,16 @@ def run_market(db, spec, root, equity, now=None):
         raise ValueError("missing candles or wrong timeframe")
     if candles[-1].ts + profile.timeframe_s > now:
         raise ValueError("last candle not closed")
-    quality = DataQualityAgent(session_market=profile.session_market)
+    news = load_news(str(root / spec["news"]), utc_offset_hours=spec.get("news_utc_offset", 0)) if spec.get("news") else ()
+    quality = DataQualityAgent(session_market=profile.session_market,
+                               news_times=tuple(e.ts for e in news if e.impact >= 2) if profile.news_multiplier > 1 else (),
+                               news_window_s=profile.news_window_s)
     result = quality.check(candles)
     if not result.ok:
         raise ValueError("; ".join(result.issues))
-    news = load_news(str(root / spec["news"]), utc_offset_hours=spec.get("news_utc_offset", 0)) if spec.get("news") else ()
+    # Calendar provenance must be versioned separately; past release revisions
+    # cannot silently alter forward evidence. Keep only known historical events.
+    news = tuple(e for e in news if e.ts <= candles[-1].ts + profile.timeframe_s)
     if profile.name == "xau" and not news:
         raise ValueError("XAU news profile requires a calendar")
     # Cost/context changes start a new experiment lineage.
@@ -92,15 +101,32 @@ def run_market(db, spec, root, equity, now=None):
     if db.execute("SELECT 1 FROM research WHERE symbol=? AND policy=? AND digest=?",
                   (symbol, policy, digest)).fetchone():
         return "unchanged"
-    # Test the prior frozen candidate only on appended candles. Refuse revised history.
+    # Refuse revised histories; evaluate an earlier frozen candidate cumulatively
+    # on all appended bars, not a new candidate after every candle.
     prior = db.execute("SELECT id,digest,bars,evidence FROM research WHERE symbol=? AND policy=? ORDER BY id DESC LIMIT 1",
                        (symbol, policy)).fetchone()
     if prior:
         ident, old_digest, bars, raw = prior
         old = json.loads(raw)
+        if old.get("news_prefix", []) != [asdict(e) for e in news if e.ts <= old["cutoff"]]:
+            raise ValueError("historical calendar revised; version the source")
         if len(candles) <= bars or fingerprint(candles[:bars]) != old_digest:
             raise ValueError("history revised or truncated; start a new explicitly versioned source")
-        if old.get("family") and old.get("exam_passed"):
+    cohort = db.execute("SELECT id,digest,bars,evidence FROM research WHERE symbol=? AND policy=? ORDER BY id",
+                        (symbol, policy)).fetchall()
+    for ident, old_digest, bars, raw in cohort:
+        old = json.loads(raw)
+        if not (old.get("family") and old.get("exam_passed")):
+            continue
+        if len(candles) <= bars or fingerprint(candles[:bars]) != old_digest:
+            continue
+        last = db.execute("SELECT evidence FROM forward_evidence WHERE candidate_id=? ORDER BY rowid DESC LIMIT 1",
+                          (ident,)).fetchone()
+        if last and json.loads(last[0]).get("trades", 0) >= 30:
+            continue  # freeze the first completed forward evaluation
+        if len(candles) - bars < 100:
+            continue
+        if old.get("family"):
             context = Context(profile.tz_offset_hours, profile.day_start_hour, tuple(news))
             strategy = make_strategy(old["family"], old["params"], context)
             observer = MarketObserver(quality=quality)
@@ -109,19 +135,71 @@ def run_market(db, spec, root, equity, now=None):
                 costs = costs.with_news([e.ts for e in news if e.impact >= 2], profile.news_multiplier, profile.news_window_s)
             trades = simulate_detail(candles, lambda h: strategy.signal(symbol, h, observer), bars, None, costs)
             adjusted = drift_adjusted_r(trades, candles, bars)
-            evidence = {"trades": len(trades), "expectancy_r": expectancy([t.r for t in trades]),
+            from .agents.skeptic import Skeptic
+            verdict = Skeptic(min_trades=30).assess(adjusted)
+            net = expectancy([t.r for t in trades])
+            status = "collecting"
+            if len(trades) >= 30:
+                status = "candidate_for_review" if net > 0 and verdict.vote == Vote.APPROVE else "rejected_forward"
+            evidence = {"trades": len(trades), "expectancy_r": net,
                         "adjusted_r": expectancy(adjusted), "start": candles[bars].ts,
-                        "end": candles[-1].ts, "status": "forward_observation_only"}
+                        "end": candles[-1].ts, "status": status, "skeptic": asdict(verdict)}
             db.execute("INSERT OR IGNORE INTO forward_evidence VALUES(?,?,?)",
                        (ident, digest, canonical(evidence)))
+    # Retrain at most once per configured number of new bars, but continue
+    # checking forward cohorts on every fresh input.
+    retrain_bars = spec.get("retrain_bars", 288)
+    if isinstance(retrain_bars, bool) or not isinstance(retrain_bars, int) or retrain_bars < 100:
+        raise ValueError("retrain_bars must be an integer of at least 100")
+    if prior and len(candles) - prior[2] < retrain_bars:
+        return "forward evidence updated; retraining deferred"
     analysis = analyze_symbol(symbol, candles, AccountState(equity), QuorumConfig(), profile=profile, news=news)
     evidence = {"source": spec["source"], "family": analysis.strategy, "params": analysis.params,
                 "exam_passed": analysis.exam_passed, "exam": [asdict(v) for v in analysis.exam],
                 "candidates": [asdict(c) for c in analysis.lab.candidates] if analysis.lab else [],
-                "reason": analysis.decision.reason, "status": "research_only", "orders_enabled": False}
+                "reason": analysis.decision.reason, "status": "research_only", "orders_enabled": False,
+                "cutoff": candles[-1].ts + profile.timeframe_s,
+                "news_prefix": [asdict(e) for e in news]}
     db.execute("INSERT INTO research(symbol,policy,digest,bars,cutoff,created,evidence) VALUES(?,?,?,?,?,?,?)",
                (symbol, policy, digest, len(candles), candles[-1].ts, now, canonical(evidence)))
     return "recorded"
+
+
+def import_paper(db, path):
+    """Import externally observed, closed paper trades, idempotently by trade ID.
+    This is evidence, not a simulated fill or permission to trade.
+    """
+    rows = json.loads(Path(path).read_text(encoding="utf-8"))
+    with db:
+        for row in rows:
+            symbol, ident, trade_id = row["symbol"], row["candidate_id"], row["trade_id"]
+            closed, net, slip = row["closed"], row["net_r"], row["slippage_r"]
+            if (not isinstance(trade_id, str) or not trade_id or not isinstance(closed, int)
+                    or closed > time.time() or not all(math.isfinite(v) for v in (net, slip))):
+                raise ValueError("invalid paper outcome")
+            candidate = db.execute("SELECT cutoff,evidence FROM research WHERE id=? AND symbol=?", (ident, symbol)).fetchone()
+            if not candidate or closed <= candidate[0] or not json.loads(candidate[1]).get("exam_passed"):
+                raise ValueError("paper outcome is not linked to a qualified candidate")
+            values = (symbol, ident, trade_id, closed, net, slip)
+            old = db.execute("SELECT * FROM paper_outcomes WHERE symbol=? AND candidate_id=? AND trade_id=?",
+                             values[:3]).fetchone()
+            if old and tuple(old) != values:
+                raise ValueError("paper outcome revision refused")
+            db.execute("INSERT OR IGNORE INTO paper_outcomes VALUES(?,?,?,?,?,?)", values)
+
+
+def paper_status(db, candidate_id):
+    rows = db.execute("SELECT net_r,slippage_r FROM paper_outcomes WHERE candidate_id=? ORDER BY closed DESC,trade_id LIMIT 30",
+                      (candidate_id,)).fetchall()
+    avg = expectancy([r[0] for r in rows])
+    slip = expectancy([r[1] for r in rows])
+    row = db.execute("SELECT evidence FROM research WHERE id=?", (candidate_id,)).fetchone()
+    evidence = json.loads(row[0]) if row else {}
+    baseline = next((v["metrics"]["expectancy_r"] for v in evidence.get("exam", [])
+                     if v["agent"] == "validator" and v.get("metrics")), None)
+    halt = len(rows) >= 10 and (slip > .2 or avg <= 0 or (baseline is not None and baseline - avg > .6))
+    return {"candidate_id": candidate_id, "trades": len(rows), "net_r": avg,
+            "slippage_r": slip, "halt": halt, "status": "paper_evidence_only"}
 
 
 def cycle(db, manifest, root):
@@ -146,11 +224,18 @@ def main(argv=None):
     parser.add_argument("--db", default="quorum.sqlite3")
     parser.add_argument("--interval", type=int, default=3600)
     parser.add_argument("--once", action="store_true")
+    parser.add_argument("--import-paper", type=Path, help="import external closed paper outcomes before research")
+    parser.add_argument("--paper-status", type=int, help="show drift status for a candidate ID and exit")
     args = parser.parse_args(argv)
     if args.interval < 60:
         parser.error("interval must be at least 60 seconds")
     db = connect(args.db)
     try:
+        if args.import_paper:
+            import_paper(db, args.import_paper)
+        if args.paper_status is not None:
+            print(canonical(paper_status(db, args.paper_status)))
+            return 0
         while True:
             manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
             cycle(db, manifest, args.manifest.resolve().parent)

@@ -96,7 +96,8 @@ class RiskManager:
         if costs.overnight_pct and (p.exit_ts is None or p.ts is None):
             return no("financing horizon unknown")
         round_trip = costs.round_trip(p.ts)
-        if costs.news_times:
+        if costs.news_times and p.ts is not None and p.exit_ts is not None and any(
+                p.ts - costs.news_window_s <= t <= p.exit_ts + costs.news_window_s for t in costs.news_times):
             round_trip = max(round_trip, (costs.spread + 2 * costs.slippage) * costs.news_multiplier + costs.fee)
         loss_per_unit = risk + round_trip + costs.holding_cost(p.entry, horizon) + L.gap_buffer
         if (loss_per_unit - risk - L.gap_buffer) / risk > L.max_cost_r:

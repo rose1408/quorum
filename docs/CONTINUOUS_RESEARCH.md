@@ -38,3 +38,22 @@ currency equals quote currency and one unit moves one monetary unit per price
 point; do not interpret these research sizes as broker lots. Gap buffers are
 not guarantees. License selection is an owner decision; public is not the
 same as open source.
+
+## Local data bridge and forward cohorts
+```
+python -m quorum.feed_bridge research-data/mt5-history.json research-data/STEP.csv --timeframe 300
+```
+The bridge accepts the read-only Premium Fusion MT5 candle-history JSON envelope
+or normalized chart JSON with UTC epoch timestamps, skips open candles, refuses
+historical revisions and atomically appends to the local CSV. Use a single
+writer per destination and verify source/symbol before invoking it. It is not
+an authenticated downloader. The existing owner-only application is untouched.
+The worker keeps earlier qualified candidates frozen, checks cumulative new bars,
+and records a first 30-trade forward assessment as rejected or candidate for
+manual review. No automatic champion promotion. Retraining is throttled by
+retrain_bars (default 288). This is exploratory, not statistically independent
+across multiple cohorts. External closed paper outcomes can be imported via
+--import-paper and inspected with --paper-status CANDIDATE_ID; these are
+operator-supplied net R and slippage R and do not automatically halt the older
+scan CLI. Future work: enforce persistent halt across every advisory path,
+validate contract conversions and integrate authenticated data acquisition.

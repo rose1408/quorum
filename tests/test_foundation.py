@@ -48,3 +48,22 @@ class FoundationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             profile_from({"profile": "forex", "source": "export", "costs":
                           dict(spread=0, slippage=0, fee=0, overnight_pct=0)})
+
+    def test_bridge_deduplicates_and_blocks_revisions(self):
+        from quorum.feed_bridge import ingest
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "candles.csv"
+            candle = {"epoch": 300, "open": 1, "high": 2, "low": 1, "close": 2}
+            snap = {"granularity_seconds": 300, "candles": [candle]}
+            self.assertEqual(ingest(snap, path, 300, now=600), 1)
+            self.assertEqual(ingest(snap, path, 300, now=600), 0)
+            with self.assertRaises(ValueError):
+                ingest({"granularity_seconds": 300, "candles": [{**candle, "high": 3}]}, path, 300, now=600)
+
+    def test_bridge_ignores_open_candle(self):
+        from quorum.feed_bridge import ingest
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "candles.csv"
+            candle = {"epoch": 300, "open": 1, "high": 2, "low": 1, "close": 2}
+            self.assertEqual(ingest({"granularity_seconds": 300, "candles": [candle]}, path, 300, now=599), 0)
+            self.assertFalse(path.exists())
