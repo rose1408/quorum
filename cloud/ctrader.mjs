@@ -67,8 +67,13 @@ export async function ctraderRoute(req,env,ctx,authorize){
    if(!state||!/^[A-Za-z0-9_-]{43}$/.test(state)||state!==cookie(req)||!tokenString(code)||u.searchParams.has("error"))return reply(400,"CT_CALLBACK_STATE_OR_CODE_INVALID",clear);
    const claim=await db.prepare("UPDATE quorum_ct_oauth SET used=1 WHERE id=1 AND used=0 AND expires_at>=? AND state_hash=?").bind(now,await sha(state)).run();
    if(claim.meta?.changes!==1)return reply(409,"CT_CALLBACK_EXPIRED_OR_USED",clear);
-   const tokens=await exchange(env,"authorization_code",code),verified=await demoSession(env,tokens,{kind:"verify"}),cipher=await seal({...tokens,...verified},env);
-   await db.prepare("INSERT INTO quorum_ct_vault(id,cipher,status,updated_at,lease_until) VALUES(1,?,'VIEW_ONLY_DEMO_VERIFIED',?,0) ON CONFLICT(id) DO UPDATE SET cipher=excluded.cipher,status=excluded.status,updated_at=excluded.updated_at,lease_until=0 WHERE quorum_ct_vault.lease_until<=?").bind(cipher,now,now).run();
+   const lease=await db.prepare("INSERT INTO quorum_ct_vault(id,cipher,status,updated_at,lease_until) VALUES(1,'','AUTHORIZATION_IN_PROGRESS',?,?) ON CONFLICT(id) DO UPDATE SET status='AUTHORIZATION_IN_PROGRESS',updated_at=excluded.updated_at,lease_until=excluded.lease_until WHERE quorum_ct_vault.lease_until<=?").bind(now,now+120,now).run();
+   if(lease.meta?.changes!==1)return reply(409,"CT_VAULT_BUSY",clear);
+   try{
+    const tokens=await exchange(env,"authorization_code",code),verified=await demoSession(env,tokens,{kind:"verify"}),cipher=await seal({...tokens,...verified},env);
+    const saved=await db.prepare("UPDATE quorum_ct_vault SET cipher=?,status='VIEW_ONLY_DEMO_VERIFIED',updated_at=?,lease_until=0 WHERE id=1 AND status='AUTHORIZATION_IN_PROGRESS' AND lease_until=?").bind(cipher,now,now+120).run();
+    if(saved.meta?.changes!==1)throw Error("CT_VAULT_COMMIT_FAILED");
+   }catch{await db.prepare("UPDATE quorum_ct_vault SET cipher='',status='REAUTHORIZATION_REQUIRED',lease_until=0 WHERE id=1 AND status='AUTHORIZATION_IN_PROGRESS' AND lease_until=?").bind(now+120).run();return reply(503,"CT_AUTHORIZATION_NOT_COMPLETED",clear);}
    return new Response(null,{status:303,headers:{...headers,...clear,Location:"/dashboard#health"}});
   }
   return reply(405,"METHOD_NOT_ALLOWED");
