@@ -71,5 +71,12 @@ PROFILES = {
         grids=_US30, lab_min_trades=8,
         references=(("weekly_dip", {}), ("all_day_long", {})),
         expected_break_minutes=(360, 300), min_size=0.01, size_step=0.01),
-    "generic": MarketProfile("generic", "no market profile, generic search", 300, session_market=False),
+    "generic": MarketProfile("generic", "no market profile, generic search", 300, session_market=False,
+                             cost_note="zero costs are unverified; research only"),
+    "forex": MarketProfile("forex", "Forex, 5-minute", 300, cost_note="configure broker costs and quote conversion"),
+    "metals": MarketProfile("metals", "Metals, 5-minute", 300, cost_note="configure broker costs"),
+    "synthetic": MarketProfile("synthetic", "Synthetic indices, 5-minute, 24/7", 300,
+                               session_market=False, cost_note="configure symbol-specific broker costs"),
+    "crypto": MarketProfile("crypto", "Crypto, 5-minute, 24/7", 300,
+                            session_market=False, cost_note="configure venue costs and fees"),
 }

@@ -16,6 +16,7 @@ class AccountState:
     kill_switch: bool = False
     peak_equity: Optional[float] = None
     consecutive_losses: int = 0
+    existing_risk: Optional[float] = None  # monetary loss reserved for existing positions
 
 
 @dataclass(frozen=True)
@@ -29,6 +30,7 @@ class RiskLimits:
     max_cost_r: float = 0.25       # costs may not eat more than this share of the risk
     max_notional_multiple: Optional[float] = None  # cap on size * entry vs equity, off by default
     min_size: Optional[float] = None   # smallest tradable size on the broker, in units of the instrument
+    gap_buffer: float = 0.0  # extra adverse price movement budget, not a guaranteed stop
     size_step: Optional[float] = None  # sizes come in multiples of this; rounded down so risk is never exceeded
 
 
@@ -43,6 +45,27 @@ class RiskManager:
     def review(self, p: Proposal, account: AccountState, costs: CostModel = NO_COSTS) -> Verdict:
         L = self.limits
         no = lambda why: Verdict(self.name, Vote.REJECT, why)
+        values = (account.equity, account.daily_pnl, L.risk_per_trade, L.max_daily_loss,
+                  L.max_drawdown, L.max_cost_r, L.gap_buffer, p.entry, p.stop,
+                  costs.spread, costs.slippage, costs.fee, costs.overnight_pct, costs.news_multiplier)
+        if not all(math.isfinite(v) for v in values):
+            return no("non-finite risk inputs")
+        if not (0 < L.risk_per_trade <= 1 and 0 < L.max_daily_loss <= 1
+                and 0 < L.max_drawdown <= 1 and L.max_cost_r >= 0 and L.gap_buffer >= 0
+                and p.entry > 0 and p.stop > 0 and min(costs.spread, costs.slippage, costs.fee,
+                costs.overnight_pct) >= 0 and costs.news_multiplier >= 1):
+            return no("invalid risk inputs")
+        for v in (L.min_size, L.size_step, L.max_notional_multiple, account.peak_equity):
+            if v is not None and (not math.isfinite(v) or v <= 0):
+                return no("invalid size or equity limit")
+        if p.target is not None and (not math.isfinite(p.target) or p.target <= 0):
+            return no("invalid target")
+        if account.open_positions < 0 or account.consecutive_losses < 0:
+            return no("invalid account counts")
+        if account.existing_risk is not None and (not math.isfinite(account.existing_risk) or account.existing_risk < 0):
+            return no("invalid existing risk")
+        if account.open_positions and account.existing_risk is None:
+            return no("existing position risk is unknown")
         if account.kill_switch:
             return no("kill switch is on")
         if account.equity <= 0:
@@ -67,8 +90,23 @@ class RiskManager:
         c = cost_r(p, costs)
         if c > L.max_cost_r:
             return no(f"costs take {c:.0%} of the risk, limit is {L.max_cost_r:.0%}")
-        size = account.equity * L.risk_per_trade / risk
-        note = f"risking {L.risk_per_trade:.1%} of equity"
+        # Reserve costs, scheduled financing and a configurable gap buffer.
+        # Unscheduled gaps can still exceed this modeled loss.
+        horizon = max(0, p.exit_ts - p.ts) if p.exit_ts is not None and p.ts is not None else 0
+        if costs.overnight_pct and (p.exit_ts is None or p.ts is None):
+            return no("financing horizon unknown")
+        round_trip = costs.round_trip(p.ts)
+        if costs.news_times:
+            round_trip = max(round_trip, (costs.spread + 2 * costs.slippage) * costs.news_multiplier + costs.fee)
+        loss_per_unit = risk + round_trip + costs.holding_cost(p.entry, horizon) + L.gap_buffer
+        if (loss_per_unit - risk - L.gap_buffer) / risk > L.max_cost_r:
+            return no("stressed costs exceed risk cost limit")
+        remaining = L.max_daily_loss * account.equity + min(0.0, account.daily_pnl) - (account.existing_risk or 0.0)
+        budget = min(account.equity * L.risk_per_trade, remaining)
+        if budget <= 0:
+            return no("no remaining daily risk budget")
+        size = budget / loss_per_unit
+        note = "size includes modeled costs and gap buffer"
         if L.max_notional_multiple is not None:
             cap = account.equity * L.max_notional_multiple / p.entry
             if size > cap:
@@ -78,4 +116,7 @@ class RiskManager:
         if L.min_size is not None and size < L.min_size:
             return no(f"the right size for this stop is below the smallest tradable size of {L.min_size:g}; "
                       "the account is too small for this stop distance at this risk per trade")
-        return Verdict(self.name, Vote.APPROVE, note, size)
+        if size <= 0 or not math.isfinite(size):
+            return no("no positive tradable size")
+        return Verdict(self.name, Vote.APPROVE, note, size,
+                       {"modeled_loss": size * loss_per_unit, "loss_per_unit": loss_per_unit})

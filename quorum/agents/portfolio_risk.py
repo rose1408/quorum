@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 
 
 @dataclass(frozen=True)
@@ -51,11 +52,30 @@ class PortfolioRiskManager:
             return metrics.get("expectancy_r", 0.0)
 
         approved.sort(key=expectancy, reverse=True)
+        if not math.isfinite(account.equity) or account.equity <= 0:
+            return PortfolioPlan((), (), 0.0, ("invalid equity",))
+        existing = account.existing_risk
+        if account.open_positions and existing is None:
+            return PortfolioPlan((), tuple((a.symbol, "existing risk unknown") for a in approved), 0.0, ())
+        if existing is not None and (not math.isfinite(existing) or existing < 0):
+            return PortfolioPlan((), (), 0.0, ("invalid existing risk",))
+        reserved = (existing or 0.0) / account.equity
         slots = max(0, L.max_positions - account.open_positions)
-        chosen, skipped, total = [], [], 0.0
+        chosen, skipped, total = [], [], reserved
+
+        def risk_fraction(a):
+            d, p = a.decision, a.decision.proposal
+            metrics = next((v.metrics for v in d.verdicts if v.agent == "risk_manager" and v.metrics), {})
+            return metrics.get("modeled_loss", d.size * abs(p.entry - p.stop)) / account.equity
         for a in approved:
             d, p = a.decision, a.decision.proposal
-            risk_frac = d.size * abs(p.entry - p.stop) / account.equity
+            risk_frac = risk_fraction(a)
+            if not math.isfinite(risk_frac) or risk_frac <= 0:
+                skipped.append((a.symbol, "invalid risk"))
+                continue
+            if account.open_positions:
+                skipped.append((a.symbol, "existing position correlation is unknown"))
+                continue
             if len(chosen) >= slots:
                 skipped.append((a.symbol, f"position limit of {L.max_positions} reached"))
                 continue
@@ -77,7 +97,7 @@ class PortfolioRiskManager:
 
         allocations = tuple(
             Allocation(a.symbol, a.decision.proposal.side.value, a.decision.size,
-                       a.decision.size * abs(a.decision.proposal.entry - a.decision.proposal.stop) / account.equity,
+                       risk_fraction(a),
                        a.decision.reason)
             for a in chosen)
         return PortfolioPlan(allocations, tuple(skipped), total, ())
