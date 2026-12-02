@@ -87,3 +87,14 @@ was NOT imported into the Biquote series (it would create a seam); the weekly di
 Verified locally: 130 node tests, 250 Python tests, 17/17 evaluations.
 Open: Deriv upgrade-429 from shared Cloudflare egress cannot be fixed from our side; cTrader awaits approval;
 Biquote keeps about one week of M5 history, so its archive backfill is parked by design.
+
+## 2026-12-02 (late): Deriv reduced to Step Index only
+Deriv gold (M5 and M15) disabled: it duplicated Biquote gold and used the shared-IP Deriv quota that Step Index needs.
+Deriv now polls one stream. xau_fusion reads Biquote only. Deriv documents that unauthenticated public WebSocket use is
+counted per client IP, and Cloudflare egress IPs are shared, so 429s remain possible; fixing it needs an authenticated
+app token (owner approval, not done) or an own-IP collector.
+Added `python3 -m quorum.ticks`: converts broker tick files (such as Exness tick history zips) into completed OHLC
+candles and compares them with another candle CSV. Offline research helper; Exness data must be downloaded by the owner.
+Exness tick history is public (bid/ask, whole months), but the page does not state the time zone or list instruments,
+so the timezone must be checked by comparing against Biquote before use (`--compare`, `--utc-offset`).
+Verified locally: 130 node tests, 256 Python tests.

@@ -11,7 +11,7 @@ const dayWindow=now=>{const m=minuteOfDay(now,PH);return m>=7*60&&m<12*60;};
 
 // gate(now): only evaluate while the rule can fire, so quiet hours cost no reads. warming(result): not enough history yet.
 export const RULES = Object.freeze([
-  {rule:"xau_fusion",symbol:"XAUUSD",tf:900,warmup:250,minBars:300,window:1500,
+  {rule:"xau_fusion",symbol:"XAUUSD",tf:900,sources:["BIQUOTE_AGGREGATE"],warmup:250,minBars:300,window:1500,
     run:c=>{const s=fusionSignals(c);return {s,plan:k=>fusionPlan(c,s,k)};}},
   {rule:"step_q",symbol:"STEP_INDEX",tf:300,warmup:250,minBars:300,window:1500,
     run:c=>{const s=stepQSignals(c);return {s,plan:k=>stepQPlan(c,s,k)};}},

@@ -7,7 +7,7 @@ function fakeD1(){const raw=new DatabaseSync(":memory:");
   const db={prepare(sql){let a=[];const st=raw.prepare(sql);return {bind(...x){a=x;return this},async first(){return st.get(...a)??null},async all(){return {results:st.all(...a)}},async run(){const r=st.run(...a);return {meta:{changes:Number(r.changes)}}},_run(){st.run(...a)}}},
     async batch(list){for(const s of list)s._run();}};
   return {raw,db};}
-const put=(raw,symbol,tf,candles)=>{const st=raw.prepare("INSERT OR IGNORE INTO quorum_candles VALUES(?,?,?,?,?,?,?,?,0)");const feed=symbol==="US30"?"BIQUOTE_AGGREGATE":"TEST_FEED";candles.forEach(([ts,o,h,l,c])=>st.run(symbol,feed,tf,ts,o,h,l,c));};
+const put=(raw,symbol,tf,candles)=>{const st=raw.prepare("INSERT OR IGNORE INTO quorum_candles VALUES(?,?,?,?,?,?,?,?,0)");const feed=symbol==="US30"||symbol==="XAUUSD"?"BIQUOTE_AGGREGATE":"TEST_FEED";candles.forEach(([ts,o,h,l,c])=>st.run(symbol,feed,tf,ts,o,h,l,c));};
 const signals=(raw,rule)=>raw.prepare("SELECT epoch,side,entry,stop,tp1,exit_epoch FROM quorum_rule_signals WHERE rule=? ORDER BY epoch").all(rule);
 const only=name=>RULES.filter(r=>r.rule===name);
 

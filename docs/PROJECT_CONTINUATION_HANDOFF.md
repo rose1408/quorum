@@ -39,3 +39,7 @@ Cloud direction: read cloud/README.md, apply research-schema.sql only to Quorum 
 - Step Index history gap-filled from MT5 export (provenance event HISTORY_IMPORT in quorum_system_events).
 - Next: confirm V12 Step Index leaves V12_AWAITING_CONTIGUOUS_HISTORY once Deriv recovers from 429; decide US30
   history seeding (separate labelled MT5 feed vs waiting until about Dec 31); TradingView parity still unchecked.
+
+- Deriv gold disabled; Deriv = Step Index only. Biquote carries XAUUSD and US30.
+- `quorum.ticks` ready for Exness tick files; owner downloads months of XAUUSD and US30, we compare to Biquote
+  before deciding whether Exness history replaces Biquote for research.
