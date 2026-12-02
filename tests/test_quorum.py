@@ -1502,6 +1502,17 @@ class ScaleOutWalkTests(unittest.TestCase):
         self.assertAlmostEqual(r, 0.25 * 1.0 + 0.75 * 1.5)
         self.assertEqual(j, 3)
 
+    def test_a_live_atr_trail_follows_each_candles_atr_not_the_one_at_entry(self):
+        b = self.bar
+        p = Proposal("E", Side.LONG, 100, 95, None, "t", trail=2.0, trail_atr_len=2, trail_atr_seed=1.0, trail_mult=2.0)
+        candles = [b(0, 100, 100, 100, 100), b(1, 100, 102, 100, 101), b(2, 101, 101, 99.9, 100), b(3, 100, 100, 98, 99)]
+        r, j = walk(p, candles, 1)
+        # ATR after candle 1 is (1 + 2) / 2 = 1.5, after candle 2 (1.5 + 1.1) / 2 = 1.3, so the stop is 102 - 2 * 1.3 = 99.4
+        self.assertEqual(j, 3)
+        self.assertAlmostEqual(r, (99.4 - 100) / 5)
+        fixed = Proposal("E", Side.LONG, 100, 95, None, "t", trail=2.0)
+        self.assertAlmostEqual(walk(fixed, candles, 1)[0], 0.0)    # a distance fixed at entry would have stopped at 100
+
     def test_a_stop_before_the_first_target_takes_both_parts(self):
         b = self.bar
         r, j = walk(self.long(tp1=101, tp1_share=0.5, trail=1.0), [b(0, 100, 100, 100, 100), b(1, 100, 100.5, 98.5, 99)], 1)

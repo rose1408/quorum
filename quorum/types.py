@@ -64,6 +64,9 @@ class Proposal:
     tp1_share: float = 0.0
     trail: float = 0.0               # trailing distance in price units; 0 means no trailing
     trail_after_tp1: bool = False    # start trailing only once the first target has filled
+    trail_atr_len: int = 0           # if set, the trail is `trail_mult` times a live ATR of this length, re-read each candle
+    trail_atr_seed: float = 0.0      # that ATR at the signal candle; the walk continues it candle by candle
+    trail_mult: float = 0.0
     trail_on_close: bool = False     # trail from the best close (True) or the best high or low (False)
     breakeven_after_tp1: bool = False  # after the first target fills, the rest never stops worse than entry
 

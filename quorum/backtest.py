@@ -115,17 +115,20 @@ def _walk_scaled(p: Proposal, candles: list, start: int, costs: CostModel, entry
     def better(a, b):                     # the more favourable of two prices for this side
         return max(a, b) if sign > 0 else min(a, b)
 
+    live = p.trail_atr_len > 0 and p.trail_atr_seed > 0 and p.trail_mult > 0
+    atr = p.trail_atr_seed                # ATR after the previous candle (Wilder smoothing, continued from the signal candle)
     for j in range(start, len(candles)):
         k = candles[j]
         held = (k.ts - entry_ts) if entry_ts is not None else 0
         cost = (base + costs.holding_cost(p.entry, held)) / risk
+        dist = p.trail_mult * atr if live else p.trail
         if p.exit_ts is not None and k.ts >= p.exit_ts:
             for leg in (0, 1):
                 if alive[leg]:
                     pnl += sizes[leg] * sign * (k.open - p.entry)
             return pnl / risk - cost, j
         if p.trail > 0 and (tp1_done or not p.trail_after_tp1):
-            cand = best - sign * p.trail
+            cand = best - sign * dist
             if p.breakeven_after_tp1 and tp1_done and share > 0:
                 cand = better(cand, p.entry)
             stops[1] = better(stops[1], cand)
@@ -150,6 +153,10 @@ def _walk_scaled(p: Proposal, candles: list, start: int, costs: CostModel, entry
             tp1_done = True               # the first leg was stopped out, nothing left to wait for
         if not any(alive):
             return pnl / risk - cost, j
+        if live:
+            prev_close = candles[j - 1].close if j > 0 else k.open
+            tr = max(k.high - k.low, abs(k.high - prev_close), abs(k.low - prev_close))
+            atr = (atr * (p.trail_atr_len - 1) + tr) / p.trail_atr_len
         ref = k.close if p.trail_on_close else (k.high if sign > 0 else k.low)
         if not (p.trail_on_close and p.trail_after_tp1 and not tp1_done):
             best = better(best, ref)

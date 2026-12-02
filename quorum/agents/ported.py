@@ -324,7 +324,6 @@ class XauFusion(_Sequential, Strategy):
     def caveats(self) -> tuple:
         return ("ported from the TradingView script XAUUSD Premium Fusion v1.05, built for 15-minute candles with an hourly trend check",
                 "enters at the close of the signal candle, TradingView fills at the next open",
-                "the runner's trailing distance is fixed at the ATR when the trade opens, TradingView re-reads it each candle",
                 "the breakout cooldown counts from the last breakout setup, TradingView counts from the last breakout trade it actually took",
                 "hourly candles are cut on UTC hour boundaries")
 
@@ -400,4 +399,5 @@ class XauFusion(_Sequential, Strategy):
                         f"Fusion {source.lower()} {'buy' if long else 'sell'}", ts=c.ts + b.step_s,
                         tp1=entry + side * atr * self.tp1_mult, tp1_share=self.tp1_percent / 100.0,
                         trail=self.runner_atr * atr, trail_after_tp1=not self.trail_immediately,
+                        trail_atr_len=self.atr_period, trail_atr_seed=atr, trail_mult=self.runner_atr,
                         trail_on_close=False, breakeven_after_tp1=self.move_be)
