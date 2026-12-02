@@ -12,6 +12,42 @@ const parse=s=>{try{return s?JSON.parse(s):null}catch{return null}};
 const median=a=>{const s=a.filter(Number.isFinite).sort((x,y)=>x-y);return s.length?s[Math.floor(s.length/2)]:null};
 const r1=x=>Number.isFinite(x)?Math.round(x*10)/10:null;
 
+// ---- Live conditions: recomputed every hour from the stored closed candles ----
+export const LIVE_STREAMS=[["STEP_INDEX","DERIV_PUBLIC",300],["XAUUSD","BIQUOTE_AGGREGATE",900],["XAUUSD","BIQUOTE_AGGREGATE",300],["US30","BIQUOTE_AGGREGATE",300]];
+const bps=r=>r.close>0?(r.high-r.low)/r.close*1e4:null;
+// rows: closed candles in time order. baseline: typical bar range in bps over the long history, when the timeframe matches.
+export function computeLive(rows,now,tf,baseline=null){
+  const ok=rows.filter(r=>Number.isFinite(bps(r)));
+  if(ok.length<20)return {status:"INSUFFICIENT_DATA",bars:ok.length};
+  const all=ok.map(bps),last24=ok.filter(r=>r.epoch>=now-86400),last4=ok.filter(r=>r.epoch>=now-4*3600);
+  const med7=median(all),med24=last24.length>=12?median(last24.map(bps)):null,med4=last4.length>=6?median(last4.map(bps)):null;
+  const ref=baseline&&baseline>0?baseline:med7,refName=baseline&&baseline>0?"long history":"stored week";
+  const ratio=med24!=null&&ref?med24/ref:null;
+  const regime=ratio==null?"UNKNOWN":ratio>1.5?"HIGH":ratio<0.67?"LOW":"NORMAL";
+  const hours={};for(const r of ok){const h=new Date(r.epoch*1000).getUTCHours();(hours[h]??=[]).push(bps(r));}
+  const hourRange=Object.fromEntries(Object.entries(hours).map(([h,v])=>[h,r1(v.reduce((a,b)=>a+b,0)/v.length)]));
+  const first24=last24[0],lastBar=ok.at(-1);
+  return {status:"OK",bars:ok.length,span_hours:Math.round((lastBar.epoch-ok[0].epoch)/3600),last_epoch:lastBar.epoch,last_close:lastBar.close,
+    median_range_bps_week:r1(med7),median_range_bps_24h:r1(med24),median_range_bps_4h:r1(med4),reference_bps:r1(ref),reference:refName,
+    range_ratio_24h:ratio==null?null:Math.round(ratio*100)/100,regime,
+    change_24h_pct:first24&&first24.open>0?Math.round((lastBar.close/first24.open-1)*10000)/100:null,
+    stored_bars_24h:last24.length,expected_bars_24h:Math.round(86400/tf),hour_range_bps:hourRange};
+}
+export async function refreshLive(db,now){
+  const last=await db.prepare("SELECT MAX(computed_at) AS t FROM quorum_live_profile").first().catch(()=>null);
+  if(last?.t&&now-last.t<3300)return 0;
+  let done=0;
+  const profs=(await db.prepare("SELECT symbol,timeframe_seconds,profile_json FROM quorum_market_profile").all().catch(()=>({results:[]}))).results??[];
+  for(const [symbol,provider,tf] of LIVE_STREAMS){
+    const rows=(await db.prepare("SELECT epoch,open,high,low,close FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? AND epoch>=? ORDER BY epoch").bind(symbol,provider,tf,now-7*86400).all()).results??[];
+    const pr=profs.find(x=>x.symbol===symbol&&x.timeframe_seconds===tf),base=pr?parse(pr.profile_json)?.median_bar_range_bps:null;
+    const out=computeLive(rows,now,tf,Number.isFinite(base)?base:null);
+    await db.prepare("INSERT INTO quorum_live_profile(symbol,provider,timeframe_seconds,computed_at,live_json) VALUES (?,?,?,?,?) ON CONFLICT(symbol,provider,timeframe_seconds) DO UPDATE SET computed_at=excluded.computed_at,live_json=excluded.live_json").bind(symbol,provider,tf,now,JSON.stringify(out)).run();
+    done++;
+  }
+  return done;
+}
+
 // Sunday 23:04 UTC is Monday 07:04 Manila, the Monday dip entry.
 export function nextMondayDipEntry(now){
   const d=new Date(now*1000);let t=Date.UTC(d.getUTCFullYear(),d.getUTCMonth(),d.getUTCDate(),23,4,0)/1000;
@@ -81,6 +117,8 @@ export async function advisoryData(db,now){
   const evidence=await q("SELECT id,market,topic,title,verdict,summary,stats_json,caveats_json,source FROM quorum_advisory_evidence ORDER BY market,id");
   const profRows=await q("SELECT symbol,timeframe_seconds,source,period_start,period_end,profile_json FROM quorum_market_profile");
   const profiles={};for(const r of profRows)profiles[r.symbol]={...parse(r.profile_json),period:[r.period_start,r.period_end],source:r.source,timeframe_seconds:r.timeframe_seconds};
+  const liveRows=await q("SELECT symbol,provider,timeframe_seconds,computed_at,live_json FROM quorum_live_profile ORDER BY symbol,timeframe_seconds");
+  const liveBy={};for(const r of liveRows)(liveBy[r.symbol]??=[]).push({timeframe_seconds:r.timeframe_seconds,provider:r.provider,computed_at:r.computed_at,...parse(r.live_json)});
   const dipState=(await q("SELECT status,bars,last_epoch,last_signal_epoch FROM quorum_rule_state WHERE rule='us30_weekly_dip' LIMIT 1"))[0]??null;
   const seedDays=(await q("SELECT COUNT(*) AS n FROM quorum_daily_seed WHERE symbol='US30'"))[0]?.n??0;
   const px=(await q("SELECT close FROM quorum_candles WHERE symbol='XAUUSD' AND provider='BIQUOTE_AGGREGATE' AND timeframe_seconds=900 ORDER BY epoch DESC LIMIT 1"))[0];
@@ -89,7 +127,7 @@ export async function advisoryData(db,now){
   const ctx={now,evidence,profiles,live:{XAUUSD:{last_close:px?.close},us30DipState:dipState,seedDays},news:{total:news.total||0,withActual:news.withActual||0}};
   const suggestions=buildSuggestions(ctx).map(s=>({...s,explain:explain(s,evidence)}));
   return {asOf:now,note:"Research and paper trading only. This page restates stored evidence; it is not a trade instruction and not a forecast.",
-    markets:MARKETS.map(m=>({...m,profile:profiles[m.symbol]??null,suggestions:suggestions.filter(s=>s.market===m.symbol)})),
+    markets:MARKETS.map(m=>({...m,profile:profiles[m.symbol]??null,live:liveBy[m.symbol]??[],suggestions:suggestions.filter(s=>s.market===m.symbol)})),
     evidence:evidence.map(e=>({id:e.id,market:e.market,title:e.title,verdict:e.verdict,summary:e.summary})),
     news:{total:ctx.news.total,withActual:ctx.news.withActual,upcoming}};
 }
@@ -153,11 +191,14 @@ export const ADVISORY_PAGE='<!doctype html><html lang="en"><head><meta charset="
 +"s.append(el('p','Hourly share of total movement (UTC hours, hover for Manila time). Tall bars are the busy hours.','muted'));s.append(bars(p));"
 +"const rows=[['History used',p.period[0]+' to '+p.period[1]+' · '+(p.source||'').replaceAll('_',' ')],['Typical bar range (basis points)',String(p.median_bar_range_bps)],['Volatility clustering (abs-return autocorrelation)',String(p.abs_return_ac1)],['Cost vs a typical bar range',String(Math.round(p.cost_to_median_range*1000)/10)+'%'],['12-hour variance ratio by year (1 = random walk)',p.vr48_by_year?Object.entries(p.vr48_by_year).map(([y,v])=>y+': '+v).join('  '):String(p.variance_ratio['48'])],['Range by year (bps)',p.year_range_bps?Object.entries(p.year_range_bps).map(([y,v])=>y+': '+v).join('  '):'—']];"
 +"rows.forEach(([k,v])=>{const r=el('div',undefined,'row');r.append(el('span',k,'muted'),el('strong',v));s.append(r)});return s}"
++"function liveConditions(m){const s=el('div',undefined,'panel');s.append(el('h2','Live conditions'));if(!m.live||!m.live.length){s.append(el('p','Not computed yet. This refreshes hourly from the stored candles.','muted'));return s}"
++"s.append(el('p','Recomputed every hour from stored closed candles. Regime compares the last 24 hours of bar range with the long-history typical range when available, otherwise with the stored week.','muted'));"
++"m.live.forEach(l=>{if(l.status!=='OK'){s.append(el('div','M'+l.timeframe_seconds/60+': not enough stored bars yet ('+(l.bars||0)+').','row muted'));return}const r=el('div',undefined,'row');r.append(el('span','M'+l.timeframe_seconds/60+' · '+clean(l.regime)+' volatility','muted'),el('strong',(l.range_ratio_24h==null?'—':l.range_ratio_24h+'x')+' vs '+l.reference+' · 24h change '+(l.change_24h_pct==null?'—':l.change_24h_pct+'%')+' · '+l.stored_bars_24h+'/'+l.expected_bars_24h+' bars in 24h'));s.append(r)});return s}"
 +"function news(){const n=DATA.news,s=el('div',undefined,'panel');s.append(el('h2','Economic calendar'));s.append(el('p',n.total+' events stored, '+n.withActual+' with an official actual. Consensus is frozen at release time.','muted'));if(!n.upcoming.length){s.append(el('p','No high-impact USD events stored.','muted'));return s}"
 +"const t=el('table'),hd=el('tr');['Release','Event','Consensus','Previous','Actual'].forEach(h=>hd.append(el('th',h)));t.append(hd);n.upcoming.forEach(e=>{const r=el('tr');[when(e.release_at),e.title,e.forecast_text||'—',e.previous_text||'—',e.actual_text||'—'].forEach(v=>r.append(el('td',v)));t.append(r)});s.append(t);return s}"
 +"function show(sym){cur=sym;document.querySelectorAll('#tabs button').forEach(b=>b.setAttribute('aria-current',String(b.dataset.sym===sym)));const m=DATA.markets.find(x=>x.symbol===sym),v=$('view');v.replaceChildren();"
 +"const b=el('div',undefined,'banner '+m.stance);b.append(el('strong',m.label+' · '+clean(m.stance)),el('div',m.headline));v.append(b);"
-+"const p=el('div',undefined,'panel');p.append(el('h2','Suggestions'));p.append(el('p','Open a suggestion to see why, the evidence, the caveats and what would change it.','muted'));m.suggestions.forEach(s=>p.append(suggestion(s)));v.append(p);v.append(profile(m));if(sym!=='STEP_INDEX')v.append(news())}"
++"const p=el('div',undefined,'panel');p.append(el('h2','Suggestions'));p.append(el('p','Open a suggestion to see why, the evidence, the caveats and what would change it.','muted'));m.suggestions.forEach(s=>p.append(suggestion(s)));v.append(p);v.append(liveConditions(m));v.append(profile(m));if(sym!=='STEP_INDEX')v.append(news())}"
 +"async function api(path){const r=await fetch(path,{headers:{Accept:'application/json'}});if(!r.ok)throw Error(r.status===403?'Owner authentication required':'Request failed ('+r.status+')');return r.json()}"
 +"async function load(){try{DATA=await api('/api/advisory');$('sub').textContent='Evidence as of '+when(DATA.asOf)+' · '+DATA.note;const t=$('tabs');t.replaceChildren();DATA.markets.forEach(m=>{const b=el('button',m.label);b.dataset.sym=m.symbol;b.addEventListener('click',()=>show(m.symbol));t.append(b)});show(location.hash.slice(1)||DATA.markets[0].symbol)}catch(e){$('error').hidden=false;$('error').textContent=e.message;$('sub').textContent=''}}"
 +"$('askform').addEventListener('submit',async ev=>{ev.preventDefault();const q=$('q').value.trim();if(!q)return;const out=$('answer');out.replaceChildren(el('p','Looking up stored evidence…','muted'));try{const r=await api('/api/advisory/explain?q='+encodeURIComponent(q)+'&market='+encodeURIComponent(cur||'ALL'));out.replaceChildren();r.answer.forEach(a=>out.append(el('p',a)));if(r.caveats.length){out.append(el('h3','Caveats'));out.append(list(r.caveats))}if(r.evidence.length)out.append(el('p','Based on: '+r.evidence.map(e=>e.title+' ('+e.source+')').join('; '),'muted'));if(r.topics.length)out.append(list(r.topics.map(t=>t.title)))}catch(e){out.replaceChildren(el('p',e.message,'notice'))}});"

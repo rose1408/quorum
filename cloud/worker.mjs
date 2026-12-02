@@ -3,7 +3,7 @@ import * as V12 from "./research-v12.mjs";
 import * as Accept from "./v12-acceptance.mjs";
 import {evaluateRules} from "./rule-runner.mjs";
 import {run as runNews} from "./news-core.mjs";
-import {advisoryData,answerQuestion,ADVISORY_PAGE} from "./advisory.mjs";
+import {advisoryData,answerQuestion,ADVISORY_PAGE,refreshLive} from "./advisory.mjs";
 // Quorum cloud V5: bounded research, frozen forward trials, private dashboard.
 const PAIRS = Object.freeze({
   BTCUSD: "BTC/USD", ETHUSD: "ETH/USD",
@@ -804,6 +804,7 @@ export default {
     const started=Math.floor(Date.now()/1000);
     try{await newsCycle(db,started);}catch{console.warn("Quorum news collection deferred");}
     try{await feedWatchdog(db,started);}catch{console.warn("Quorum feed watchdog deferred");}
+    try{await refreshLive(db,started);}catch{console.warn("Quorum live conditions deferred");}
     try{await evaluateRules(db,started);}catch{console.warn("Quorum rule evaluation deferred: schema or data not ready");}
     await db.prepare(`INSERT INTO quorum_workers(worker_id,worker_type,status,heartbeat_at)
       VALUES ('cloud-market-collector','MARKET_COLLECTOR','RUNNING',?)

@@ -82,3 +82,20 @@ test("the page script runs: renders every market, explanations, the live Monday-
   assert.ok(calls.some(u=>u.includes("/api/advisory/explain?q=is%20the%20monday")));assert.ok(byId.answer.textContent.includes("us30_dip"));
 });
 test("the page never injects HTML from data",()=>{assert.ok(!/innerHTML|insertAdjacentHTML|document\.write|eval\(/.test(ADVISORY_PAGE));});
+
+import {computeLive,refreshLive} from "./advisory.mjs";
+test("live conditions: regime compares the last day with the reference range",()=>{
+  const now=1_800_000_000,rows=[];
+  for(let i=0;i<600;i++){const e=now-(600-i)*300,wide=e>=now-86400;rows.push({epoch:e,open:100,high:100+(wide?0.3:0.1),low:100,close:100});}
+  const out=computeLive(rows,now,300,null);
+  assert.equal(out.status,"OK");assert.ok(out.range_ratio_24h>1.5);assert.equal(out.regime,"HIGH");
+  assert.equal(computeLive(rows,now,300,30).regime,"NORMAL");
+  assert.equal(computeLive(rows.slice(0,5),now,300).status,"INSUFFICIENT_DATA");
+});
+test("live refresh runs at most once an hour and stores statistics only",async()=>{
+  const writes=[];
+  const mk=last=>({prepare:sql=>({bind:(...p)=>({first:async()=>({t:last}),all:async()=>({results:[]}),run:async()=>{writes.push(sql.slice(0,24));}}),first:async()=>({t:last}),all:async()=>({results:[]})})});
+  assert.equal(await refreshLive(mk(1_800_000_000-600),1_800_000_000),0);
+  assert.equal(await refreshLive(mk(null),1_800_000_000),4);
+  assert.equal(writes.length,4);
+});

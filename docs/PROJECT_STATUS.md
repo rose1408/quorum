@@ -147,3 +147,8 @@ every year but is probably a spread artifact; unverified without bid/ask tick da
 - Feed watchdog no longer alarms in the first 20 minutes after the daily break (FEED_STALE false positive seen at 23:00 UTC).
 - First live FRED check: Unemployment Claims on 2026-12-03 13:30 UTC.
 - Audit: all cloud and collector tests pass; Deriv 429s on Step Index persist (~26/day) but the GitHub poller keeps candles flowing.
+
+## 2026-12-03 Live conditions (continuous research)
+- New table quorum_live_profile (cloud/live-schema.sql, applied). The Worker recomputes hourly, per stream, from stored closed candles: 7-day and 24-hour median bar range, ratio to the long-history typical range, volatility regime (HIGH above 1.5x, LOW below 0.67x), 24h change, stored-bar coverage and range by UTC hour.
+- The advisory page shows a Live conditions panel per market. Statistics only; no raw prices stored.
+- Limit: with about a week of stored candles the weekly figures are thin; the reference is the long MT5 history where the timeframe matches.
