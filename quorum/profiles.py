@@ -109,3 +109,7 @@ PROFILES["xau15"] = replace(
     PROFILES["xau5"], name="xau15",
     description="XAUUSD, 15-minute candles, includes your XAUUSD Premium Fusion rules",
     timeframe_s=900, grids=_FUSION, references=(("xau_fusion", {}),))
+PROFILES["us30m15"] = replace(
+    PROFILES["us30"], name="us30m15",
+    description="US30, 15-minute candles, your Monday-dip rule (all-day-long needs 5-minute candles or finer)",
+    timeframe_s=900, references=(("weekly_dip", {}),))

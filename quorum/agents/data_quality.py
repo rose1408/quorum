@@ -38,6 +38,18 @@ class DataQualityAgent:
         self.flat_run = flat_run
         self.max_feed_diff = max_feed_diff
 
+    @staticmethod
+    def _turbulent(rets, i, med, sigma, k: float = 10.0) -> bool:
+        """True when the moves just before or just after the spike and its reversal are also very large.
+
+        A bad tick sits alone in calm prices. A real crash or squeeze (April 2025 on US30) comes in a run of
+        very large candles, so one fully reversing candle inside it is a market event, not a data error.
+        """
+        for j in (i - 1, i + 2):
+            if 0 <= j < len(rets) and abs(rets[j] - med) / sigma > k:
+                return True
+        return False
+
     def _near_news(self, ts: int) -> bool:
         if not self.news_times:
             return False
@@ -119,7 +131,7 @@ class DataQualityAgent:
                         v_shape = nxt * r < 0 and abs(nxt + r) <= 0.25 * abs(r)
                         if not v_shape:
                             big.append(i + 1)
-                        elif z >= self.bad_tick_k and not self._near_news(candles[i + 1].ts):
+                        elif z >= self.bad_tick_k and not self._near_news(candles[i + 1].ts) and not self._turbulent(rets, i, med, sigma):
                             bad.append(i + 1)
                         else:
                             sharp.append((z, i + 1))  # sharp reversals are normal around releases and reopenings

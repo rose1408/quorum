@@ -1186,6 +1186,16 @@ class DataQualityHardeningTests(unittest.TestCase):
         self.assertTrue(r.ok)
         self.assertTrue(any("before 1990" in w for w in r.warnings))
 
+    def test_a_full_reversal_inside_a_crash_is_an_event_not_a_bad_tick(self):
+        c = spike_candles()
+        base = c[98].close
+        put(c, 99, base * 1.12)                               # the market is already moving violently
+        put(c, 100, base * 1.12 * 1.25, open_=base * 1.12)    # then one candle spikes...
+        put(c, 101, base * 1.12, open_=base * 1.12 * 1.25)    # ...and gives all of it back
+        r = DataQualityAgent().check(c)
+        self.assertFalse(any("bad ticks" in i for i in r.issues), r.issues)
+        self.assertTrue(any("sharp one-candle reversals" in w for w in r.warnings), r.warnings)
+
     def test_a_full_reversal_is_a_bad_tick_but_a_partial_one_is_just_a_big_move(self):
         c = spike_candles()
         put(c, 100, c[100].close * 1.25)                      # one candle jumps, the next goes back to normal
