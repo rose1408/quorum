@@ -23,3 +23,13 @@ records matched prospective adaptive/static comparisons; do not claim an edge
 from a single or overlapping window.
 
 Cloud direction: read cloud/README.md, apply research-schema.sql only to Quorum D1, manually install worker.mjs, verify version cloud-focus-v5.1, verify four registered streams and Cron. Use enable-focus.sql and acceptance.sql. Confirm heartbeat, real candles, owner Access denial/readback, CPU and actual later trials before marking operational. No merge or automated deploy. Never modify Premium Fusion.
+
+## Handoff 2026-12-02 (M4 cloud rules)
+
+- Branch dev/cloud-rules-m4 holds: cloud/stepq.mjs, cloud/us30.mjs, extended cloud/rule-runner.mjs (four rules, window gates,
+  per-rule error isolation), Deriv backoff and window change in cloud/worker.mjs, fixtures and their generators
+  (cloud/fixtures/make_stepq_fixture.py, make_us30_fixture.py, run with PYTHONPATH=. from the repo root), rules-schema-2.sql.
+- Regenerate dist/worker.single.mjs with `node cloud/build-single.mjs` after editing any cloud module, then paste it as worker.mjs
+  in the Cloudflare editor (or connect Wrangler to deploy modules directly).
+- Next: seed US30 history so the weekly dip can leave WARMING_UP; Fusion breakout cooldown still counts from setups, not
+  trades taken; TradingView parity unconfirmed; real news history still missing for the gold news rule.

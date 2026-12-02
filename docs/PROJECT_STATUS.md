@@ -56,3 +56,21 @@ missing/unmatched data is not interpreted as zero correlation. This remains
 read-only research, not consolidated account exposure.
 
 Cloud V5.1: owner selected four streams, Cloudflare + GitHub free-first. V3 deployed health confirmed, but both collector/candle tables empty; no accepted scheduled collection. Integrated V5.1 Worker includes public shell, owner-gated data API, chart, deterministic research families, chronological holdout, frozen prospective trials, independent hypothetical paper accounts, research heartbeats and migration. V5 cloud tests and narrow security CI passed. V5.1 CI pending. No production deployment of V5.1 or Cloudflare runtime/CPU acceptance yet. Deriv public mappings and private Access config must be verified. No full Python parity, broker-certified costs, learning edge or execution authorization.
+
+## 2026-12-02: cloud rules milestone (M4) on dev/cloud-rules-m4
+
+Verified locally: 127 node tests, 250 Python tests, 17/17 system evaluations.
+Cloud worker `quorum-ai` now runs four real rules on its stored candles (research evidence only, no orders):
+XAUUSD Premium Fusion (M15), Step Index Q v2 (M5), US30 Monday dip and US30 all-day-long (M5, Philippine clock).
+Each JS port is tested for exact parity with the Python engine on real MT5 history: Step Q 242 decisions and all plans
+identical on two 6,000-candle slices; US30 rules identical on real US30 slices (9 dip and 19 all-day-long signals).
+Deriv rate limits: measured about 15 collection errors in 16 hours, mostly HTTP 429 at the upgrade step. The old backoff
+escalated to 6 hours and a fetch window of 98 candles could not backfill it, leaving holes of 17.7 h and 6.6 h in Step Index
+data. Backoff for rate limits and network errors is now capped at 30 minutes and the fetch window is 288 candles (24 h of M5).
+Unverified: the changes are not live until deployed; no TradingView parity for any port; weekly dip needs 25 stored
+trading days of US30 candles (the database held about 3) so it reports WARMING_UP; Step Index data from Deriv remains
+the only free source and shares Cloudflare egress IPs with other users.
+None of the four rules has shown a profitable edge on the user's history (Fusion, Step Q, all-day-long: no edge; weekly dip:
+validator approved, skeptic rejected).
+Deployment note: the Cloudflare dashboard editor drops new module files, so the worker is deployed as the single file
+built by `node cloud/build-single.mjs` (cloud/dist/worker.single.mjs). Existing installs run cloud/rules-schema-2.sql once.
