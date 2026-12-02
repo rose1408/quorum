@@ -108,10 +108,17 @@ const TOPICS=[
   [/gold|xau/i,["gold_scalp","gold_news","gold_profile"]],
   [/us30|dow|index/i,["us30_dip","us30_allday","us30_profile"]],
 ];
+const NAMED={XAUUSD:/gold|xau/i,US30:/us30|dow\b|monday|all.?day/i,STEP_INDEX:/step|synthetic/i};
 export function answerQuestion(question,market,evidence){
   const text=String(question||"").slice(0,300);
   let ids=[];for(const [re,list] of TOPICS)if(re.test(text))for(const id of list)if(!ids.includes(id))ids.push(id);
-  if(market&&market!=="ALL")ids=ids.filter(id=>{const e=evidence.find(x=>x.id===id);return !e||e.market===market||e.market==="ALL";});
+  // The tab the person is on only narrows an unspecific question; naming a market in the question always wins.
+  const named=Object.keys(NAMED).filter(k=>NAMED[k].test(text));
+  const scope=named.length?named:(market&&market!=="ALL"?[market]:[]);
+  if(scope.length){
+    const narrowed=ids.filter(id=>{const e=evidence.find(x=>x.id===id);return !e||scope.includes(e.market)||e.market==="ALL";});
+    if(narrowed.length)ids=narrowed;
+  }
   let rows=ids.map(id=>evidence.find(e=>e.id===id)).filter(Boolean).slice(0,4);
   if(!rows.length){
     return {question:text,matched:[],answer:["I can only explain what Quorum has stored. Try asking about a market (Step Index, gold, US30), a rule (Monday dip, all day long), an idea (scalping, news, trends), or costs, hours, size, or data limits."],evidence:[],caveats:[],
@@ -137,7 +144,7 @@ export const ADVISORY_PAGE='<!doctype html><html lang="en"><head><meta charset="
 +"const when=e=>Number.isFinite(e)&&e>0?new Date(e*1000).toLocaleString('en-PH',{timeZone:'Asia/Manila',weekday:'short',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false})+' Manila':'—';"
 +"const clean=s=>String(s??'—').replaceAll('_',' ');"
 +"function kv(o){const d=el('div',undefined,'kv');Object.entries(o||{}).forEach(([k,v])=>d.append(el('span',clean(k)+': '+(typeof v==='object'?JSON.stringify(v):String(v)))));return d}"
-+"function suggestion(s){const d=el('details');const sm=el('summary');sm.append(el('span',clean(s.action),'pill '+s.action),document.createTextNode(s.title));d.append(sm);d.append(el('p',s.summary));"
++"function suggestion(s){const d=el('details');const sm=el('summary');sm.append(el('span',clean(s.action),'pill '+s.action),document.createTextNode(s.title));d.append(sm);"
 +"const x=s.explain;const live=s.live||{};if(s.id==='us30-paper-dip'){const b=el('div',undefined,'ev');b.append(el('strong','Live state'));b.append(list(['Rule status: '+clean(live.ruleStatus),'Next entry window opens: '+when(live.nextEntryEpoch),'Daily closes seeded from MT5 history: '+(live.seedDays||0)+' (replaced by stored closes as they accumulate)','Last paper signal: '+when(live.lastSignal)]));d.append(b)}"
 +"const w=el('div');w.append(el('h3','Why'));w.append(list(x.why));w.append(el('h3','Evidence'));x.evidence.forEach(e=>{const b=el('div',undefined,'ev');b.append(el('strong',e.title+' — '+e.verdictText));b.append(el('div',e.summary));b.append(kv(e.stats));b.append(el('div','Source: '+e.source,'muted'));w.append(b)});"
 +"if(!x.evidence.length)w.append(el('p','No stored evidence attached yet.','muted'));w.append(el('h3','Caveats'));w.append(list(x.caveats.length?x.caveats:['None recorded.']));w.append(el('h3','What would change this'));w.append(list(x.wouldChange));d.append(w);return d}"

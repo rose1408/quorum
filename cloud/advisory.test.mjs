@@ -37,6 +37,8 @@ test("the explainer answers from stored evidence only, filters by market, and ad
   assert.ok(a.matched.includes("gold_scalp"));assert.ok(a.answer[0].includes("No edge found"));assert.ok(a.caveats.length);
   const m=answerQuestion("is the monday dip worth it?","ALL",EVIDENCE);assert.deepEqual(m.matched.slice(0,1),["us30_dip"]);
   const filtered=answerQuestion("tell me about scalping and the monday dip","US30",EVIDENCE);assert.ok(!filtered.matched.includes("gold_scalp"));
+  const cross=answerQuestion("why not scalp gold on M5?","US30",EVIDENCE);assert.ok(cross.matched.includes("gold_scalp"),"a named market beats the tab");
+  const unnamed=answerQuestion("what about costs and spread?","US30",EVIDENCE);assert.ok(unnamed.matched.length>0);
   const unknown=answerQuestion("what is the weather","ALL",EVIDENCE);assert.deepEqual(unknown.matched,[]);assert.match(unknown.answer[0],/only explain what Quorum has stored/);assert.ok(unknown.topics.length);
   assert.equal(answerQuestion("x".repeat(5000),"ALL",EVIDENCE).question.length,300);
 });
