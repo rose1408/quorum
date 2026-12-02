@@ -57,7 +57,7 @@ def run(c, entries, exit_fn, cost):
             j+=1
         if out is None: break
         ret=(side*(out-entry)-cost)/entry*1e4
-        trades.append((c[i+1][0],ret,j-i)); i=j
+        trades.append((c[i+1][0],ret,j-i,side*(out-entry)-cost)); i=j
     return trades
 
 def summarize(tr):

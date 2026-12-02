@@ -17,3 +17,6 @@ quorum.local.json
 *.lock
 *.sqlite3-wal
 *.sqlite3-shm
+
+# Private broker exports used by offline research
+research/*/data/
