@@ -699,6 +699,16 @@ export default {
     const path = new URL(request.url).pathname;
     if(path.startsWith("/api/ctrader/")){const ct=await ctraderRoute(request,env,ctx,authorizeOwnerRequest);return ct??new Response("Not found",{status:404});}
     if (request.method!=="GET") return new Response("Method not allowed",{status:405});
+    if (path==="/api/evolution/status") {
+      const headers={"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"};
+      if (!await authorizeOwnerRequest(request,env,ctx)) return Response.json({error:"OWNER_AUTH_REQUIRED"},{status:403,headers});
+      try {
+        const db=env.RESEARCH_DB;
+        const artifacts=await db.prepare("SELECT COUNT(*) AS n FROM quorum_evolution_artifacts").first();
+        const evidence=await db.prepare("SELECT stage, COUNT(*) AS n FROM quorum_evolution_evidence GROUP BY stage ORDER BY stage").all();
+        return Response.json({artifacts:artifacts.n,evidence:evidence.results,executionEnabled:false,status:"RESEARCH_ONLY"},{headers});
+      } catch {return Response.json({error:"EVOLUTION_SCHEMA_OR_QUERY_UNAVAILABLE",executionEnabled:false},{status:503,headers});}
+    }
     if (path==="/api/research") {
       if (!await authorizeOwnerRequest(request,env,ctx)) return Response.json({error:"OWNER_AUTH_REQUIRED"},{status:403,headers:{"Cache-Control":"no-store"}});
       try { return Response.json(await dashboardData(env.RESEARCH_DB,new URL(request.url)),{headers:{"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}}); }
