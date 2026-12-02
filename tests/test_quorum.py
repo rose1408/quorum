@@ -1788,3 +1788,28 @@ class SignalListTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RoughNewsCalendarTests(unittest.TestCase):
+    def test_new_york_offset_follows_us_daylight_saving(self):
+        from datetime import date
+        from quorum.newsgen import new_york_offset_hours as off
+        self.assertEqual((off(date(2026, 3, 7)), off(date(2026, 3, 9)), off(date(2026, 10, 30)), off(date(2026, 11, 2))),
+                         (-5, -4, -4, -5))
+
+    def test_known_releases_land_on_the_right_utc_minute(self):
+        from datetime import date
+        from quorum.newsgen import generate
+        rows = {(time.strftime("%Y-%m-%d %H:%M", time.gmtime(ts)), n) for ts, n, _ in generate(date(2026, 1, 1), date(2026, 12, 31))}
+        self.assertIn(("2026-12-04 13:30", "Non-Farm Employment Change"), rows)   # December, New York on EST
+        self.assertIn(("2026-07-03 12:30", "Non-Farm Employment Change"), rows)
+        self.assertIn(("2026-12-09 19:00", "FOMC Rate Decision"), rows)
+        self.assertIn(("2026-06-17 18:00", "FOMC Rate Decision"), rows)
+
+    def test_the_file_loads_back_through_load_news(self):
+        from datetime import date
+        from quorum.newsgen import generate, write_csv
+        path = os.path.join(tempfile.mkdtemp(), "n.csv")
+        rows = generate(date(2025, 1, 1), date(2025, 12, 31))
+        write_csv(path, rows)
+        self.assertEqual([e.ts for e in load_news(path)], [r[0] for r in rows])

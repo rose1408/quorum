@@ -80,6 +80,10 @@ def main(argv=None) -> int:
                       help="keep only news for these currencies, comma separated (USD for gold and US30)")
     scan.add_argument("--news-utc-offset", type=float, default=0.0,
                       help="timezone of the times in the news calendar in hours from UTC")
+    ng = sub.add_parser("newsgen", help="write a rough news calendar (NFP and FOMC) for backtests when you have no real one")
+    ng.add_argument("--from", dest="start", default="2023-12-01")
+    ng.add_argument("--to", dest="end", default="2026-12-31")
+    ng.add_argument("--out", default="news_rough.csv")
     sig = sub.add_parser("signals", help="list every trade one strategy would take on a file, to compare with your TradingView chart")
     sig.add_argument("file")
     sig.add_argument("--family", required=True, help="strategy family, for example step_q or xau_fusion")
@@ -102,6 +106,13 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     if args.cmd == "signals":
         return _signals(args, parser)
+    if args.cmd == "newsgen":
+        from datetime import date
+        from .newsgen import generate, write_csv
+        rows = generate(date.fromisoformat(args.start), date.fromisoformat(args.end))
+        write_csv(args.out, rows)
+        print(f"wrote {len(rows)} events to {args.out} (NFP and FOMC only; see quorum/newsgen.py for what is missing)")
+        return 0
 
     profiles, news = {}, ()
     if args.cmd == "scan":

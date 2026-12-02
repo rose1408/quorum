@@ -151,6 +151,7 @@ The tool is deliberately strict, so it misses real edges when history is short. 
 - Run Step Index Q on real Step Index candles (a 5-minute file from Deriv or TradingView)
 - Real costs, swap and minimum lot from your broker, and a real news calendar for gold
 - Feed real paper fills into the Paper Monitor
+- `python -m quorum newsgen` writes a rough NFP and FOMC calendar (Dec 2023 to Dec 2026) for backtests when you have no real one; it misses CPI and everything unscheduled.
 - News calendars: `--news` reads ForexFactory exports as they are (separate Date `MM-DD-YYYY` and Time `10:15am` columns, All Day and Tentative rows skipped); `--news-currencies USD` keeps USD and All. A one-week calendar can show upcoming events but cannot backtest a news strategy.
 - Add an LLM layer on top for explanations, always calling the code for numbers; the system evals must keep passing
 
