@@ -105,7 +105,14 @@ def render_report(scan: ScanResult, equity: float) -> str:
         out.append(f"- Live decision: **{'approved' if d.approved else 'not approved'}**, {d.reason}")
         if d.proposal:
             p = d.proposal
-            tgt = f"target {p.target:.4f}" if p.target is not None else "no take-profit"
+            if p.target is not None:
+                tgt = f"target {p.target:.4f}"
+            elif p.tp1 is not None:
+                tgt = f"{p.tp1_share:.0%} off at {p.tp1:.4f}" + (f", the rest trailing {p.trail:.4f} behind the best price" if p.trail > 0 else "")
+            elif p.trail > 0:
+                tgt = f"no fixed target, trailing {p.trail:.4f} behind the best price"
+            else:
+                tgt = "no take-profit"
             ext = f", closes {format_local(p.exit_ts, a.tz_offset_hours)} (rule clock)" if p.exit_ts else ""
             out.append(f"- Idea: {p.side.value} at {p.entry:.4f}, stop {p.stop:.4f}, {tgt}{ext} ({p.rationale})")
         for v in d.verdicts:

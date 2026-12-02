@@ -19,7 +19,7 @@ from .scan import SymbolAnalysis, scan_markets
 from .agents import (AccountState, MarketFlow, MarketObserver, PaperMonitor, PaperTrade, PortfolioLimits,
                      PortfolioRiskManager, RiskLimits, RiskManager, StrategyAnalyst, Validator)
 from .agents import (AllDayLong, Breakout, Context, DataQualityAgent, MeanReversion, NewsBreakout, NewsFade,
-                     StrategyLab, TrendFollow, WeeklyDip)
+                     StepQ, StrategyLab, TrendFollow, WeeklyDip, XauFusion)
 from .backtest import NO_COSTS, Prefix, simulate, walk
 from .coordinator import Coordinator
 from .types import Candle, Decision, Proposal, Side, Verdict, Vote
@@ -215,7 +215,8 @@ def eval_no_future_leak() -> EvalResult:
 
     This catches a strategy whose answer depends on candles it is handed beyond the current one. It cannot
     catch one that secretly keeps its own full copy of the data, so a strategy must compute only from the
-    history it is given.
+    history it is given. The two ported strategies keep their indicators in a shared cache that is built
+    candle by candle, so this also proves the cache never reads past the candle it is asked about.
     """
     jobs = []
     trend = synthetic_market("trending", 700, 4)
@@ -227,6 +228,10 @@ def eval_no_future_leak() -> EvalResult:
     news_candles, events = synthetic_news_market(days=8, follow_through=0.5, seed=4)
     for make in (NewsBreakout, NewsFade):
         jobs.append(("news", make, news_candles, Context(news=events), int(len(news_candles) * 0.75)))
+    for tf, make in ((300, StepQ), (300, lambda: StepQ(adx_min=10.0, press_min=8.0)),
+                     (900, XauFusion), (900, lambda: XauFusion(min_adx=10.0, news_atr_ratio=1.4))):
+        ported = synthetic_market("trending", 4500, 4, tf_s=tf, start_ts=1_700_000_000)
+        jobs.append(("generic", make, ported, Context(), 4000))
     compared, bad = 0, []
     for kind, make, series, ctx, k in jobs:
         future = _garbage_future(series, k, seed=k)
@@ -242,6 +247,61 @@ def eval_no_future_leak() -> EvalResult:
                 break
     return EvalResult("no strategy changes its mind when the future is replaced", not bad and compared > 0,
                       f"compared {compared} live signals across {len(jobs)} strategies" if not bad else "; ".join(bad))
+
+
+def _same_features(a: list, b: list) -> bool:
+    return len(a) == len(b) and all(x == y or (x != x and y != y) for x, y in zip(a, b))
+
+
+def eval_cached_indicators_never_use_the_future() -> EvalResult:
+    """Every cached indicator value must be the same whether the data stops there or runs on.
+
+    The two ported strategies keep their indicators in a cache that is built once. If any value in it used a
+    later candle (a half-finished higher-timeframe bar, a pivot confirmed too early, a normalization over the
+    whole series), cutting the data short at an awkward point would change it. Compares eight cut points
+    against the full run, for every feature the strategies read.
+    """
+    from .agents.ported import FusionBundle, StepBundle
+    cuts = (211, 733, 1001, 1537, 2222, 3001, 3499, 3750)
+    checked, bad = 0, []
+    for kind, tf in ((StepBundle, 300), (FusionBundle, 900)):
+        series = synthetic_market("trending", 4000, 9, tf_s=tf, start_ts=1_700_000_000)
+        full = kind()
+        full.extend(series, len(series))
+        for cut in cuts:
+            part = kind()
+            part.extend(series, cut)
+            for name, values in vars(part).items():
+                if isinstance(values, list) and name not in ("candles", "highs", "lows"):
+                    checked += 1
+                    if not _same_features(values, getattr(full, name)[:cut]):
+                        bad.append(f"{kind.__name__}.{name} at a cut of {cut}")
+    return EvalResult("cached indicators are the same whether or not the future exists", not bad and checked > 0,
+                      f"compared {checked} feature series at {len(cuts)} cut points" if not bad else "; ".join(bad[:4]))
+
+
+def eval_scale_out_accounting() -> EvalResult:
+    """A partial exit plus a trailing runner must add up exactly as worked out by hand."""
+    def bar(i, o, h, l, c):
+        return Candle(i * 300, o, h, l, c)
+
+    flat = bar(0, 100, 100, 100, 100)
+    both_stopped = walk(Proposal("E", Side.LONG, 100, 99, None, "t", tp1=101, tp1_share=0.5, trail=1.0),
+                        [flat, bar(1, 100, 100.5, 98.5, 99)], 1)
+    gapped = walk(Proposal("E", Side.LONG, 100, 99, None, "t", tp1=101, tp1_share=0.5, trail=1.0),
+                  [flat, bar(1, 98, 98.5, 97, 98)], 1)
+    trailed = walk(Proposal("E", Side.LONG, 100, 99, None, "t", tp1=101, tp1_share=0.25, trail=0.5,
+                            trail_after_tp1=True, trail_on_close=True, breakeven_after_tp1=True),
+                   [flat, bar(1, 100, 101.2, 100, 101.0), bar(2, 101, 102, 100.9, 102),
+                    bar(3, 102, 103, 101.4, 102.9), bar(4, 102.9, 103, 101.0, 101.2)], 1)
+    short = walk(Proposal("E", Side.SHORT, 100, 101, None, "t", tp1=99, tp1_share=0.5, trail=0.5,
+                          trail_after_tp1=True, trail_on_close=False, breakeven_after_tp1=True),
+                 [flat, bar(1, 100, 100.2, 98.9, 99.0), bar(2, 99, 99.2, 98.0, 98.1), bar(3, 98.1, 98.9, 97.9, 98.8)], 1)
+    ok = (both_stopped == (-1.0, 1) and gapped == (-2.0, 1) and trailed is not None
+          and abs(trailed[0] - 1.375) < 1e-9 and trailed[1] == 3
+          and short is not None and abs(short[0] - 1.25) < 1e-9)
+    return EvalResult("partial exits and trailing runners add up exactly as worked out by hand", ok,
+                      f"both stopped {both_stopped}, gap {gapped}, trailed {trailed}, short {short}")
 
 
 def eval_search_never_sees_the_holdout() -> EvalResult:
@@ -261,7 +321,7 @@ ALL_EVALS = [eval_deterministic, eval_bad_data_blocks, eval_kill_switch_blocks, 
              eval_size_within_risk, eval_costs_reduce_results, eval_reported_numbers_match, eval_monitor_halts,
              eval_portfolio_caps, eval_parallel_matches_sequential, eval_gap_through_stop_costs_more_than_one_r,
              eval_riding_the_market_is_not_skill, eval_normal_closures_do_not_block_session_markets,
-             eval_no_future_leak, eval_search_never_sees_the_holdout]
+             eval_no_future_leak, eval_cached_indicators_never_use_the_future, eval_scale_out_accounting, eval_search_never_sees_the_holdout]
 
 
 def run_evals() -> list:

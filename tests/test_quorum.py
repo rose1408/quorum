@@ -1,4 +1,5 @@
 import unittest
+from dataclasses import replace
 from unittest import mock
 
 import os
@@ -24,6 +25,8 @@ from quorum.clock import DailyIndex, format_local, infer_timeframe, local_midnig
 from quorum.data import _session_open, load_news, synthetic_news_market, synthetic_session_market
 from quorum.profiles import PROFILES
 from quorum.scan import score_reference
+
+SYNTHETIC_US30 = replace(PROFILES["us30"], expected_break_minutes=(360, 300))   # the fake market breaks at 22:00 UTC
 
 EASY = dict(min_trades=0, min_expectancy_r=-99, min_positive_windows=0.0, min_robust=0.0)
 
@@ -1106,6 +1109,25 @@ def put(candles, i, close, open_=None):
 
 
 class DataQualityHardeningTests(unittest.TestCase):
+    def test_a_moderate_one_candle_reversal_is_a_warning_not_a_block(self):
+        c = spike_candles()
+        put(c, 100, c[100].close * 1.25)
+        strict = DataQualityAgent(bad_tick_k=10.0).check(c)
+        self.assertTrue(any("bad ticks" in i for i in strict.issues))
+        lenient = DataQualityAgent(bad_tick_k=1e6).check(c)   # same spike, but below the block threshold
+        self.assertFalse(any("bad ticks" in i for i in lenient.issues))
+        self.assertTrue(any("sharp one-candle reversals" in w for w in lenient.warnings), lenient.warnings)
+
+    def test_headerless_csv_is_read(self):
+        import tempfile, os
+        from quorum.data import load_candles
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "x.csv")
+            open(p, "w").write("2024.01.02 10:00,1.0,2.0,0.5,1.5,10\n2024.01.02 10:05,1.5,2.5,1.0,2.0,11\n")
+            got = load_candles(p)
+        self.assertEqual(len(got), 2)
+        self.assertEqual(got[1].close, 2.0)
+
     def test_missing_or_infinite_prices_are_flagged(self):
         for bad in (float("nan"), float("inf")):
             c = spike_candles()
@@ -1147,7 +1169,7 @@ class DataQualityHardeningTests(unittest.TestCase):
 
 class ScheduleCheckTests(unittest.TestCase):
     def setUp(self):
-        self.p = PROFILES["us30"]
+        self.p = SYNTHETIC_US30
         self.q = DataQualityAgent(session_market=True)
         self.good = synthetic_session_market(years=0.3, seed=2)
 
@@ -1182,7 +1204,7 @@ class InputHardeningTests(unittest.TestCase):
     def test_tiny_and_empty_inputs_do_not_crash_a_scan_and_say_why(self):
         for candles in ([], synthetic_candles(1), synthetic_candles(40)):
             res = scan_markets({"X": candles}, AccountState(equity=1000.0), QuorumConfig(), workers=1,
-                               profiles={"X": PROFILES["us30"]})
+                               profiles={"X": SYNTHETIC_US30})
             self.assertFalse(res.analyses[0].decision.approved)
             self.assertIn("far too few", res.analyses[0].decision.reason)
 
@@ -1299,12 +1321,12 @@ class ScanHardeningTests(unittest.TestCase):
         c = synthetic_session_market(years=0.3, seed=2)
         shifted = [Candle(x.ts + 2 * 3600, x.open, x.high, x.low, x.close) for x in c]
         res = scan_markets({"US30": shifted}, AccountState(equity=1000.0), QuorumConfig(), workers=1,
-                           profiles={"US30": PROFILES["us30"]})
+                           profiles={"US30": SYNTHETIC_US30})
         text = render_report(res, 1000.0)
         self.assertIn("Check this first", text)
         self.assertIn("--data-utc-offset +2", text)
         fine = scan_markets({"US30": c}, AccountState(equity=1000.0), QuorumConfig(), workers=1,
-                            profiles={"US30": PROFILES["us30"]})
+                            profiles={"US30": SYNTHETIC_US30})
         self.assertNotIn("Check this first", render_report(fine, 1000.0))
 
     def test_the_scorecard_reports_the_average_trade_as_a_percent_of_price(self):
@@ -1334,7 +1356,8 @@ class CommandLineTimezoneTests(unittest.TestCase):
         outs = {}
         for label, extra in (("wrong", []), ("right", ["--data-utc-offset", "2"])):
             out = os.path.join(folder, label + ".md")
-            self.assertEqual(cli_main(["scan", path + "=us30", "--workers", "1", "--out", out, *extra]), 0)
+            with mock.patch.dict(PROFILES, {"us30": SYNTHETIC_US30}):   # the fake market breaks at 22:00 UTC
+                self.assertEqual(cli_main(["scan", path + "=us30", "--workers", "1", "--out", out, *extra]), 0)
             with open(out) as f:
                 outs[label] = f.read()
         self.assertIn("Check this first", outs["wrong"])
@@ -1345,6 +1368,371 @@ class SystemEvalTests(unittest.TestCase):
     def test_all_system_evals_pass(self):
         failed = [r for r in run_evals() if not r.passed]
         self.assertEqual(failed, [], [f"{r.name}: {r.detail}" for r in failed])
+
+
+# ───────────────────── the two ported TradingView strategies ─────────────────────
+
+NAN = float("nan")
+
+
+def _rma(v, n):
+    out = [NAN] * len(v)
+    if len(v) >= n:
+        x = sum(v[:n]) / n
+        out[n - 1] = x
+        for i in range(n, len(v)):
+            x = (x * (n - 1) + v[i]) / n
+            out[i] = x
+    return out
+
+
+def _ema(v, n):
+    a, x, out = 2 / (n + 1), v[0], [v[0]]
+    for t in v[1:]:
+        x = a * t + (1 - a) * x
+        out.append(x)
+    return out
+
+
+def _wma(v, n):
+    return [NAN if i < n - 1 else sum(v[i - n + 1 + j] * (j + 1) for j in range(n)) / (n * (n + 1) / 2)
+            for i in range(len(v))]
+
+
+def _hma(v, n):
+    half, full = _wma(v, int(n / 2)), _wma(v, n)
+    d = [NAN if a != a or b != b else 2 * a - b for a, b in zip(half, full)]
+    m, first = int(round(n ** 0.5)), next(i for i, x in enumerate(d) if x == x)
+    out = [NAN] * len(v)
+    for i in range(first + m - 1, len(v)):
+        out[i] = sum(d[i - m + 1 + j] * (j + 1) for j in range(m)) / (m * (m + 1) / 2)
+    return out
+
+
+def _true_range(c):
+    return [c[0].high - c[0].low] + [max(c[i].high - c[i].low, abs(c[i].high - c[i - 1].close),
+                                         abs(c[i].low - c[i - 1].close)) for i in range(1, len(c))]
+
+
+def _rsi(v, n):
+    up = _rma([max(v[i] - v[i - 1], 0) for i in range(1, len(v))], n)
+    dn = _rma([max(v[i - 1] - v[i], 0) for i in range(1, len(v))], n)
+    return [NAN] + [NAN if a != a else 100 if b == 0 else 100 - 100 / (1 + a / b) for a, b in zip(up, dn)]
+
+
+def _adx(c, n=14):
+    tr = _true_range(c)[1:]
+    up = [c[i].high - c[i - 1].high for i in range(1, len(c))]
+    dn = [c[i - 1].low - c[i].low for i in range(1, len(c))]
+    pl = [u if (u > d and u > 0) else 0 for u, d in zip(up, dn)]
+    mi = [d if (d > u and d > 0) else 0 for u, d in zip(up, dn)]
+    t, p, m = _rma(tr, n), _rma(pl, n), _rma(mi, n)
+    dp = [100 * a / b if a == a else NAN for a, b in zip(p, t)]
+    dm = [100 * a / b if a == a else NAN for a, b in zip(m, t)]
+    dx = [NAN if a != a else 100 * abs(a - b) / ((a + b) or 1) for a, b in zip(dp, dm)]
+    first = next(i for i, x in enumerate(dx) if x == x)
+    out = [NAN] * len(dx)
+    for i, x in enumerate(_rma(dx[first:], n)):
+        out[first + i] = x
+    return [NAN] + dp, [NAN] + dm, [NAN] + out
+
+
+def _near(a, b, tol=1e-6):
+    return (a != a and b != b) or abs(a - b) <= tol * max(1.0, abs(b))
+
+
+def ported_series(kind="random", n=3000, tf=900, seed=3):
+    return synthetic_market(kind, n, seed, tf_s=tf, start_ts=1_700_000_000)
+
+
+class ScaleOutWalkTests(unittest.TestCase):
+    @staticmethod
+    def bar(i, o, h, l, c):
+        return Candle(i * 300, o, h, l, c)
+
+    def long(self, **kw):
+        return Proposal("E", Side.LONG, 100, 99, None, "t", **kw)
+
+    def test_first_target_then_a_runner_stopped_at_the_trail(self):
+        b = self.bar
+        p = self.long(tp1=101, tp1_share=0.25, trail=0.5, trail_after_tp1=True, trail_on_close=True,
+                      breakeven_after_tp1=True)
+        r, j = walk(p, [b(0, 100, 100, 100, 100), b(1, 100, 101.2, 100, 101.0), b(2, 101, 102, 100.9, 102),
+                        b(3, 102, 103, 101.4, 102.9), b(4, 102.9, 103, 101.0, 101.2)], 1)
+        self.assertAlmostEqual(r, 0.25 * 1.0 + 0.75 * 1.5)
+        self.assertEqual(j, 3)
+
+    def test_a_stop_before_the_first_target_takes_both_parts(self):
+        b = self.bar
+        r, j = walk(self.long(tp1=101, tp1_share=0.5, trail=1.0), [b(0, 100, 100, 100, 100), b(1, 100, 100.5, 98.5, 99)], 1)
+        self.assertEqual((r, j), (-1.0, 1))
+
+    def test_stop_wins_when_one_candle_touches_both(self):
+        b = self.bar
+        r, _ = walk(self.long(tp1=101, tp1_share=0.5, trail=1.0), [b(0, 100, 100, 100, 100), b(1, 100, 101.5, 98.9, 100)], 1)
+        self.assertAlmostEqual(r, -1.0)
+
+    def test_a_gap_through_the_stop_costs_more_than_one_r(self):
+        b = self.bar
+        r, _ = walk(self.long(tp1=101, tp1_share=0.5, trail=1.0), [b(0, 100, 100, 100, 100), b(1, 98, 98.5, 97, 98)], 1)
+        self.assertAlmostEqual(r, -2.0)
+
+    def test_costs_come_off_once_for_the_whole_position(self):
+        b = self.bar
+        cs = [b(0, 100, 100, 100, 100), b(1, 100, 100.5, 98.5, 99)]
+        free, _ = walk(self.long(tp1=101, tp1_share=0.5, trail=1.0), cs, 1)
+        paid, _ = walk(self.long(tp1=101, tp1_share=0.5, trail=1.0), cs, 1, CostModel(spread=0.2))
+        self.assertAlmostEqual(free - paid, 0.2)
+
+    def test_a_short_mirrors_a_long(self):
+        b = self.bar
+        p = Proposal("E", Side.SHORT, 100, 101, None, "t", tp1=99, tp1_share=0.5, trail=0.5, trail_after_tp1=True,
+                     breakeven_after_tp1=True)
+        r, j = walk(p, [b(0, 100, 100, 100, 100), b(1, 100, 100.2, 98.9, 99.0), b(2, 99, 99.2, 98.0, 98.1),
+                        b(3, 98.1, 98.9, 97.9, 98.8)], 1)
+        self.assertAlmostEqual(r, 0.5 * 1.0 + 0.5 * 1.5)
+        self.assertEqual(j, 3)
+
+    def test_breakeven_keeps_the_runner_from_losing_after_the_first_target(self):
+        b = self.bar
+        p = self.long(tp1=101, tp1_share=0.5, trail=5.0, trail_after_tp1=True, breakeven_after_tp1=True)
+        r, _ = walk(p, [b(0, 100, 100, 100, 100), b(1, 100, 101.2, 100, 101.0), b(2, 101, 101.1, 99.5, 100.0)], 1)
+        self.assertAlmostEqual(r, 0.5 * 1.0 + 0.5 * 0.0)
+
+    def test_without_breakeven_the_runner_can_still_lose(self):
+        b = self.bar
+        p = self.long(tp1=101, tp1_share=0.5, trail=5.0, trail_after_tp1=True)
+        r, _ = walk(p, [b(0, 100, 100, 100, 100), b(1, 100, 101.2, 100, 101.0), b(2, 101, 101.1, 98.5, 99.0)], 1)
+        self.assertAlmostEqual(r, 0.5 * 1.0 + 0.5 * -1.0)
+
+    def test_a_time_exit_closes_whatever_is_left(self):
+        b = self.bar
+        p = Proposal("E", Side.LONG, 100, 99, None, "t", exit_ts=3 * 300, tp1=105, tp1_share=0.5, trail=5.0)
+        r, j = walk(p, [b(0, 100, 100, 100, 100), b(1, 100, 100.5, 99.5, 100.2), b(2, 100.2, 100.6, 99.8, 100.4),
+                        b(3, 101.0, 101.2, 100.9, 101.1)], 1)
+        self.assertAlmostEqual(r, 1.0)
+        self.assertEqual(j, 3)
+
+    def test_an_unfinished_trade_is_not_counted(self):
+        b = self.bar
+        self.assertIsNone(walk(self.long(tp1=101, tp1_share=0.5, trail=1.0),
+                               [b(0, 100, 100, 100, 100), b(1, 100, 100.5, 99.5, 100)], 1))
+
+
+class IndicatorTests(unittest.TestCase):
+    """The incremental indicators against slow textbook versions written independently."""
+
+    @classmethod
+    def setUpClass(cls):
+        from quorum.agents.ported import FusionBundle, StepBundle
+        cls.c = ported_series("random", 2500, 300, 5)
+        cls.closes = [x.close for x in cls.c]
+        cls.fusion, cls.step = FusionBundle(), StepBundle()
+        cls.fusion.extend(cls.c, len(cls.c))
+        cls.step.extend(cls.c, len(cls.c))
+
+    def test_atr_ema_and_rsi(self):
+        atr, ema, rsi = _rma(_true_range(self.c), 10), _ema(self.closes, 21), _rsi(self.closes, 14)
+        for k in range(0, len(self.c), 31):
+            self.assertTrue(_near(self.fusion.atr[k], atr[k]), k)
+            self.assertTrue(_near(self.fusion.fast_v[k], ema[k]), k)
+            self.assertTrue(_near(self.fusion.rsi_v[k], rsi[k]), k)
+
+    def test_directional_movement_and_adx(self):
+        dp, dm, adx = _adx(self.c)
+        for k in range(0, len(self.c), 31):
+            self.assertTrue(_near(self.fusion.di_plus[k], dp[k]), k)
+            self.assertTrue(_near(self.fusion.di_minus[k], dm[k]), k)
+            self.assertTrue(_near(self.fusion.adx[k], adx[k]), k)
+
+    def test_hull_averages(self):
+        fast, slow = _hma(self.closes, 21), _hma(self.closes, 55)
+        for k in range(0, len(self.c), 31):
+            self.assertTrue(_near(self.step.hull_fast[k], fast[k]), k)
+            self.assertTrue(_near(self.step.hull_slow[k], slow[k]), k)
+
+    def test_higher_timeframe_value_is_the_last_finished_bar(self):
+        # 15-minute candles, hourly check: during an hour the value must stay the close of the PREVIOUS hour
+        c, h = self.fusion.candles, self.fusion.htf_close_v
+        last_close, bucket, expected = NAN, None, []
+        for k, x in enumerate(c):
+            if bucket is not None and x.ts // 3600 != bucket:
+                last_close = c[k - 1].close
+            bucket = x.ts // 3600
+            expected.append(last_close)
+        self.assertTrue(all(_near(a, b) for a, b in zip(h, expected)))
+
+    def test_a_pivot_is_only_known_after_its_right_side(self):
+        from quorum.agents.indicators import Pivots
+        pv, lows = Pivots(3, 3), [5, 4, 3, 1, 2, 3, 4, 5]
+        seen = []
+        for lo in lows:
+            pv.push((lo + 1, lo + 1, lo, lo))        # (open, high, low, close)
+            seen.append(pv.support)
+        # the low of 1 is the 4th bar, so it can only be confirmed once three more bars have printed
+        self.assertTrue(all(x != x for x in seen[:6]))
+        self.assertEqual(seen[6], 1)
+
+    def test_all_values_stay_the_same_when_the_future_is_missing(self):
+        from quorum.evals import eval_cached_indicators_never_use_the_future
+        self.assertTrue(eval_cached_indicators_never_use_the_future().passed)
+
+    def test_the_causality_check_catches_a_value_that_uses_a_later_candle(self):
+        from quorum.agents import indicators
+        from quorum.evals import eval_cached_indicators_never_use_the_future
+        original = indicators.Bundle.extend
+
+        def leaky(self, base, n):
+            ok = original(self, base, n)
+            if ok and hasattr(self, "pressure") and self.n > 5:
+                self.pressure[3] = base[min(len(base) - 1, n + 5)].close
+            return ok
+
+        with mock.patch.object(indicators.Bundle, "extend", leaky):
+            self.assertFalse(eval_cached_indicators_never_use_the_future().passed)
+
+
+class PortedStrategyTests(unittest.TestCase):
+    def signals(self, strategy, candles, start=100):
+        o = MarketObserver()
+        return [(i, strategy.signal("E", Prefix(candles, i + 1), o)) for i in range(start, len(candles) - 1)]
+
+    def test_both_fire_and_their_ideas_are_well_formed(self):
+        from quorum.agents import StepQ, XauFusion
+        for strat, tf in ((StepQ(), 300), (XauFusion(), 900)):
+            ideas = [p for _, p in self.signals(strat, ported_series("trending", 3000, tf, 4)) if p]
+            self.assertGreater(len(ideas), 20, strat.name)
+            for p in ideas:
+                self.assertIsNone(p.target)
+                self.assertGreater(abs(p.entry - p.stop), 0)
+                self.assertGreater(p.tp1_share, 0)
+                self.assertGreater(p.trail, 0)
+                if p.side == Side.LONG:
+                    self.assertTrue(p.stop < p.entry < p.tp1)
+                else:
+                    self.assertTrue(p.stop > p.entry > p.tp1)
+
+    def test_the_answer_for_a_candle_does_not_depend_on_what_was_asked_before(self):
+        from quorum.agents import StepQ, XauFusion
+        from quorum.agents import indicators
+        for make, tf in ((StepQ, 300), (XauFusion, 900)):
+            c = ported_series("trending", 2400, tf, 8)
+            used = make()
+            self.signals(used, c, 100)                         # walk the whole series first
+            fresh_results, reused_results = [], []
+            for i in (150, 600, 601, 1200, 2000, 2398):
+                indicators._CACHE.clear()
+                fresh = make()
+                fresh_results.append(fresh.signal("E", Prefix(c[: i + 1], i + 1), MarketObserver()))
+                reused_results.append(used.signal("E", Prefix(c, i + 1), MarketObserver()))
+            self.assertEqual(fresh_results, reused_results, make.__name__)
+
+    def test_step_q_needs_candles_shorter_than_fifteen_minutes_and_fusion_shorter_than_an_hour(self):
+        from quorum.agents import StepQ, XauFusion
+        self.assertIsNotNone(StepQ().compatible(900))
+        self.assertIsNone(StepQ().compatible(300))
+        self.assertIsNotNone(XauFusion().compatible(3600))
+        self.assertIsNone(XauFusion().compatible(900))
+
+    def test_settings_survive_a_rebuild_and_nearby_settings_exist(self):
+        from quorum.agents import StepQ, XauFusion
+        for strat in (StepQ(adx_min=22.0, tp1_r=1.5), XauFusion(stop_mult=1.2, news_mode=False)):
+            copy = type(strat)(**strat.params)
+            self.assertEqual(copy.params, strat.params)
+            neighbours = strat.variants()
+            self.assertEqual(len(neighbours), 2 * len(strat.PARAMS))
+            self.assertTrue(all(type(n) is type(strat) for n in neighbours))
+
+    def test_both_are_registered_and_in_the_profiles_you_gave(self):
+        self.assertEqual(make_strategy("step_q", {}, Context()).name, "step_q")
+        self.assertEqual(make_strategy("xau_fusion", {}, Context()).name, "xau_fusion")
+        self.assertIn(("step_q", {}), PROFILES["step"].references)
+        self.assertIn(("xau_fusion", {}), PROFILES["xau15"].references)
+
+    def test_the_us30_break_is_where_the_real_feed_has_it(self):
+        # 04:15 Philippine time in US summer, 05:15 in US winter (the 16:15 New York cash close)
+        self.assertEqual(PROFILES["us30"].expected_break_minutes, (255, 315))
+
+    def test_a_full_scan_scores_the_rules_as_given_and_reports_the_idea(self):
+        c = ported_series("random", 6000, 300, 21)
+        scan = scan_markets({"STEP": c}, AccountState(equity=1000), QuorumConfig(), workers=1,
+                            profiles={"STEP": PROFILES["step"]})
+        a = scan.analyses[0]
+        self.assertTrue(any(r.family == "step_q" for r in a.references), a.decision.reason)
+        text = render_report(scan, 1000)
+        self.assertIn("step_q", text)
+
+
+def time_text(ts):
+    import time
+    return time.strftime("%Y-%m-%d %H:%M", time.gmtime(ts))
+
+
+class SignalListTests(unittest.TestCase):
+    def setUp(self):
+        self.c = ported_series("trending", 3000, 900, 6)
+
+    def test_every_trade_has_a_time_a_side_and_a_result(self):
+        from quorum.audit import trade_log
+        rows = trade_log(self.c, "xau_fusion", costs=CostModel(spread=0.05))
+        self.assertGreater(len(rows), 10)
+        for r in rows:
+            self.assertIn(r["side"], ("long", "short"))
+            self.assertGreater(r["risk"], 0)
+            self.assertGreaterEqual(r["bars_held"], 1)
+
+    def test_the_log_matches_the_numbers_the_backtest_reports(self):
+        from quorum.agents.families import make_strategy
+        from quorum.audit import trade_log
+        costs = CostModel(spread=0.05)
+        rows = trade_log(self.c, "xau_fusion", costs=costs)
+        strat, o = make_strategy("xau_fusion", {}, Context()), MarketObserver()
+        detail = simulate_detail(self.c, lambda h: strat.signal("X", h, o), 60, len(self.c), costs)
+        self.assertEqual(len(rows), len(detail))
+        self.assertAlmostEqual(sum(r["r"] for r in rows), sum(t.r for t in detail), places=1)
+
+    def test_the_date_limits_only_decide_when_new_trades_may_start(self):
+        from quorum.audit import trade_log
+        mid, end = self.c[1500].ts, self.c[2200].ts
+        rows = trade_log(self.c, "xau_fusion", since=mid, until=end)
+        self.assertTrue(rows)
+        self.assertTrue(all(mid - 900 <= self.stamp(r) <= end for r in rows))
+
+    @staticmethod
+    def stamp(row):
+        import calendar
+        import time
+        return calendar.timegm(time.strptime(row["signal_time_utc"], "%Y-%m-%d %H:%M"))
+
+    def test_the_command_reads_a_file_with_no_header_and_prints_the_list(self):
+        import contextlib
+        import io
+        folder = tempfile.mkdtemp()
+        path = os.path.join(folder, "gold.csv")
+        with open(path, "w") as f:                                  # no header line, like a raw broker export
+            for c in self.c:
+                f.write(f"{time_text(c.ts)},{c.open},{c.high},{c.low},{c.close},10\n")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertEqual(cli_main(["signals", path, "--family", "xau_fusion"]), 0)
+        text = buf.getvalue()
+        self.assertIn("signal candle (UTC)", text)
+        self.assertIn("trades,", text)
+        out = os.path.join(folder, "trades.csv")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli_main(["signals", path, "--family", "xau_fusion", "--csv", out]), 0)
+        with open(out) as f:
+            self.assertTrue(f.readline().startswith("signal_time_utc,"))
+
+    def test_a_family_that_cannot_run_on_these_candles_is_refused(self):
+        with self.assertRaises(SystemExit):
+            folder = tempfile.mkdtemp()
+            path = os.path.join(folder, "g.csv")
+            with open(path, "w") as f:
+                f.write("time,open,high,low,close\n")
+                for c in self.c[:200]:
+                    f.write(f"{time_text(c.ts)},{c.open},{c.high},{c.low},{c.close}\n")
+            cli_main(["signals", path, "--family", "step_q"])      # step_q needs candles shorter than 15 minutes
 
 
 if __name__ == "__main__":

@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import argparse
 import sys
+from dataclasses import replace
 
 from .agents import AccountState, RiskLimits
 from .backtest import CostModel
 from .config import DEMO_COSTS, QuorumConfig
-from .data import (load_markets, load_news, synthetic_market, synthetic_news_market,
+from .data import (load_candles, load_markets, load_news, synthetic_market, synthetic_news_market,
                    synthetic_session_market)
 from .profiles import PROFILES
 from .report import render_report
@@ -21,7 +22,48 @@ def _demo_target_markets():
         "XAU-M1": xau,
         "US30-M5": synthetic_session_market(years=2.0),
     }
-    return markets, {"STEP-M5": PROFILES["step"], "XAU-M1": PROFILES["xau"], "US30-M5": PROFILES["us30"]}, news
+    # the fake index closes at 22:00 UTC, so its profile expects that break (a real US30 feed breaks near 20:15 UTC)
+    us30 = replace(PROFILES["us30"], expected_break_minutes=(360, 300))
+    return markets, {"STEP-M5": PROFILES["step"], "XAU-M1": PROFILES["xau"], "US30-M5": us30}, news
+
+
+def _day(text, end_of_day: bool, parser) -> int:
+    import calendar
+    import time as _time
+    try:
+        t = _time.strptime(text, "%Y-%m-%d")
+    except ValueError:
+        parser.error(f"cannot read the date {text!r}, use YYYY-MM-DD")
+    return calendar.timegm(t) + (86399 if end_of_day else 0)
+
+
+def _signals(args, parser) -> int:
+    import json
+    from .agents.families import FAMILIES, make_strategy
+    from .agents.strategy_analyst import Context
+    from .audit import render_log, trade_log
+    from .clock import infer_timeframe
+    if args.family not in FAMILIES:
+        parser.error(f"unknown family {args.family!r}; choose from {', '.join(FAMILIES)}")
+    try:
+        params = json.loads(args.params)
+    except ValueError:
+        parser.error("--params must be JSON, for example '{\"adx_min\": 22}'")
+    candles = load_candles(args.file, args.data_utc_offset)
+    reason = make_strategy(args.family, params, Context()).compatible(infer_timeframe(candles))
+    if reason:
+        parser.error(f"{args.family} {reason}")
+    rows = trade_log(candles, args.family, params, CostModel(args.spread, args.slippage),
+                     _day(args.since, False, parser) if args.since else None,
+                     _day(args.until, True, parser) if args.until else None, args.show_utc_offset)
+    text = render_log(rows, as_csv=bool(args.csv))
+    if args.csv:
+        with open(args.csv, "w", encoding="utf-8", newline="") as f:
+            f.write(text)
+        print(f"{len(rows)} trades written to {args.csv}")
+    else:
+        print(text, end="")
+    return 0
 
 
 def main(argv=None) -> int:
@@ -36,6 +78,17 @@ def main(argv=None) -> int:
                       help="timezone of the times in your candle files in hours from UTC (2 means UTC+2, common for broker servers)")
     scan.add_argument("--news-utc-offset", type=float, default=0.0,
                       help="timezone of the times in the news calendar in hours from UTC")
+    sig = sub.add_parser("signals", help="list every trade one strategy would take on a file, to compare with your TradingView chart")
+    sig.add_argument("file")
+    sig.add_argument("--family", required=True, help="strategy family, for example step_q or xau_fusion")
+    sig.add_argument("--params", default="{}", help='settings as JSON, for example \'{"adx_min": 22}\'')
+    sig.add_argument("--data-utc-offset", type=float, default=0.0, help="timezone of the times in the file, in hours from UTC")
+    sig.add_argument("--show-utc-offset", type=float, default=8.0, help="timezone for the local time column (8 is Philippine time)")
+    sig.add_argument("--since", help="first day new trades may start, YYYY-MM-DD (like the date filter in the Pine script)")
+    sig.add_argument("--until", help="last day new trades may start, YYYY-MM-DD")
+    sig.add_argument("--spread", type=float, default=0.0)
+    sig.add_argument("--slippage", type=float, default=0.0)
+    sig.add_argument("--csv", help="write the list to this CSV file instead of printing it")
     for p in (scan, demo):
         p.add_argument("--equity", type=float, default=1000.0)
         p.add_argument("--workers", type=int, default=3, help="markets analyzed at the same time")
@@ -45,6 +98,8 @@ def main(argv=None) -> int:
     scan.add_argument("--fee", type=float, default=0.0, help="fee per round trip; only for markets with no profile")
     scan.add_argument("--risk", type=float, default=0.01, help="share of equity risked per trade")
     args = parser.parse_args(argv)
+    if args.cmd == "signals":
+        return _signals(args, parser)
 
     profiles, news = {}, ()
     if args.cmd == "scan":

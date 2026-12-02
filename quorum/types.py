@@ -58,6 +58,14 @@ class Proposal:
     rationale: str
     exit_ts: Optional[int] = None  # close the trade at the first candle that starts at or after this time
     ts: Optional[int] = None       # when the idea was formed (end of the signal candle), for time-aware costs
+    # Optional scale-out: close `tp1_share` of the position at `tp1`, then trail the rest `trail` price units
+    # behind the best price. With these set, `target` stays None. R is always measured on the whole position.
+    tp1: Optional[float] = None
+    tp1_share: float = 0.0
+    trail: float = 0.0               # trailing distance in price units; 0 means no trailing
+    trail_after_tp1: bool = False    # start trailing only once the first target has filled
+    trail_on_close: bool = False     # trail from the best close (True) or the best high or low (False)
+    breakeven_after_tp1: bool = False  # after the first target fills, the rest never stops worse than entry
 
 
 @dataclass(frozen=True)

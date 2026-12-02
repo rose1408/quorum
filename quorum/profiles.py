@@ -9,7 +9,7 @@ whose timestamps are in the wrong timezone.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Optional
 
 from .agents.strategy_lab import DEFAULT_GRIDS
@@ -45,6 +45,16 @@ _SCALP = {
     "news_fade": {"spike_atr": [1.0, 1.5, 2.0], "stop_atr": [1.0, 1.5], "hold_bars": [10, 20]},
 }
 
+_STEP = {
+    **DEFAULT_GRIDS,
+    "step_q": {"adx_min": [14.0, 18.0, 22.0], "press_min": [10.0, 15.0, 20.0], "tp1_r": [1.0, 1.5]},
+}
+
+_FUSION = {
+    **DEFAULT_GRIDS,
+    "xau_fusion": {"stop_mult": [1.2, 1.5, 2.0], "tp1_mult": [1.0, 1.3, 1.8], "min_adx": [18.0, 22.0]},
+}
+
 _US30 = {
     "weekly_dip": {"ma_days": [10, 20, 25, 50], "stop_pct": [0.03, 0.05, 0.08]},
     "all_day_long": {"stop_pct": [0.02, 0.03, 0.05, 0.08]},
@@ -53,9 +63,10 @@ _US30 = {
 
 PROFILES = {
     "step": MarketProfile(
-        "step", "Step Index, 5-minute candles, trades around the clock", 300,
+        "step", "Step Index, 5-minute candles, trades around the clock, includes your Step Index Q rules", 300,
         session_market=False, costs=CostModel(spread=0.3),
-        cost_note="spread is a placeholder; read the real one off your platform"),
+        cost_note="spread is a placeholder; read the real one off your platform",
+        grids=_STEP, references=(("step_q", {}),)),
     "xau": MarketProfile(
         "xau", "XAUUSD, 1-minute candles, scalping, with extra costs around news", 60,
         costs=CostModel(spread=0.30, slippage=0.05),
@@ -70,6 +81,22 @@ PROFILES = {
                   "check your broker's swap for long US30 positions",
         grids=_US30, lab_min_trades=8,
         references=(("weekly_dip", {}), ("all_day_long", {})),
-        expected_break_minutes=(360, 300), min_size=0.01, size_step=0.01),
+        # the index CFD feed pauses at the 16:15 New York cash close and reopens at 18:00 New York time, which is
+        # 04:15-06:00 Philippine time in US summer and 05:15-07:00 in US winter
+        expected_break_minutes=(255, 315), min_size=0.01, size_step=0.01),
+    "session": MarketProfile(
+        "session", "any session market (gold, indices) at any timeframe, generic search", 0,
+        costs=CostModel(), expected_break_minutes=(360, 300)),
     "generic": MarketProfile("generic", "no market profile, generic search", 300, session_market=False),
 }
+
+_XAU_COST_NOTE = ("the spread is the median your Exness export recorded ($0.12, the worst 1% were $0.28 or more); "
+                  "slippage is a placeholder and no commission is included, Raw and Zero accounts charge one")
+PROFILES["xau5"] = replace(
+    PROFILES["xau"], name="xau5", description="XAUUSD, 5-minute candles, generic search",
+    timeframe_s=300, grids=None, news_multiplier=1.0, min_trades=20, lab_min_trades=10,
+    costs=CostModel(spread=0.12, slippage=0.05), cost_note=_XAU_COST_NOTE)
+PROFILES["xau15"] = replace(
+    PROFILES["xau5"], name="xau15",
+    description="XAUUSD, 15-minute candles, includes your XAUUSD Premium Fusion rules",
+    timeframe_s=900, grids=_FUSION, references=(("xau_fusion", {}),))

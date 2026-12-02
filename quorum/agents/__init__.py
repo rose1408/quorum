@@ -1,6 +1,7 @@
 from .data_quality import DataQualityAgent, DataReport
 from .market_observer import MarketObserver
 from .strategy_analyst import Breakout, Context, MeanReversion, Strategy, StrategyAnalyst, TrendFollow
+from .ported import StepQ, XauFusion
 from .scheduled import AllDayLong, WeeklyDip
 from .news import NewsBreakout, NewsFade
 from .families import FAMILIES, make_strategy
@@ -26,7 +27,7 @@ __all__ = [
     "FAMILIES",
     "make_strategy",
     "Context",
-    "WeeklyDip",
+    "WeeklyDip", "StepQ", "XauFusion",
     "AllDayLong",
     "NewsBreakout",
     "NewsFade",

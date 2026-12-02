@@ -41,8 +41,41 @@ def _parse_time(text: str) -> int:
     raise ValueError(f"cannot read time {text!r}{hint}")
 
 
+class _Chain:
+    """Gives back one row that was already read, then carries on with the reader."""
+
+    def __init__(self, first, reader):
+        self._first, self._reader, self._given = first, reader, False
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        if not self._given:
+            self._given = True
+            return self._first
+        return next(self._reader)
+
+    @property
+    def line_num(self) -> int:
+        return self._reader.line_num + (0 if self._given else -1)
+
+
+def _looks_like_data(row, decimal_comma: bool) -> bool:
+    """True when a row is a candle (a time, then four prices), so the file has no header line."""
+    if len(row) < 5:
+        return False
+    try:
+        _parse_time(row[0])
+        for cell in row[1:5]:
+            float(cell.strip().replace(",", ".") if decimal_comma else cell.strip())
+    except ValueError:
+        return False
+    return True
+
+
 def _read_table(path: str):
-    """Open a CSV and return (reader, lowercase header, file name, decimal-comma flag)."""
+    """Open a CSV and return (reader, lowercase header, file name, decimal-comma flag, first row)."""
     name = os.path.basename(path)
     with open(path, newline="", encoding="utf-8-sig") as f:
         text = f.read()
@@ -53,8 +86,9 @@ def _read_table(path: str):
     except csv.Error:
         dialect = csv.excel
     reader = csv.reader(io.StringIO(text, newline=""), dialect)
-    header = [h.strip().strip("<>").lower() for h in next(reader)]
-    return reader, header, name, dialect.delimiter != ","
+    first = next(reader)
+    header = [h.strip().strip("<>").lower() for h in first]
+    return reader, header, name, dialect.delimiter != ",", first
 
 
 def load_candles(path: str, utc_offset_hours: float = 0.0) -> list:
@@ -67,7 +101,11 @@ def load_candles(path: str, utc_offset_hours: float = 0.0) -> list:
     servers are); times are converted to UTC. Rows are kept in file order, so
     the Data Quality Agent can flag anything out of order.
     """
-    reader, header, name, decimal_comma = _read_table(path)
+    reader, header, name, decimal_comma, first = _read_table(path)
+    if _looks_like_data(first, decimal_comma):
+        # no header line (common for Dukascopy-style and some MT5 exports): time, open, high, low, close, ...
+        header = ["time", "open", "high", "low", "close"] + [f"extra{i}" for i in range(max(0, len(first) - 5))]
+        reader = _Chain(first, reader)
     index = {}
     for key, names in _ALIASES.items():
         for alias in names:
@@ -184,7 +222,7 @@ def load_news(path: str, min_impact: int = 1, utc_offset_hours: float = 0.0) -> 
     `utc_offset_hours` says the calendar uses another timezone (for example 8 for Philippine time).
     """
     levels = {"low": 1, "medium": 2, "med": 2, "high": 3}
-    reader, header, name, _ = _read_table(path)
+    reader, header, name, _, _first = _read_table(path)
     time_col = next((header.index(n) for n in _ALIASES["time"] if n in header), None)
     if time_col is None:
         raise ValueError(f"{name}: no time column")

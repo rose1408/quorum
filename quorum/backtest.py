@@ -91,6 +91,71 @@ def cost_r(p: Proposal, costs: CostModel) -> float:
     return costs.round_trip(p.ts) / r if r > 0 else float("inf")
 
 
+def _scaled(p: Proposal) -> bool:
+    return p.tp1 is not None or p.trail > 0
+
+
+def _walk_scaled(p: Proposal, candles: list, start: int, costs: CostModel, entry_ts, base: float):
+    """The scale-out version of `walk`: a first target for part of the position, then a trailing runner.
+
+    Same rules as `walk`: stops before targets inside a candle, gap-through-stop fills at the open, one set of
+    costs for the whole position. The trailing stop only uses what happened up to the previous candle's end
+    (the best price so far), so it is never applied inside the candle that made the new extreme.
+    """
+    risk = risk_of(p)
+    sign = 1.0 if p.side == Side.LONG else -1.0
+    share = min(1.0, max(0.0, p.tp1_share)) if p.tp1 is not None else 0.0
+    sizes = [share, 1.0 - share]          # leg 0 aims at the first target, leg 1 is the runner
+    alive = [share > 0, 1.0 - share > 0]
+    stops = [p.stop, p.stop]
+    tp1_done = share <= 0
+    best = p.entry
+    pnl = 0.0                             # price units per unit of the whole position, already banked
+
+    def better(a, b):                     # the more favourable of two prices for this side
+        return max(a, b) if sign > 0 else min(a, b)
+
+    for j in range(start, len(candles)):
+        k = candles[j]
+        held = (k.ts - entry_ts) if entry_ts is not None else 0
+        cost = (base + costs.holding_cost(p.entry, held)) / risk
+        if p.exit_ts is not None and k.ts >= p.exit_ts:
+            for leg in (0, 1):
+                if alive[leg]:
+                    pnl += sizes[leg] * sign * (k.open - p.entry)
+            return pnl / risk - cost, j
+        if p.trail > 0 and (tp1_done or not p.trail_after_tp1):
+            cand = best - sign * p.trail
+            if p.breakeven_after_tp1 and tp1_done and share > 0:
+                cand = better(cand, p.entry)
+            stops[1] = better(stops[1], cand)
+        for leg in (1, 0):                # the runner's stop is checked first, it may be tighter
+            if not alive[leg]:
+                continue
+            st = stops[leg]
+            hit = k.low <= st if sign > 0 else k.high >= st
+            if hit:
+                fill = min(st, k.open) if sign > 0 else max(st, k.open)
+                pnl += sizes[leg] * sign * (fill - p.entry)
+                alive[leg] = False
+        if alive[0] and p.tp1 is not None:
+            hit = k.high >= p.tp1 if sign > 0 else k.low <= p.tp1
+            if hit:
+                pnl += sizes[0] * sign * (p.tp1 - p.entry)
+                alive[0] = False
+                tp1_done = True
+                if p.trail_after_tp1 and p.trail_on_close:
+                    best = k.close        # the trail starts from this candle's close
+        elif not alive[0] and not tp1_done:
+            tp1_done = True               # the first leg was stopped out, nothing left to wait for
+        if not any(alive):
+            return pnl / risk - cost, j
+        ref = k.close if p.trail_on_close else (k.high if sign > 0 else k.low)
+        if not (p.trail_on_close and p.trail_after_tp1 and not tp1_done):
+            best = better(best, ref)
+    return None
+
+
 def walk(p: Proposal, candles: list, start: int, costs: CostModel = NO_COSTS):
     """Follow a trade from candle `start`. Returns (net R multiple, exit index) or None if unresolved.
 
@@ -103,6 +168,8 @@ def walk(p: Proposal, candles: list, start: int, costs: CostModel = NO_COSTS):
     long = p.side == Side.LONG
     entry_ts = candles[start - 1].ts if start > 0 else None
     base = costs.round_trip(entry_ts)
+    if _scaled(p):
+        return _walk_scaled(p, candles, start, costs, entry_ts, base)
     for j in range(start, len(candles)):
         k = candles[j]
         held = (k.ts - entry_ts) if entry_ts is not None else 0

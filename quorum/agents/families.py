@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Optional
 
 from .news import NewsBreakout, NewsFade
+from .ported import StepQ, XauFusion
 from .scheduled import AllDayLong, WeeklyDip
 from .strategy_analyst import Breakout, Context, MeanReversion, Strategy, TrendFollow
 
@@ -14,6 +15,8 @@ FAMILIES = {
     "all_day_long": AllDayLong,
     "news_breakout": NewsBreakout,
     "news_fade": NewsFade,
+    "step_q": StepQ,
+    "xau_fusion": XauFusion,
 }
 
 

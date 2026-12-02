@@ -24,7 +24,7 @@ class DataQualityAgent:
     def __init__(self, gap_factor: float = 3.0, spike_k: float = 8.0, flat_run: int = 5,
                  max_feed_diff: float = 0.001, session_market: bool = False,
                  closure_s: int = 3600, max_missing: float = 0.01, news_times: tuple = (),
-                 news_window_s: int = 600):
+                 news_window_s: int = 600, bad_tick_k: float = 50.0):
         # spikes that reverse near a news release are normal there, not bad ticks
         self.news_times = tuple(sorted(news_times))
         self.news_window_s = news_window_s
@@ -34,6 +34,7 @@ class DataQualityAgent:
         self.max_missing = max_missing
         self.gap_factor = gap_factor
         self.spike_k = spike_k
+        self.bad_tick_k = bad_tick_k
         self.flat_run = flat_run
         self.max_feed_diff = max_feed_diff
 
@@ -106,16 +107,24 @@ class DataQualityAgent:
             mad = median(abs(r - med) for r in rets)
             if mad > 0:
                 sigma = 1.4826 * mad
-                bad, big = [], []
+                bad, sharp, big = [], [], []
                 for i, r in enumerate(rets):
-                    if abs(r - med) > self.spike_k * sigma:
+                    z = abs(r - med) / sigma
+                    if z > self.spike_k:
                         nxt = rets[i + 1] if i + 1 < len(rets) else 0.0
                         # a bad tick is a V: the next move takes back nearly all of it. News spikes rarely do.
                         v_shape = nxt * r < 0 and abs(nxt + r) <= 0.25 * abs(r)
-                        excused = self._near_news(candles[i + 1].ts)
-                        (bad if v_shape and not excused else big).append(i + 1)
+                        if not v_shape:
+                            big.append(i + 1)
+                        elif z >= self.bad_tick_k and not self._near_news(candles[i + 1].ts):
+                            bad.append(i + 1)
+                        else:
+                            sharp.append((z, i + 1))  # sharp reversals are normal around releases and reopenings
                 if bad:
-                    issues.append(self._flag("possible bad ticks (a spike that fully reverses)", bad))
+                    issues.append(self._flag(f"possible bad ticks (a spike of {self.bad_tick_k:g}+ sigma that fully reverses)", bad))
+                if sharp:
+                    warnings.append(f"{len(sharp)} sharp one-candle reversals, the largest {max(z for z, _ in sharp):.0f} sigma "
+                                    f"(first at index {sharp[0][1]}); normal around news and data releases")
                 if big:
                     warnings.append(self._flag("very large moves", big))
 

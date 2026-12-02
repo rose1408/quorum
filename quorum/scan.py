@@ -91,6 +91,8 @@ def analyze_symbol(symbol: str, candles: list, account: AccountState, config: Qu
                    reference: Optional[list] = None, profile: Optional[MarketProfile] = None,
                    news: tuple = ()) -> SymbolAnalysis:
     """The full pipeline for one market: data check, flow, strategy search, then the team's decision."""
+    if profile is not None and profile.timeframe_s <= 0:
+        profile = replace(profile, timeframe_s=infer_timeframe(candles) or 300)
     if profile is None:
         profile = MarketProfile("generic", "no market profile", infer_timeframe(candles) or 300,
                                 session_market=False, costs=config.costs, min_trades=config.min_trades)
