@@ -570,8 +570,18 @@ class PortfolioTests(unittest.TestCase):
     def test_position_limit_and_open_positions(self):
         analyses = [fake_analysis("A", Side.LONG, 10, 0.9), fake_analysis("B", Side.LONG, 10, 0.8)]
         self.assertEqual(len(self.plan(analyses, limits=PortfolioLimits(max_positions=1)).allocations), 1)
-        busy = AccountState(equity=1000.0, open_positions=1)
-        self.assertEqual(len(self.plan(analyses, limits=PortfolioLimits(max_positions=2), account=busy).allocations), 1)
+        from quorum.agents.risk_manager import ExistingExposure
+        busy = AccountState(equity=1000.0, open_positions=1, existing_risk=5,
+                            exposures=(ExistingExposure("C", Side.LONG, 5),))
+        plan = self.plan(analyses, {("A", "C"): 0.1, ("B", "C"): 0.1},
+                         limits=PortfolioLimits(max_positions=2), account=busy)
+        self.assertEqual(len(plan.allocations), 1)
+        self.assertAlmostEqual(plan.total_risk, 0.015)
+        unknown = AccountState(equity=1000.0, open_positions=1)
+        self.assertEqual(self.plan(analyses, account=unknown).allocations, ())
+        self.assertEqual(self.plan(analyses, account=busy).allocations, ())
+        linked = self.plan(analyses, {("A", "C"): 0.9, ("B", "C"): 0.9}, account=busy)
+        self.assertEqual(linked.allocations, ())
 
 
 class ScanTests(unittest.TestCase):

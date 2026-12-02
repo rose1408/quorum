@@ -5,6 +5,10 @@ description = "Quorum: a multi-agent trading assistant. Advisory and paper tradi
 requires-python = ">=3.10"
 dependencies = []
 
+[project.optional-dependencies]
+deriv = ["websocket-client>=1.8,<2"]
+mt5 = ["MetaTrader5>=5.0; platform_system == 'Windows'"]
+
 [project.scripts]
 quorum = "quorum.__main__:main"
 

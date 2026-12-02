@@ -89,7 +89,14 @@ PROFILES = {
     "session": MarketProfile(
         "session", "any session market (gold, indices) at any timeframe, generic search", 0,
         costs=CostModel(), expected_break_minutes=(360, 300)),
-    "generic": MarketProfile("generic", "no market profile, generic search", 300, session_market=False),
+    "generic": MarketProfile("generic", "no market profile, generic search", 300, session_market=False,
+                             cost_note="zero costs are unverified; research only"),
+    "forex": MarketProfile("forex", "Forex, 5-minute", 300, cost_note="configure broker costs and quote conversion"),
+    "metals": MarketProfile("metals", "Metals, 5-minute", 300, cost_note="configure broker costs"),
+    "synthetic": MarketProfile("synthetic", "Synthetic indices, 5-minute, 24/7", 300,
+                               session_market=False, cost_note="configure symbol-specific broker costs"),
+    "crypto": MarketProfile("crypto", "Crypto, 5-minute, 24/7", 300,
+                            session_market=False, cost_note="configure venue costs and fees"),
 }
 
 _XAU_COST_NOTE = ("the spread is the median your Exness export recorded ($0.12, the worst 1% were $0.28 or more); "

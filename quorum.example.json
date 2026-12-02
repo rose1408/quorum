@@ -1,0 +1,19 @@
+{
+  "equity": 1000,
+  "markets": [
+    {
+      "symbol": "EURUSD",
+      "source": "local MT5 CSV export",
+      "profile": "forex",
+      "csv": "research-data/EURUSD.csv",
+      "utc_offset": 0,
+      "timeframe_s": 300,
+      "costs": {
+        "spread": 0.0001,
+        "slippage": 0.00002,
+        "fee": 0,
+        "overnight_pct": 0
+      }
+    }
+  ]
+}

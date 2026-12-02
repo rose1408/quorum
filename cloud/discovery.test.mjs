@@ -1,0 +1,24 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {generateVariants,variantSignal,discoveryPlan,regimeAt,discoveryCycle} from "./worker.mjs";
+import {DatabaseSync} from "node:sqlite";
+import {readFileSync} from "node:fs";
+const bars=Array.from({length:120},(_,i)=>({epoch:(i+1)*300,open:100+i,high:102+i,low:99.8+i,close:101.6+i}));
+test("bounded grid has stable unique identifiers and rotates",()=>{const a=generateVariants(0),b=generateVariants(3);assert.equal(new Set([...a.baseline,...a.explore].map(v=>v.id)).size,6);assert.deepEqual(a.baseline,b.baseline);assert.notDeepEqual(a.explore,b.explore)});
+test("regime and strategy never inspect future candles",()=>{const v=generateVariants(0).explore[0];assert.deepEqual(variantSignal(bars,50,v),variantSignal(bars.slice(0,51),50,v));assert.equal(regimeAt(bars,50),"TREND")});
+test("holdout cannot choose a candidate",()=>{const a=discoveryPlan(bars,0),altered=bars.map((b,i)=>i<96?b:{...b,close:b.low});const b=discoveryPlan(altered,0);assert.deepEqual(a.tested,b.tested);assert.equal(a.adaptive?.variant.id,b.adaptive?.variant.id);assert.equal(a.control?.variant.id,b.control?.variant.id)});
+test("strategy registry and trial lifecycle persist in SQLite",async()=>{
+ const raw=new DatabaseSync(":memory:");
+ raw.exec("CREATE TABLE quorum_schema(version INTEGER PRIMARY KEY,description TEXT);CREATE TABLE quorum_markets(symbol TEXT,provider TEXT,provider_symbol TEXT,asset_class TEXT,timeframe_seconds INTEGER,enabled INTEGER,PRIMARY KEY(symbol,provider,timeframe_seconds));CREATE TABLE quorum_candles(symbol TEXT,provider TEXT,timeframe_seconds INTEGER,epoch INTEGER,open REAL,high REAL,low REAL,close REAL,PRIMARY KEY(symbol,provider,timeframe_seconds,epoch));");
+ for(const file of ["research-schema.sql","discovery-schema.sql"])raw.exec(readFileSync(new URL("./"+file,import.meta.url),"utf8"));
+ const db={prepare(sql){let args=[];const stmt=raw.prepare(sql);return {bind(...a){args=a;return this},async first(){return stmt.get(...args)??null},async all(){return {results:stmt.all(...args)}},async run(){return stmt.run(...args)}}},async batch(stmts){raw.exec("BEGIN");try{for(const s of stmts)await s.run();raw.exec("COMMIT")}catch(e){raw.exec("ROLLBACK");throw e}}};
+ const key=["STEP_INDEX","DERIV_PUBLIC",300],put=raw.prepare("INSERT INTO quorum_candles VALUES(?,?,?,?,?,?,?,?)");
+ const add=(a,b)=>{for(const x of bars.slice(a,b))put.run(...key,x.epoch,x.open,x.high,x.low,x.close)};
+ add(0,90);assert.equal(await discoveryCycle(db,key,91*300),"TRIAL_FROZEN");
+ assert.equal(raw.prepare("SELECT COUNT(*) n FROM quorum_strategy_registry").get().n,6);
+ assert.equal(await discoveryCycle(db,key,91*300),"AWAITING_FORWARD_BARS");
+ add(90,114);assert.equal(await discoveryCycle(db,key,115*300),"FORWARD_WINDOW_COMPLETED");
+ const r=raw.prepare("SELECT state,result_json FROM quorum_cloud_trials").get();assert.equal(r.state,"COMPLETED");assert.equal(JSON.parse(r.result_json).first,91*300);assert.equal(JSON.parse(r.result_json).last,114*300);
+ assert.equal(raw.prepare("SELECT COUNT(*) n FROM quorum_discovery_events").get().n,2);
+ assert.ok(raw.prepare("SELECT COUNT(*) n FROM quorum_cloud_paper").get().n>0);raw.close();
+});

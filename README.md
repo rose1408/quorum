@@ -153,3 +153,7 @@ The tool is deliberately strict, so it misses real edges when history is short. 
 - Feed real paper fills into the Paper Monitor
 - News calendars: `--news` reads ForexFactory exports as they are (separate Date `MM-DD-YYYY` and Time `10:15am` columns, All Day and Tentative rows skipped); `--news-currencies USD` keeps USD and All. A one-week calendar can show upcoming events but cannot backtest a news strategy.
 - Add an LLM layer on top for explanations, always calling the code for numbers; the system evals must keep passing
+
+## Continuous research (development foundation)
+
+See [continuous research setup](docs/CONTINUOUS_RESEARCH.md) for the local worker, data bridge, durable experiments and forward/paper evidence. No autonomous trading or strategy promotion.

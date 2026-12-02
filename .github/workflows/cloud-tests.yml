@@ -1,0 +1,22 @@
+name: Quorum cloud unit tests
+on:
+  push:
+    branches: [strategy-evolution-lab, quorum-research-foundation, main]
+    paths: ['cloud/**', '.github/workflows/cloud-tests.yml']
+  pull_request:
+    branches: [main]
+    paths: ['cloud/**', '.github/workflows/cloud-tests.yml']
+permissions:
+  contents: read
+jobs:
+  parser-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test cloud/*.test.mjs

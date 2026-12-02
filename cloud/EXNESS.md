@@ -1,0 +1,2 @@
+# Exness data integration gate
+Official candle endpoint: https://www.exness-api.com/reference/get-candle-history. Signed API credentials and an authorized account are required. Verify market-data-only permission, supported XAUUSD and US30 names, free usage terms and exact signature schema before enabling. Never store trading credentials in GitHub. Do not merge Exness data into DERIV_PUBLIC history. Public historical tick archive is not a confirmed real-time cloud fallback. No Exness API key supplied or account entitlement verified; integration remains disabled.
