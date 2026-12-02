@@ -76,6 +76,8 @@ def main(argv=None) -> int:
     scan.add_argument("--news", help="news calendar CSV (time, event, impact), used by the xau profile")
     scan.add_argument("--data-utc-offset", type=float, default=0.0,
                       help="timezone of the times in your candle files in hours from UTC (2 means UTC+2, common for broker servers)")
+    scan.add_argument("--news-currencies", default="",
+                      help="keep only news for these currencies, comma separated (USD for gold and US30)")
     scan.add_argument("--news-utc-offset", type=float, default=0.0,
                       help="timezone of the times in the news calendar in hours from UTC")
     sig = sub.add_parser("signals", help="list every trade one strategy would take on a file, to compare with your TradingView chart")
@@ -119,7 +121,8 @@ def main(argv=None) -> int:
             if chosen[path]:
                 profiles[name] = PROFILES[chosen[path]]
         if args.news:
-            news = load_news(args.news, utc_offset_hours=args.news_utc_offset)
+            news = load_news(args.news, utc_offset_hours=args.news_utc_offset,
+                         currencies=tuple(x for x in args.news_currencies.split(",") if x.strip()))
         config = QuorumConfig(costs=CostModel(args.spread, args.slippage, args.fee),
                               risk=RiskLimits(risk_per_trade=args.risk))
     else:

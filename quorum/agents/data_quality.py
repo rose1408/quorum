@@ -87,9 +87,12 @@ class DataQualityAgent:
                                         f"{self.closure_s // 3600}h, treated as normal for this market")
                     short = [i for i in range(len(diffs)) if 1.5 * typical < diffs[i] <= self.closure_s]
                 else:
-                    if gaps:
-                        issues.append(self._flag(f"gaps over {self.gap_factor:g}x the typical interval", gaps))
-                    short = small
+                    # a 24/7 market should not stop. A short outage is a few missing candles (a warning unless they
+                    # add up to a lot); a gap of a day or more means real data is absent
+                    long_gaps = [i for i in gaps if diffs[i] > 86400]
+                    if long_gaps:
+                        issues.append(self._flag("gaps of more than a day in a market that should not stop", long_gaps))
+                    short = small + [i for i in gaps if diffs[i] <= 86400]
                 if short:
                     missing = sum(int(diffs[i] // typical) - 1 for i in short)
                     text = self._flag("places with missing candles", short) + f", {missing} candles missing"

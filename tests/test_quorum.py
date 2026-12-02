@@ -3,6 +3,7 @@ from dataclasses import replace
 from unittest import mock
 
 import os
+import time
 import tempfile
 
 from quorum.data import load_candles, load_markets, synthetic_candles, synthetic_market, synthetic_markets
@@ -52,7 +53,20 @@ class DataQualityTests(unittest.TestCase):
         del candles[50:61]
         report = self.q.check(candles)
         self.assertFalse(report.ok)
-        self.assertTrue(any("gaps" in i for i in report.issues))
+        self.assertTrue(any("missing candles" in i for i in report.issues))
+
+    def test_a_short_outage_in_a_long_24_7_history_is_only_a_warning(self):
+        candles = synthetic_candles(3000)
+        del candles[1500:1503]                      # three candles, like a broker blip
+        report = self.q.check(candles)
+        self.assertTrue(report.ok, report.issues)
+        self.assertTrue(any("missing candles" in w for w in report.warnings))
+
+    def test_a_day_long_hole_in_a_24_7_market_still_blocks(self):
+        candles = synthetic_candles(3000)           # one-minute candles
+        del candles[1500:3000 - 1000]               # about 500 minutes is fine, make it over a day
+        gap = [c for c in candles[:1500]] + [Candle(c.ts + 90000, c.open, c.high, c.low, c.close) for c in candles[1500:]]
+        self.assertTrue(any("more than a day" in i for i in self.q.check(gap).issues))
 
     def test_flags_misaligned_timestamp(self):
         candles = synthetic_candles(100)
@@ -962,6 +976,22 @@ class NewsLoadingTests(unittest.TestCase):
         with open(path, "w", encoding="utf-8") as f:
             f.write(text)
         return path
+
+    def test_reads_the_forexfactory_layout(self):
+        path = self.write("Title,Country,Date,Time,Impact,Forecast\n"
+                          "Non-Farm Employment Change,USD,12-04-2026,1:30pm,High,1\n"
+                          "ISM Services PMI,USD,12-03-2026,10:00am,Medium,2\n"
+                          "Bank Holiday,JPY,12-03-2026,All Day,Low,\n"
+                          "OPEC Meetings,All,11-29-2026,Tentative,Medium,\n"
+                          "German CPI,EUR,12-03-2026,8:00am,High,\n")
+        ev = load_news(path)
+        self.assertEqual(len(ev), 3)
+        nfp = [e for e in ev if e.name.startswith("Non-Farm")][0]
+        self.assertEqual(time.strftime("%Y-%m-%d %H:%M", time.gmtime(nfp.ts)), "2026-12-04 13:30")
+        self.assertEqual(nfp.impact, 3)
+        usd = load_news(path, currencies=("USD",))
+        self.assertEqual(sorted(e.name for e in usd), ["ISM Services PMI", "Non-Farm Employment Change"])
+        self.assertEqual(load_news(path, utc_offset_hours=8)[-1].ts, nfp.ts - 8 * 3600)
 
     def test_reads_times_names_and_impact_words(self):
         path = self.write("time,event,impact\n2024-01-05 13:30:00,Nonfarm Payrolls,High\n2024-01-04 15:00:00,ISM,Medium\n2024-01-03 09:00:00,minor,Low\n")

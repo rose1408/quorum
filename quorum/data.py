@@ -215,34 +215,83 @@ def synthetic_markets(n: int = 1500, seed: int = 7, rho: float = 0.4) -> dict:
     }
 
 
-def load_news(path: str, min_impact: int = 1, utc_offset_hours: float = 0.0) -> tuple:
+def _clock_12h(text: str):
+    """Seconds into the day for a time like 10:15am or 1:30pm; None for All Day, Tentative and the like."""
+    try:
+        t = time.strptime(text.strip().lower().replace(" ", ""), "%I:%M%p")
+    except ValueError:
+        return None
+    return t.tm_hour * 3600 + t.tm_min * 60
+
+
+def load_news(path: str, min_impact: int = 1, utc_offset_hours: float = 0.0, currencies: tuple = ()) -> tuple:
     """Read a news calendar CSV: a time column, an optional event name, an optional impact.
 
     Impact can be low/medium/high, 1/2/3, or a count of stars. Times are read as UTC unless
     `utc_offset_hours` says the calendar uses another timezone (for example 8 for Philippine time).
+    ForexFactory exports work as they are: separate Date (month-day-year) and Time (10:15am) columns, a Country
+    column and Title and Impact. `currencies` (for example ("USD",)) keeps only those and rows marked All;
+    leave it empty to keep everything. Rows with no clock time (All Day, Tentative) are skipped.
     """
     levels = {"low": 1, "medium": 2, "med": 2, "high": 3}
     reader, header, name, _, _first = _read_table(path)
-    time_col = next((header.index(n) for n in _ALIASES["time"] if n in header), None)
-    if time_col is None:
-        raise ValueError(f"{name}: no time column")
+    rows = [r for r in reader if r and any(x.strip() for x in r)]
     name_col = next((header.index(n) for n in ("event", "name", "title", "description") if n in header), None)
     impact_col = next((header.index(n) for n in ("impact", "importance", "volatility") if n in header), None)
+    money_col = next((header.index(n) for n in ("country", "currency") if n in header), None)
+    split = "date" in header and "time" in header and header.index("date") != header.index("time")
+    time_col = header.index("time") if split else next((header.index(n) for n in _ALIASES["time"] if n in header), None)
+    if time_col is None:
+        raise ValueError(f"{name}: no time column")
+    date_col = header.index("date") if split else None
+    month_first = True
+    if split:
+        firsts, seconds = set(), set()
+        for r in rows:
+            parts = r[date_col].strip().replace("/", "-").split("-")
+            if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit() and len(parts[0]) <= 2:
+                firsts.add(int(parts[0]))
+                seconds.add(int(parts[1]))
+        if firsts and max(seconds) <= 12 and max(firsts) > 12:
+            month_first = False
+        elif firsts and max(seconds) <= 12 and max(firsts) <= 12 and any("m" in r[time_col].lower() for r in rows):
+            if not any(x > 12 for x in seconds | firsts):
+                raise ValueError(f"{name}: the dates like 12-01-2026 are ambiguous, use year-month-day")
+    wanted = {c.strip().upper() for c in currencies}
     shift = int(utc_offset_hours * 3600)
     out = []
-    for row in reader:
-        if not row or not row[time_col].strip():
-            continue
-        impact = 3
-        if impact_col is not None and row[impact_col].strip():
-            raw = row[impact_col].strip().lower()
-            impact = levels.get(raw) or (int(raw) if raw.isdigit() else raw.count("*") or raw.count("\u2605") or 3)
-        if impact >= min_impact:
-            try:
-                ts = _parse_time(row[time_col]) - shift
-            except ValueError as e:
-                raise ValueError(f"{name}: row {reader.line_num}: {e}") from None
-            out.append(NewsEvent(ts, row[name_col].strip() if name_col is not None else "", impact))
+    for number, r in enumerate(rows, start=2):
+        try:
+            if money_col is not None and wanted:
+                who = r[money_col].strip().upper()
+                if who not in wanted and who != "ALL":
+                    continue
+            impact = 3
+            if impact_col is not None and r[impact_col].strip():
+                raw = r[impact_col].strip().lower()
+                impact = levels.get(raw) or (int(raw) if raw.isdigit() else raw.count("*") or raw.count("\u2605") or 3)
+            if impact < min_impact:
+                continue
+            if split:
+                clock = _clock_12h(r[time_col])
+                if clock is None:
+                    try:
+                        h, m = r[time_col].strip().split(":")[:2]
+                        clock = int(h) * 3600 + int(m) * 60
+                    except ValueError:
+                        continue                      # All Day, Tentative, or empty
+                d = r[date_col].strip().replace("/", "-")
+                fmt = "%m-%d-%Y" if month_first else "%d-%m-%Y"
+                if d[:4].isdigit() and len(d.split("-")[0]) == 4:
+                    fmt = "%Y-%m-%d"
+                ts = calendar.timegm(time.strptime(d, fmt)) + clock - shift
+            else:
+                if not r[time_col].strip():
+                    continue
+                ts = _parse_time(r[time_col]) - shift
+        except (ValueError, IndexError) as e:
+            raise ValueError(f"{name}: row {number}: {e}") from None
+        out.append(NewsEvent(ts, r[name_col].strip() if name_col is not None else "", impact))
     return tuple(sorted(out, key=lambda e: e.ts))
 
 

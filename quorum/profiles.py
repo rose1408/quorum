@@ -64,8 +64,10 @@ _US30 = {
 PROFILES = {
     "step": MarketProfile(
         "step", "Step Index, 5-minute candles, trades around the clock, includes your Step Index Q rules", 300,
-        session_market=False, costs=CostModel(spread=0.3),
-        cost_note="spread is a placeholder; read the real one off your platform",
+        session_market=False, costs=CostModel(spread=0.1, overnight_pct=0.0000274),
+        cost_note="spread is the 1 point on your MT5 spec (0.1 price); the swap is -1% a year as read off the spec "
+                  "screenshot, which I took to be an annual percentage; slippage is left at zero until you measure it",
+        min_size=1.0, size_step=0.1,
         grids=_STEP, references=(("step_q", {}),)),
     "xau": MarketProfile(
         "xau", "XAUUSD, 1-minute candles, scalping, with extra costs around news", 60,
@@ -76,14 +78,14 @@ PROFILES = {
         expected_break_minutes=(360, 300), min_size=1.0, size_step=1.0),
     "us30": MarketProfile(
         "us30", "US30, 5-minute candles, includes your Monday-dip and all-day-long rules", 300,
-        costs=CostModel(spread=3.0, slippage=1.0, overnight_pct=0.0001),
-        cost_note="spread, slippage, and the overnight financing (0.01% per day) are placeholders; "
-                  "check your broker's swap for long US30 positions",
+        costs=CostModel(spread=3.0, slippage=1.0, overnight_pct=0.00019),
+        cost_note="spread and slippage are placeholders; the overnight cost is your MT5 long swap of -95.9 points "
+                  "(about 9.6 index points a day, 0.019% of price), charged on long trades only",
         grids=_US30, lab_min_trades=8,
         references=(("weekly_dip", {}), ("all_day_long", {})),
         # the index CFD feed pauses at the 16:15 New York cash close and reopens at 18:00 New York time, which is
         # 04:15-06:00 Philippine time in US summer and 05:15-07:00 in US winter
-        expected_break_minutes=(255, 315), min_size=0.01, size_step=0.01),
+        expected_break_minutes=(255, 315), min_size=0.05, size_step=0.01),
     "session": MarketProfile(
         "session", "any session market (gold, indices) at any timeframe, generic search", 0,
         costs=CostModel(), expected_break_minutes=(360, 300)),
