@@ -1,7 +1,7 @@
 name: Quorum cloud unit tests
 on:
   push:
-    branches: [quorum-research-foundation, main]
+    branches: [strategy-evolution-lab, quorum-research-foundation, main]
     paths: ['cloud/**', '.github/workflows/cloud-tests.yml']
   pull_request:
     branches: [main]
