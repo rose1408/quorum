@@ -136,3 +136,8 @@ every year but is probably a spread artifact; unverified without bid/ask tick da
 - Feed watchdog in the Worker raises `FEED_STALE` events (market-hours aware, once per 30 minutes per feed).
 - `quorum_market_profile` (3 rows) holds derived behaviour statistics; `quorum_daily_seed` holds 40 US30 daily closes so the Monday dip no longer waits for 25 Biquote days. Stored closes always override the seed; signals made on seed days carry source `weekly_dip_seeded`.
 - Offline: US30 Monday dip +0.36% per trade (t 2.6, p 0.015); gold and Step Index multi-hour/scalp ideas have no edge. See docs/STRATEGY_ADVISORY.md.
+
+## 2026-12-03 Advisory view and explainer
+- New page `/advisory` (linked from the dashboard sidebar) and APIs `/api/advisory`, `/api/advisory/explain` (owner-only, GET). Per market: stance, suggestions each with Why / Evidence / Caveats / What would change this, profile chart (hourly share of movement, UTC with Manila tooltip), live Monday-dip state, economic calendar table.
+- "Ask the advisor" is a rule-based explainer over stored evidence (`quorum_advisory_evidence`, 13 curated findings from `research/offline-study-2026-12/make_evidence_sql.py` -> `cloud/advisory-evidence.sql`). It is not a language model and cannot create evidence; no paid service. To update the advice, edit the script, regenerate the SQL and apply it.
+- Cloud tests 156 passing. The page script is executed against a fake DOM in `cloud/advisory.test.mjs`.
