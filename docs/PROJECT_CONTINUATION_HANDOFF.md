@@ -43,3 +43,7 @@ Cloud direction: read cloud/README.md, apply research-schema.sql only to Quorum 
 - Deriv gold disabled; Deriv = Step Index only. Biquote carries XAUUSD and US30.
 - `quorum.ticks` ready for Exness tick files; owner downloads months of XAUUSD and US30, we compare to Biquote
   before deciding whether Exness history replaces Biquote for research.
+
+- GitHub collector for Step Index is written and tested but dormant: needs merge to main + 3 secrets. Then run it once
+  with workflow_dispatch and check `github-deriv-collector` in quorum_workers and Step Index freshness.
+- No keyless public broker feed for XAUUSD/US30 was found; staying on Biquote for live data.

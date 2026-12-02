@@ -1,0 +1,53 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {run,d1Client} from "./deriv-collector.mjs";
+
+const now=1796300000-(1796300000%300)+60; // just after a bar boundary
+const bar=e=>({epoch:e,open:100,high:101,low:99,close:100.5});
+function payload(epochs){return {msg_type:"candles",req_id:1,echo_req:{ticks_history:"stpRNG",granularity:300},candles:epochs.map(bar)};}
+function fakeDb(known=[],collector=null){
+  const calls=[];
+  const query=async(sql,params=[])=>{calls.push([sql,params]);
+    if(sql.startsWith("SELECT epoch"))return known;
+    if(sql.startsWith("SELECT last_candle_epoch"))return collector?[collector]:[];
+    return [];};
+  return {query,calls};
+}
+const grid=n=>Array.from({length:n},(_,i)=>now-60-300*(n-i)+300-300);
+
+test("stores only the missing closed bars and records a healthy collector",async()=>{
+  const open=Math.floor(now/300)*300;               // the forming bar's open time
+  const epochs=[open-1200,open-900,open-600,open-300,open]; // last one is still forming
+  const db=fakeDb([{epoch:open-1200,open:100,high:101,low:99,close:100.5}]);
+  const r=await run({query:db.query,now,request:async()=>payload(epochs)});
+  assert.equal(r.ok,true);
+  const inserts=db.calls.filter(c=>c[0].startsWith("INSERT OR IGNORE"));
+  const stored=inserts.flatMap(c=>c[1].filter((v,i)=>i%9===3));
+  assert.ok(!stored.includes(open),"the forming bar must not be stored");
+  assert.ok(!stored.includes(open-1200),"an already stored bar must not be inserted again");
+  assert.deepEqual(stored.sort(),[open-900,open-600,open-300]);
+  assert.ok(db.calls.some(c=>c[0].includes("quorum_collectors")&&c[1].includes(0)||c[0].includes("failure_count=0")));
+  assert.ok(db.calls.some(c=>c[0].includes("quorum_workers")&&c[1][2]==="ONLINE"));
+});
+
+test("a Deriv failure is recorded as a heartbeat and writes no candles",async()=>{
+  const db=fakeDb();
+  const r=await run({query:db.query,now,request:async()=>{throw Error("DERIV_UPGRADE_HTTP_429")}});
+  assert.equal(r.ok,false);
+  assert.equal(db.calls.filter(c=>c[0].includes("quorum_candles")).length,0);
+  assert.equal(db.calls[0][1][2],"FAILED_DERIV_UPGRADE_HTTP_429");
+});
+
+test("a changed historical bar is reported, never overwritten",async()=>{
+  const open=Math.floor(now/300)*300;
+  const db=fakeDb([{epoch:open-300,open:1,high:2,low:0.5,close:1.5}]);
+  const r=await run({query:db.query,now,request:async()=>payload([open-300,open])});
+  assert.equal(r.conflicts,1);
+  assert.ok(db.calls.some(c=>c[0].includes("CANDLE_REVISION_CONFLICT")));
+  assert.equal(db.calls.filter(c=>c[0].startsWith("INSERT OR IGNORE")).length,0);
+});
+
+test("the D1 client fails closed on an API error and never echoes the token",async()=>{
+  const q=d1Client({accountId:"a",databaseId:"d",token:"SECRET"},async()=>({ok:false,status:403,json:async()=>({success:false})}));
+  await assert.rejects(q("SELECT 1"),e=>e.message==="D1_HTTP_403"&&!e.message.includes("SECRET"));
+});

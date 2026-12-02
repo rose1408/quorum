@@ -896,7 +896,11 @@ async function collectOne(env) {
   const recovering=gateway.status==="OPEN";
   const calendarDue=!recovering&&Math.floor(now/60)%60===5&&now-(calendar?.heartbeat_at??0)>=3600&&candidates.every(m=>!m.failure_count&&now-(m.last_success_at??0)<=420);
   const backfill=recovering?null:chooseBackfill(candidates,now,history);
-  const due=m=>now-(m.last_attempt_at??0)>=Math.max(retryDelay(m.failure_count,m.status),m.failure_count?0:pollInterval(m));
+  // The GitHub Actions collector (cloud/collector) feeds Step Index from a different address; while its heartbeat is
+  // fresh and healthy this poller stays quiet, and it resumes by itself as the fallback when that heartbeat goes stale.
+  const gh=await db.prepare("SELECT status,heartbeat_at FROM quorum_workers WHERE worker_id='github-deriv-collector'").first();
+  const ghFresh=githubCollectorFresh(gh,now);
+  const due=m=>!(ghFresh&&m.symbol==="STEP_INDEX")&&now-(m.last_attempt_at??0)>=Math.max(retryDelay(m.failure_count,m.status),m.failure_count?0:pollInterval(m));
   // Step Index is the only Deriv-primary stream; gold is a duplicate of Biquote, so it polls less often and yields first.
   const eligible=recovering?(candidates.find(m=>m.symbol==="STEP_INDEX")??candidates[0]):(candidates.find(m=>m.symbol==="STEP_INDEX"&&due(m))??candidates.find(due));
   if(!calendarDue&&!backfill&&!eligible)return "PROVIDER_COOLDOWN";
@@ -912,6 +916,7 @@ async function collectOne(env) {
     throw error;
   }
 }
+export function githubCollectorFresh(row,now){return row?.status==="ONLINE"&&Number.isFinite(row.heartbeat_at)&&now-row.heartbeat_at<720;}
 export function pollInterval(m){return m.symbol==="STEP_INDEX"?180:m.timeframe_seconds>=900?600:300;}
 // Recent market polls take priority over optional historical collection.
 export function chooseBackfill(markets,now,history){

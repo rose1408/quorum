@@ -98,3 +98,13 @@ candles and compares them with another candle CSV. Offline research helper; Exne
 Exness tick history is public (bid/ask, whole months), but the page does not state the time zone or list instruments,
 so the timezone must be checked by comparing against Biquote before use (`--compare`, `--utc-offset`).
 Verified locally: 130 node tests, 256 Python tests.
+
+## 2026-12-02 (night): GitHub Actions Step Index collector (not yet active)
+cloud/collector/deriv-collector.mjs fetches Step Index M5 from Deriv's public feed from a GitHub runner and writes
+missing closed bars to D1 over Cloudflare's REST API, reusing the worker's tested parser and gap logic. It records a
+`github-deriv-collector` heartbeat; the Cloudflare poller stays quiet while that heartbeat is ONLINE and under 12 minutes
+old, and resumes as fallback otherwise. Workflow: .github/workflows/deriv-collector.yml (every 5 minutes).
+It is inactive until: the workflow reaches `main` (GitHub runs schedules from the default branch only; merge needs the
+owner), and three repository secrets exist (CF_ACCOUNT_ID, CF_D1_DATABASE_ID, CF_API_TOKEN scoped to this D1 database).
+Unverified: whether Deriv also throttles GitHub's addresses; no live run has been made from this environment.
+Verified locally: 135 node tests.
