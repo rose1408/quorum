@@ -2,6 +2,7 @@ import {ctraderRoute,configured as ctConfigured,withVault,demoSession} from "./c
 import * as V12 from "./research-v12.mjs";
 import * as Accept from "./v12-acceptance.mjs";
 import {evaluateRules} from "./rule-runner.mjs";
+import {run as runNews} from "./news-core.mjs";
 // Quorum cloud V5: bounded research, frozen forward trials, private dashboard.
 const PAIRS = Object.freeze({
   BTCUSD: "BTC/USD", ETHUSD: "ETH/USD",
@@ -709,6 +710,14 @@ async function offlineResearch(db,now){
   }
   await db.prepare("INSERT INTO quorum_workers(worker_id,worker_type,status,heartbeat_at) VALUES (?,'RESEARCH',?,?) ON CONFLICT(worker_id) DO UPDATE SET status=excluded.status,heartbeat_at=excluded.heartbeat_at").bind("research:"+key.join(":"),status,now).run();
 }
+// Economic calendar fallback: one slot every 15 minutes, only while the GitHub Actions news collector has gone quiet.
+export async function newsCycle(db,now,runner=runNews){
+  if(now%900>=60)return "NOT_DUE";
+  const gh=await db.prepare("SELECT status,heartbeat_at FROM quorum_workers WHERE worker_id='github-news-collector'").first();
+  if(gh&&Number.isFinite(gh.heartbeat_at)&&now-gh.heartbeat_at<1200&&(gh.status==="ONLINE"||String(gh.status).startsWith("PARTIAL_")))return "GITHUB_NEWS_FRESH";
+  const query=async(sql,params=[])=>(await db.prepare(sql).bind(...params).all()).results??[];
+  return (await runner({query,now,workerId:"worker-news-collector"})).status;
+}
 export default {
   async fetch(request, env, ctx) {
     const path = new URL(request.url).pathname;
@@ -752,6 +761,7 @@ export default {
   async scheduled(controller,env) {
     const db=env.RESEARCH_DB;
     const started=Math.floor(Date.now()/1000);
+    try{await newsCycle(db,started);}catch{console.warn("Quorum news collection deferred");}
     try{await evaluateRules(db,started);}catch{console.warn("Quorum rule evaluation deferred: schema or data not ready");}
     await db.prepare(`INSERT INTO quorum_workers(worker_id,worker_type,status,heartbeat_at)
       VALUES ('cloud-market-collector','MARKET_COLLECTOR','RUNNING',?)
