@@ -1,12 +1,15 @@
 name: Step Index collector (Deriv public data)
-# Read-only market data. Stores closed Step Index M5 candles in the Quorum D1 database.
+# Read-only market data. Stores closed Step Index M5 candles (and the economic calendar) in the Quorum D1 database.
 # Needs three repository secrets: CF_ACCOUNT_ID, CF_D1_DATABASE_ID, CF_API_TOKEN (token limited to editing this D1 database).
+# GitHub's cron trigger did not fire for this repository, so the job loops for about five hours and then starts the next
+# run itself (workflow_dispatch with the built-in token is allowed). The cron below is only a restart net if the chain ever breaks.
 on:
   schedule:
-    - cron: '2-57/5 * * * *'
+    - cron: '17 */4 * * *'
   workflow_dispatch:
 permissions:
   contents: read
+  actions: write
 concurrency:
   group: deriv-collector
   cancel-in-progress: false
@@ -14,7 +17,7 @@ jobs:
   collect:
     if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 330
     steps:
       - uses: actions/checkout@v4
         with:
@@ -22,9 +25,15 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Collect
+      - name: Collect (loop)
         env:
           CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
           CF_D1_DATABASE_ID: ${{ secrets.CF_D1_DATABASE_ID }}
           CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          LOOP_MINUTES: '300'
         run: node cloud/collector/deriv-collector.mjs
+      - name: Start the next run
+        if: always() && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run deriv-collector.yml --ref main --repo "$GITHUB_REPOSITORY"

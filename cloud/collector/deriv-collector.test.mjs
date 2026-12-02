@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {run,d1Client} from "./deriv-collector.mjs";
+import {run,d1Client,loop} from "./deriv-collector.mjs";
 
 const now=1796300000-(1796300000%300)+60; // just after a bar boundary
 const bar=e=>({epoch:e,open:100,high:101,low:99,close:100.5});
@@ -50,4 +50,23 @@ test("a changed historical bar is reported, never overwritten",async()=>{
 test("the D1 client fails closed on an API error and never echoes the token",async()=>{
   const q=d1Client({accountId:"a",databaseId:"d",token:"SECRET"},async()=>({ok:false,status:403,json:async()=>({success:false})}));
   await assert.rejects(q("SELECT 1"),e=>e.message==="D1_HTTP_403"&&!e.message.includes("SECRET"));
+});
+
+test("the loop collects each bar once, runs news every third pass, and stops before the deadline",async()=>{
+  let clock=now;const slept=[],logs=[],newsCalls=[];
+  const open=()=>Math.floor(clock/300)*300;
+  const db=fakeDb();
+  const n=await loop({query:db.query,minutes:25,now:()=>clock,sleep:async ms=>{slept.push(ms);clock+=ms/1000;},
+    request:async()=>payload([open()-600,open()-300,open()]),newsRun:async()=>{newsCalls.push(clock);return {ok:true};},log:l=>logs.push(l)});
+  assert.ok(n>=3&&n<=5,"iterations "+n);
+  assert.equal(newsCalls.length,Math.ceil(n/3));
+  assert.ok(slept.every(ms=>ms>0&&ms<=325000),"sleeps align to bar boundaries");
+  assert.ok(clock<=now+25*60);
+});
+
+test("a thrown error inside the loop is logged and the loop carries on",async()=>{
+  let clock=now,calls=0;
+  const n=await loop({query:async()=>[],minutes:12,now:()=>clock,sleep:async ms=>{clock+=ms/1000;},
+    request:async()=>{calls++;throw Error("DERIV_UPGRADE_HTTP_429")},log:()=>{}});
+  assert.ok(n>=2&&calls===n);
 });

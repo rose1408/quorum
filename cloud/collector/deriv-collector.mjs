@@ -44,10 +44,31 @@ export async function run({query,now=Math.floor(Date.now()/1000),request=derivRe
   return {ok:true,status,inserted:repair.missing.length,conflicts:repair.conflicts};
 }
 
+// Long-running mode for GitHub Actions: GitHub's own scheduler proved unreliable for this repository, so one job
+// keeps collecting every 5 minutes (and the news calendar every 15) for a bounded time, then the workflow starts the next job.
+export async function loop({query,minutes,now=()=>Math.floor(Date.now()/1000),sleep=ms=>new Promise(r=>setTimeout(r,ms)),request,newsRun=null,log=console.log}){
+  const deadline=now()+minutes*60;let n=0;
+  for(;;){
+    const t=now();
+    try{log(JSON.stringify({t,deriv:await run({query,now:t,...(request?{request}:{})})}));}catch(e){log(JSON.stringify({t,deriv_error:String(e?.message??"").replace(/[^A-Za-z0-9_ ]/g,"").slice(0,60)}));}
+    if(newsRun&&n%3===0){try{log(JSON.stringify({t,news:await newsRun({query,now:t})}));}catch(e){log(JSON.stringify({t,news_error:String(e?.message??"").replace(/[^A-Za-z0-9_ ]/g,"").slice(0,60)}));}}
+    n++;
+    const next=(Math.floor(now()/300)+1)*300+25; // 25 s after the bar closes so the provider has published it
+    if(next+300>deadline)return n;
+    await sleep((next-now())*1000);
+  }
+}
+
 if(import.meta.url===`file://${process.argv[1]}`){
   const {CF_ACCOUNT_ID,CF_D1_DATABASE_ID,CF_API_TOKEN}=process.env;
   if(!CF_ACCOUNT_ID||!CF_D1_DATABASE_ID||!CF_API_TOKEN){console.error("Missing CF_ACCOUNT_ID, CF_D1_DATABASE_ID or CF_API_TOKEN");process.exit(2);}
   const query=d1Client({accountId:CF_ACCOUNT_ID,databaseId:CF_D1_DATABASE_ID,token:CF_API_TOKEN});
+  if(process.env.LOOP_MINUTES){
+    const {run:newsRun}=await import("../news-core.mjs");
+    const n=await loop({query,minutes:Number(process.env.LOOP_MINUTES),newsRun});
+    console.log(JSON.stringify({loop_iterations:n}));
+    process.exit(0);
+  }
   const result=await run({query});
   console.log(JSON.stringify(result));
   process.exit(result.ok?0:1);
