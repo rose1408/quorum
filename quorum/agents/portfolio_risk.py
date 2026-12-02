@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 
 
 @dataclass(frozen=True)
@@ -51,15 +52,46 @@ class PortfolioRiskManager:
             return metrics.get("expectancy_r", 0.0)
 
         approved.sort(key=expectancy, reverse=True)
+        if not math.isfinite(account.equity) or account.equity <= 0:
+            return PortfolioPlan((), (), 0.0, ("invalid equity",))
+        existing = account.reconciled_risk()
+        if existing is None:
+            return PortfolioPlan((), tuple((a.symbol, "existing risk unknown or unreconciled") for a in approved), 0.0, ())
+        reserved = existing / account.equity
         slots = max(0, L.max_positions - account.open_positions)
-        chosen, skipped, total = [], [], 0.0
+        chosen, skipped, total = [], [], reserved
+
+        def risk_fraction(a):
+            d, p = a.decision, a.decision.proposal
+            metrics = next((v.metrics for v in d.verdicts if v.agent == "risk_manager" and v.metrics), {})
+            return metrics.get("modeled_loss", d.size * abs(p.entry - p.stop)) / account.equity
         for a in approved:
             d, p = a.decision, a.decision.proposal
-            risk_frac = d.size * abs(p.entry - p.stop) / account.equity
+            risk_frac = risk_fraction(a)
+            if not math.isfinite(risk_frac) or risk_frac <= 0:
+                skipped.append((a.symbol, "invalid risk"))
+                continue
             if len(chosen) >= slots:
                 skipped.append((a.symbol, f"position limit of {L.max_positions} reached"))
                 continue
             clash = None
+            unknown = False
+            for exposure in account.exposures:
+                if exposure.symbol == a.symbol:
+                    clash = (exposure.symbol, 1.0)
+                    break
+                key = tuple(sorted((a.symbol, exposure.symbol)))
+                link = flow.correlation.get(key) if flow is not None else None
+                if link is None or not math.isfinite(link):
+                    unknown = True
+                    break
+                same = 1 if p.side == exposure.side else -1
+                if same * link >= L.max_correlation:
+                    clash = (exposure.symbol, link)
+                    break
+            if unknown:
+                skipped.append((a.symbol, "existing position correlation is unknown"))
+                continue
             for other in chosen:
                 same = 1 if p.side == other.decision.proposal.side else -1
                 link = flow.corr(a.symbol, other.symbol) if flow is not None else 0.0
@@ -77,7 +109,7 @@ class PortfolioRiskManager:
 
         allocations = tuple(
             Allocation(a.symbol, a.decision.proposal.side.value, a.decision.size,
-                       a.decision.size * abs(a.decision.proposal.entry - a.decision.proposal.stop) / account.equity,
+                       risk_fraction(a),
                        a.decision.reason)
             for a in chosen)
         return PortfolioPlan(allocations, tuple(skipped), total, ())

@@ -1,0 +1,2 @@
+CREATE TABLE IF NOT EXISTS quorum_v12_repairs(symbol TEXT NOT NULL,provider TEXT NOT NULL,timeframe_seconds INTEGER NOT NULL,from_epoch INTEGER NOT NULL,end_epoch INTEGER NOT NULL,attempted_at INTEGER NOT NULL,status TEXT NOT NULL,inserted INTEGER NOT NULL,PRIMARY KEY(symbol,provider,timeframe_seconds,from_epoch,end_epoch));
+INSERT OR IGNORE INTO quorum_schema(version,description) VALUES(10,'V12 bounded gap repair and persistent research book');

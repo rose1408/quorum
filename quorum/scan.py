@@ -121,6 +121,12 @@ def analyze_symbol(symbol: str, candles: list, account: AccountState, config: Qu
                                            "a few thousand are needed for anything trustworthy", warnings)
         return SymbolAnalysis(symbol, None, None, None, None, d, warnings, **meta)
 
+    actual_tf = infer_timeframe(candles)
+    if actual_tf != profile.timeframe_s:
+        d = Decision(None, False, (), 0.0,
+                     f"timeframe mismatch: expected {profile.timeframe_s}s, got {actual_tf}s", warnings)
+        return SymbolAnalysis(symbol, None, None, None, None, d, warnings, **meta)
+
     observer = MarketObserver(quality=quality)
     flow = FlowAnalyst().analyze(symbol, candles, observer)   # shown in the report
     # the decisions below must not peek at the holdout, so the structure that drives them uses older data only

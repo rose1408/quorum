@@ -1,0 +1,41 @@
+{
+  "equity": 1000,
+  "markets": [
+    {
+      "symbol": "BTCUSD",
+      "source": "kraken_spot",
+      "provider": "kraken_spot",
+      "profile": "crypto",
+      "csv": "research-data/kraken_spot/BTCUSD-300.csv",
+      "utc_offset": 0,
+      "timeframe_s": 300,
+      "interval_s": 900,
+      "max_age_s": 1800,
+      "costs": {
+        "spread": 10,
+        "slippage": 1,
+        "fee": 2,
+        "overnight_pct": 0
+      }
+    },
+    {
+      "symbol": "STEP_INDEX",
+      "provider": "deriv_public",
+      "source": "deriv_public",
+      "provider_symbol": "stpRNG",
+      "profile": "step",
+      "csv": "research-data/deriv_public/STEP_INDEX-300.csv",
+      "utc_offset": 0,
+      "timeframe_s": 300,
+      "count": 1000,
+      "interval_s": 900,
+      "max_age_s": 1800,
+      "costs": {
+        "spread": 0.3,
+        "slippage": 0.05,
+        "fee": 0,
+        "overnight_pct": 0
+      }
+    }
+  ]
+}

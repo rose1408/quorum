@@ -135,3 +135,7 @@ The tool is deliberately strict, so it misses real edges when history is short. 
 - Run on real candles with real costs, and a real news calendar for gold
 - Feed real paper fills into the Paper Monitor
 - Add an LLM layer on top for explanations, always calling the code for numbers; the system evals must keep passing
+
+## Continuous research (development foundation)
+
+See [continuous research setup](docs/CONTINUOUS_RESEARCH.md) for the local worker, data bridge, durable experiments and forward/paper evidence. No autonomous trading or strategy promotion.

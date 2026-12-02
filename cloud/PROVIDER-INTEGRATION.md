@@ -1,0 +1,15 @@
+# Quorum provider integration gates — V10
+## Production
+BIQUOTE_AGGREGATE: documented anonymous read-only REST, live public probe 3/3 (run 46404056508), 57 cloud tests, V10 version 19. Source can mix upstream providers; no claim of identical broker prices or independent validation. Data remains private and is not redistributed. Provider rights for commercial/redistribution use remain unverified.
+## Dukascopy
+Official website terms restrict automated collection and database construction without prior written consent: https://www.dukascopy.com/swiss/english/legal-pages/terms-of-use/. Official data-export documentation includes a Requester Pays S3 archive, which is not assumed free: https://wiki.dukascopy.com/en/development/data-export/. Do not schedule automated extraction or import until applicable data rights and free cost are confirmed. The licensedArchive contract validates already-authorized rows, source mapping, price side and time grid; it is not a production downloader. No credentials or data in git.
+## cTrader
+Official registration: https://help.ctrader.com/open-api/api-application/. Requires approval, registered redirect URI, explicit owner consent with scope accounts, demo account verification, exact Step Index symbol mapping and token lifecycle. Demo JSON endpoint demo.ctraderapi.com:5036. Contract prepares view-only trendbar requests and validates prices/IDs. Transport, token exchange/refresh and production connection remain gated. Do not enable trading scope.
+## Exness
+Official signed GET market-data candles: https://www.exness-api.com/reference/trading/get-candle-history. Require authorized account, market-data-only permissions, verified account-specific host, exact instruments and limits. Contract prepares a bounded bid-candle GET path, signs exact path using Ed25519, and validates the returned candle range. No order operation. No production connection, account authorization or secret configured. Do not ask for secrets in chat.
+## Cross-provider
+Current dashboard compares aligned return directions and absolute return differences, separately from research evidence. Actual cross-provider strategy validation requires matching frozen strategy version, genuinely independent source provenance, matched prospective windows, costs and adequate samples. No automatic promotion.
+
+V10.1: first live Worker attempt returned BIQUOTE_NETWORK_ERROR; no candles imported. Explicit abort controller and bounded safe network/redirect labels added. Deriv and biquote cooldowns retained; do not circumvent upstream access restrictions. Broker contracts remain inactive.
+
+V10.2: one fixed neutral HTTPS HEAD control per hour only when both provider circuits are open. No provider probes forced, no proxy or alternate route. Logs contain bounded error categories and elapsed time; general outbound availability cannot certify provider-specific connectivity. Offline research considers all source-separated streams with stored data. cTrader app registration must be completed by owner in official portal; redirect URI must be registered only when implemented. No credentials in chat, GitHub or logs.

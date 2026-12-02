@@ -1,0 +1,1 @@
+import {derivRequest,parseCalendar} from "./worker.mjs";const date=new Date().toISOString().slice(0,10);const p=await derivRequest(null,300,globalThis.WebSocket,12000,"latest",date);const rows=parseCalendar(p,date);console.log(JSON.stringify({date,rows}));if(!["STEP_INDEX","US30","XAUUSD"].every(s=>rows.some(r=>r.symbol===s)))throw Error("INCOMPLETE_FOCUS_CALENDAR");

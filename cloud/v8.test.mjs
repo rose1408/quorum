@@ -1,0 +1,22 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {missingClosedBars,v8Variants,v8Signal,simulateV8,researchQuality,v8Cycle} from "./worker.mjs";
+import {DatabaseSync} from "node:sqlite";
+import {readFileSync} from "node:fs";
+const bars=Array.from({length:240},(_,i)=>({epoch:(i+1)*300,open:100+i*.8,high:101.5+i*.8,low:99.9+i*.8,close:101+i*.8}));
+test("repair only missing bars and report revisions",()=>{const rows=[[300,10,12,9,11,null],[600,11,13,10,12,null],[900,12,14,11,13,null]];const r=missingClosedBars(rows,[{epoch:300,open:10,high:12,low:9,close:10},{epoch:900,open:12,high:14,low:11,close:13}],900,300);assert.equal(r.conflicts,1);assert.equal(r.repaired,1);assert.deepEqual(r.missing,[rows[1]])});
+test("market-specific variants, no lookahead and quality gaps",()=>{const v=v8Variants("STEP_INDEX",300,0)[3];assert.notEqual(v.id,v8Variants("US30",300,0)[3].id);assert.deepEqual(v8Signal(bars,45,v),v8Signal(bars.slice(0,46),45,v));assert.equal(researchQuality(bars.filter((_,i)=>i!==10),300).missing,1)});
+test("multi-bar simulator deterministic, closes positions and stress cost modeled",()=>{const v=v8Variants("STEP_INDEX",300,0)[0],a=simulateV8(bars,40,104,v),b=simulateV8(bars,40,104,v,true);assert.ok(a.closed>0);assert.ok(a.trades.some(x=>x.epoch>x.opened));assert.ok(a.trades.every(x=>x.epoch<=bars[103].epoch));assert.ok(b.netR<a.netR);assert.deepEqual(a,simulateV8(bars.slice(0,104),40,104,v))});
+test("V8 persists one candidate per step and does not mutate original snapshot",async()=>{
+ const raw=new DatabaseSync(":memory:");raw.exec("CREATE TABLE quorum_schema(version INTEGER PRIMARY KEY,description TEXT);CREATE TABLE quorum_markets(symbol TEXT,provider TEXT,provider_symbol TEXT,asset_class TEXT,timeframe_seconds INTEGER,enabled INTEGER,PRIMARY KEY(symbol,provider,timeframe_seconds));CREATE TABLE quorum_candles(symbol TEXT,provider TEXT,timeframe_seconds INTEGER,epoch INTEGER,open REAL,high REAL,low REAL,close REAL,PRIMARY KEY(symbol,provider,timeframe_seconds,epoch));");
+ for(const file of ["research-schema.sql","discovery-schema.sql","v8-schema.sql","v9-schema.sql"])raw.exec(readFileSync(new URL("./"+file,import.meta.url),"utf8"));
+ const db={prepare(sql){let args=[];const stmt=raw.prepare(sql);return {bind(...a){args=a;return this},async first(){return stmt.get(...args)??null},async all(){return {results:stmt.all(...args)}},async run(){return stmt.run(...args)}}},async batch(stmts){raw.exec("BEGIN");try{for(const s of stmts)await s.run();raw.exec("COMMIT")}catch(e){raw.exec("ROLLBACK");throw e}}};
+ const key=["STEP_INDEX","DERIV_PUBLIC",300],put=raw.prepare("INSERT INTO quorum_candles VALUES(?,?,?,?,?,?,?,?)");
+ for(const x of bars.slice(0,136))put.run(...key,x.epoch,x.open,x.high,x.low,x.close);
+ assert.equal(await v8Cycle(db,key,137*300),"DISCOVERY_JOB_STARTED");
+ for(let i=1;i<=4;i++)assert.equal(await v8Cycle(db,key,137*300),"DISCOVERY_BATCH_"+i+"_OF_4");
+ const state=await v8Cycle(db,key,137*300);assert.ok(["TRIAL_FROZEN","HISTORICAL_REJECTED"].includes(state));
+ assert.equal(raw.prepare("SELECT COUNT(*) n FROM quorum_strategy_registry").get().n,4);
+ assert.equal(raw.prepare("SELECT state FROM quorum_v8_jobs").get().state,"FINISHED");
+ assert.equal(raw.prepare("SELECT COUNT(*) n FROM quorum_discovery_events").get().n,1);raw.close();
+});

@@ -1,0 +1,3 @@
+import test from "node:test";import assert from "node:assert/strict";import {allowedProvider,ctCollectionAllowed,ctWindow} from "./worker.mjs";
+test("cTrader source cannot replace public Options; collection is triple gated",()=>{assert.ok(allowedProvider("STEP_INDEX",300,"DERIV_CTRADER_DEMO"));assert.ok(!allowedProvider("XAUUSD",300,"DERIV_CTRADER_DEMO"));assert.ok(!ctCollectionAllowed({QUORUM_CT_COLLECTION_ENABLED:"yes"}));assert.ok(!ctCollectionAllowed({QUORUM_CT_ENABLED:"yes"}));});
+test("bounded closed historical pages and initial range",()=>{const now=1800000000;assert.deepEqual(ctWindow(now,null,null),{from:now-144*300,to:now});assert.deepEqual(ctWindow(now,now-300,now-86400,true),{from:now-86400-144*300,to:now-86400});});

@@ -1,0 +1,21 @@
+name: Quorum narrow security checks
+on:
+  push:
+    branches: [quorum-research-foundation, main]
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  source-history:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m quorum.security_check

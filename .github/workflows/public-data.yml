@@ -1,0 +1,29 @@
+name: Public market data verification
+on:
+  push:
+    branches: [quorum-research-foundation]
+    paths:
+      - 'quorum/public_verify.py'
+      - 'quorum/native_feeds.py'
+      - 'quorum/providers.py'
+      - '.github/workflows/public-data.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  public-replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        provider: [kraken_spot, deriv_public]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install "websocket-client>=1.8,<2"
+      - run: python -m quorum.public_verify ${{ matrix.provider }}
