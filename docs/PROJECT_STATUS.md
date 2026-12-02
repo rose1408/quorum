@@ -128,3 +128,5 @@ every year but is probably a spread artifact; unverified without bid/ask tick da
   Actuals come from the BLS public API for NFP, unemployment, average hourly earnings, CPI and core CPI (m/m and y/y). Other releases keep a NULL actual (unsourced, not guessed); FOMC and PCE are not covered yet.
 - The Step Index workflow cron moved to off-peak minutes because GitHub had run no scheduled workflow in this repo for 6+ hours.
 - Cloud tests: 141 passing; Python 256 passing.
+- 2026-12-03 22:00 UTC: GitHub had still run no scheduled workflow (only manual dispatches) after moving the cron. The Worker now also runs the news collector
+  (`newsCycle`, every 15 minutes, only while the GitHub heartbeat is stale); first Worker run `worker-news-collector` ONLINE at 22:00:31 UTC. Cloud tests 143 passing. Worker deployed from main eb8c404.
