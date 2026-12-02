@@ -33,3 +33,9 @@ Cloud direction: read cloud/README.md, apply research-schema.sql only to Quorum 
   in the Cloudflare editor (or connect Wrangler to deploy modules directly).
 - Next: seed US30 history so the weekly dip can leave WARMING_UP; Fusion breakout cooldown still counts from setups, not
   trades taken; TradingView parity unconfirmed; real news history still missing for the gold news rule.
+
+## Handoff 2026-12-02 (evening)
+- Deriv US30 retired (disabled in D1, removed from code). US30 rules: Biquote only.
+- Step Index history gap-filled from MT5 export (provenance event HISTORY_IMPORT in quorum_system_events).
+- Next: confirm V12 Step Index leaves V12_AWAITING_CONTIGUOUS_HISTORY once Deriv recovers from 429; decide US30
+  history seeding (separate labelled MT5 feed vs waiting until about Dec 31); TradingView parity still unchecked.

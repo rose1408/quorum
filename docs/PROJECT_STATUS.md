@@ -74,3 +74,16 @@ None of the four rules has shown a profitable edge on the user's history (Fusion
 validator approved, skeptic rejected).
 Deployment note: the Cloudflare dashboard editor drops new module files, so the worker is deployed as the single file
 built by `node cloud/build-single.mjs` (cloud/dist/worker.single.mjs). Existing installs run cloud/rules-schema-2.sql once.
+
+## 2026-12-02 (evening): cloud cleanup on dev/cloud-rules-m4
+Owner decision: US30 is not traded on Deriv, so the Deriv US30 stream (OTC_DJI) is retired. Collection disabled in
+quorum_markets; US30 rules read the Biquote feed only (`sources` allow-list in rule-runner); V12 key list, dashboard
+selector and enable-focus.sql no longer list it. Stored Deriv US30 candles are kept, not deleted.
+Collector: Step Index polls first (180 s), gold polls every 5 and 10 minutes (duplicate of Biquote); the history
+backfill now runs when a duplicate gold stream fails, but never while Step Index is unhealthy.
+Step Index gaps (78 + 212 bars) were filled from the owner's MT5 export after an exact match against the Deriv feed
+on 272 daily and 137 M5 candles; the series is 723 contiguous bars. MT5 US30 differs from Biquote by about 0.08%, so it
+was NOT imported into the Biquote series (it would create a seam); the weekly dip warms up from live Biquote data.
+Verified locally: 130 node tests, 250 Python tests, 17/17 evaluations.
+Open: Deriv upgrade-429 from shared Cloudflare egress cannot be fixed from our side; cTrader awaits approval;
+Biquote keeps about one week of M5 history, so its archive backfill is parked by design.

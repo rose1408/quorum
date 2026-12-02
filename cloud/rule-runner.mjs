@@ -15,9 +15,9 @@ export const RULES = Object.freeze([
     run:c=>{const s=fusionSignals(c);return {s,plan:k=>fusionPlan(c,s,k)};}},
   {rule:"step_q",symbol:"STEP_INDEX",tf:300,warmup:250,minBars:300,window:1500,
     run:c=>{const s=stepQSignals(c);return {s,plan:k=>stepQPlan(c,s,k)};}},
-  {rule:"us30_weekly_dip",symbol:"US30",tf:300,warmup:0,minBars:3,window:9000,gate:dipWindow,
+  {rule:"us30_weekly_dip",symbol:"US30",tf:300,sources:["BIQUOTE_AGGREGATE"],warmup:0,minBars:3,window:9000,gate:dipWindow,
     run:c=>{const s=weeklyDipSignals(c);return {s,plan:k=>weeklyDipPlan(c,s,k),warming:s.dailyCloses<25};}},
-  {rule:"us30_all_day_long",symbol:"US30",tf:300,warmup:1,minBars:3,window:60,gate:dayWindow,
+  {rule:"us30_all_day_long",symbol:"US30",tf:300,sources:["BIQUOTE_AGGREGATE"],warmup:1,minBars:3,window:60,gate:dayWindow,
     run:c=>{const s=allDayLongSignals(c);return {s,plan:k=>allDayLongPlan(c,s,k)};}},
 ]);
 
@@ -57,6 +57,7 @@ export async function evaluateRules(db,now,rules=RULES){
     try{providers=(await db.prepare("SELECT DISTINCT provider FROM quorum_candles WHERE symbol=? AND timeframe_seconds=?").bind(r.symbol,r.tf).all()).results;}
     catch{done.push([r.rule,"ERROR"]);continue;}
     for(const {provider} of providers){
+      if(r.sources&&!r.sources.includes(provider))continue; // US30 is traded on Biquote only; Deriv US30 is retired
       // One rule failing (for example a table not migrated yet) must never stop the others.
       try{done.push([provider,await evaluateOne(db,now,r,provider),r.rule]);}
       catch(error){console.warn("Quorum rule "+r.rule+" failed: "+String(error?.message??error).slice(0,200));done.push([provider,"ERROR",r.rule]);}
