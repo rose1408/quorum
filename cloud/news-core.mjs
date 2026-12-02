@@ -2,6 +2,7 @@
 // Runs on GitHub Actions. Read-only public data, no accounts. Needs CF_ACCOUNT_ID, CF_D1_DATABASE_ID, CF_API_TOKEN.
 // Consensus and release time come from the public weekly calendar feed (it publishes no actuals).
 // Actuals come from the US Bureau of Labor Statistics public API for the releases that move gold and US30 most.
+// Federal Funds Rate, PCE, jobless claims and JOLTS come from the public FRED CSV download.
 // Other releases keep a NULL actual: unsourced is stored as unsourced, never guessed.
 
 export const FEEDS=["https://nfs.faireconomy.media/ff_calendar_thisweek.json","https://nfs.faireconomy.media/ff_calendar_nextweek.json"];
@@ -120,13 +121,76 @@ export async function fillActuals(query,now,fetcher){
   return {filled,checked:pending.length};
 }
 
+// Actuals for releases BLS does not publish, from the public FRED CSV download (no key, no account).
+export const FRED_MAP={
+  "Federal Funds Rate":{series:"DFEDTARU",kind:"rate_next_day",unit:"%"},
+  "Core PCE Price Index m/m":{series:"PCEPILFE",kind:"mm",unit:"%"},
+  "PCE Price Index m/m":{series:"PCEPI",kind:"mm",unit:"%"},
+  "Unemployment Claims":{series:"ICSA",kind:"weekly_k",unit:"K"},
+  "JOLTS Job Openings":{series:"JTSJOL",kind:"jolts_m",unit:"M"},
+};
+export const FRED_URL="https://fred.stlouisfed.org/graph/fredgraph.csv";
+
+export function parseFredCsv(text){
+  const m=new Map();
+  for(const line of String(text??"").split(/\r?\n/).slice(1)){
+    const [d,v]=line.split(",");const n=Number(v);
+    if(/^\d{4}-\d{2}-\d{2}$/.test(d??"")&&v!==""&&v!=="."&&Number.isFinite(n))m.set(d,n);
+  }
+  return m;
+}
+const ymd=t=>new Date(t*1000).toISOString().slice(0,10);
+const monthKey=(y,m)=>{while(m<1){m+=12;y--;}return `${y}-${String(m).padStart(2,"0")}-01`;};
+
+// Returns null until FRED has published the observation the release reports.
+export function computeFredActual(rule,obs,release){
+  const d=new Date(release*1000),y=d.getUTCFullYear(),mo=d.getUTCMonth()+1;
+  if(rule.kind==="rate_next_day"){const v=obs.get(ymd(release+86400));return v===undefined?null:{num:v,text:`${v.toFixed(2)}%`};}
+  if(rule.kind==="weekly_k"){const v=obs.get(ymd(release-5*86400));return v===undefined?null:{num:Math.round(v/1000),text:`${Math.round(v/1000)}K`};}
+  if(rule.kind==="jolts_m"){const v=obs.get(monthKey(y,mo-2));return v===undefined?null:{num:Math.round(v/10)/100,text:`${(v/1000).toFixed(2)}M`};}
+  if(rule.kind==="mm"){
+    const cur=obs.get(monthKey(y,mo-1)),prev=obs.get(monthKey(y,mo-2));
+    if(cur===undefined||!prev)return null;
+    const num=Math.round((cur/prev-1)*1000)/10;return {num,text:`${num}%`};
+  }
+  return null;
+}
+
+export async function fetchFred(seriesId,sinceDate,fetcher=globalThis.fetch){
+  const r=await fetcher(`${FRED_URL}?id=${encodeURIComponent(seriesId)}&cosd=${sinceDate}`,{headers:{"User-Agent":"quorum-research-collector (read-only public data)"}});
+  if(!r.ok)throw Error("FRED_HTTP_"+r.status);
+  return parseFredCsv(await r.text());
+}
+
+// Polled in the first cycle of each hour: FRED publishes some hours after the release.
+export async function fillFredActuals(query,now,fetcher){
+  if(now%3600>=900)return {filled:0,checked:0};
+  const pending=(await query(
+    "SELECT event_key,title,release_at FROM quorum_news_events WHERE country='USD' AND actual_text IS NULL AND release_at<=? AND release_at>=?",
+    [now-600,now-3*86400])).filter(e=>FRED_MAP[e.title]);
+  if(!pending.length)return {filled:0,checked:0};
+  const since=ymd(now-120*86400),cache={};
+  let filled=0;
+  for(const e of pending){
+    const rule=FRED_MAP[e.title];
+    cache[rule.series]??=await fetchFred(rule.series,since,fetcher);
+    const a=computeFredActual(rule,cache[rule.series],e.release_at);
+    if(!a)continue;
+    await query("UPDATE quorum_news_events SET actual_text=?,actual_num=?,actual_source='FRED',actual_observed_at=? WHERE event_key=? AND actual_text IS NULL",[a.text,a.num,now,e.event_key]);
+    filled++;
+  }
+  return {filled,checked:pending.length};
+}
+
 export async function run({query,now=Math.floor(Date.now()/1000),fetcher=globalThis.fetch,workerId=DEFAULT_WORKER}){
   const beat=status=>query("INSERT INTO quorum_workers(worker_id,worker_type,status,heartbeat_at) VALUES (?,?,?,?) ON CONFLICT(worker_id) DO UPDATE SET status=excluded.status,heartbeat_at=excluded.heartbeat_at",[workerId,"collector",status,now]);
   const {events,errors}=await fetchFeeds(fetcher);
   if(events.length)await storeEvents(query,events,now);
   let actuals={filled:0,checked:0},actualError=null;
-  try{actuals=await fillActuals(query,now,fetcher);}
-  catch(e){actualError=String(e?.message??"").replace(/[^A-Za-z0-9_]/g,"").slice(0,48)||"ACTUALS_FAILED";}
+  const clean=e=>String(e?.message??"").replace(/[^A-Za-z0-9_]/g,"").slice(0,48)||"ACTUALS_FAILED";
+  try{actuals=await fillActuals(query,now,fetcher);}catch(e){actualError=clean(e);}
+  try{const f=await fillFredActuals(query,now,fetcher);actuals={filled:actuals.filled+f.filled,checked:actuals.checked+f.checked};}
+  catch(e){actualError??=clean(e);}
   const status=!events.length?"FAILED_"+(errors[0]??"NO_EVENTS"):actualError?"PARTIAL_"+actualError:errors.length?"PARTIAL_"+errors[0]:"ONLINE";
   await beat(status);
   return {ok:events.length>0,status,events:events.length,actuals,errors};

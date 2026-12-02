@@ -66,3 +66,30 @@ test("run records health, tolerates a failed actuals source, and fails closed on
   const bad=await run({query:fakeDb().query,now:rel,fetcher:async()=>({ok:false,status:429})});
   assert.equal(bad.ok,false);assert.equal(bad.status,"FAILED_HTTP_429");
 });
+
+import {computeFredActual,parseFredCsv,fillFredActuals,FRED_MAP} from "../news-core.mjs";
+const T=s=>Math.floor(Date.parse(s)/1000);
+test("computes FRED actuals only when the observation exists",()=>{
+  const pce=parseFredCsv("observation_date,PCEPILFE\n2026-09-01,100\n2026-10-01,100.3\n2026-11-01,.\n");
+  assert.equal(pce.has("2026-11-01"),false);
+  assert.deepEqual(computeFredActual(FRED_MAP["Core PCE Price Index m/m"],pce,T("2026-12-23T13:30:00Z")),null);
+  pce.set("2026-11-01",100.6);
+  assert.equal(computeFredActual(FRED_MAP["Core PCE Price Index m/m"],pce,T("2026-12-23T13:30:00Z")).text,"0.3%");
+  const ff=parseFredCsv("observation_date,DFEDTARU\n2026-12-10,4.00\n");
+  assert.equal(computeFredActual(FRED_MAP["Federal Funds Rate"],ff,T("2026-12-09T19:00:00Z")).text,"4.00%");
+  const ic=parseFredCsv("observation_date,ICSA\n2026-11-28,192000\n");
+  assert.equal(computeFredActual(FRED_MAP["Unemployment Claims"],ic,T("2026-12-03T13:30:00Z")).text,"192K");
+  const jo=parseFredCsv("observation_date,JTSJOL\n2026-10-01,7440\n");
+  assert.equal(computeFredActual(FRED_MAP["JOLTS Job Openings"],jo,T("2026-12-01T15:00:00Z")).text,"7.44M");
+});
+test("fills FRED actuals once per hour window and never overwrites",async()=>{
+  const rel=T("2026-12-03T13:30:00Z"),now=T("2026-12-03T16:05:00Z");
+  const calls=[];
+  const query=async(sql,p)=>{calls.push([sql,p]);return sql.startsWith("SELECT")?[{event_key:"k",title:"Unemployment Claims",release_at:rel}]:[];};
+  const fetcher=async()=>({ok:true,text:async()=>"observation_date,ICSA\n2026-11-28,192000\n"});
+  const r=await fillFredActuals(query,now,fetcher);
+  assert.equal(r.filled,1);
+  const upd=calls.find(c=>c[0].startsWith("UPDATE"));
+  assert.match(upd[0],/actual_text IS NULL/);assert.equal(upd[1][0],"192K");
+  assert.deepEqual(await fillFredActuals(query,T("2026-12-03T16:30:00Z"),fetcher),{filled:0,checked:0});
+});
