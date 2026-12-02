@@ -25,3 +25,11 @@ in the export), 0.30 stress. NY-session ideas do not apply, so they became a one
 Result: no variant is profitable after costs in any period with a meaningful t-statistic. Even with zero costs the averages are
 about zero (|t| mostly below 2), which is what a driftless random walk gives. RSI(2) pullback and the 1-hour momentum rules
 lose significantly after costs (t about -3 to -6). Only gross hit: the 1-hour fade in VAL (t 2.5), which does not repeat in DEV or HOLD.
+
+## Gold news reaction (study_news.py, results_news.json)
+Events: NFP 2018-2026 (first Friday 08:30 ET, rule-based, holiday shifts not corrected) and FOMC statements 2021-2026 (federalreserve.gov).
+CPI not included (release dates not sourced); no consensus/surprise data, so this tests reaction only. Gold file confirmed true UTC
+(volatility spike at 12:30 summer / 13:30 winter). Entry at open of the bar after the release bar, continue or fade its direction,
+1 ATR stop, exit after 4 or 8 bars, 1 oz, 0.40 USD base / 1.50 stress cost.
+Result: no profitable, consistent variant. Continuing NFP is significantly negative in DEV and VAL (t -2.8 to -3.6 at 4 bars), fading is
+about flat to negative, FOMC samples are tiny (8 / 16 / 23 events) and flip sign by period. Verdict: no tradable edge without surprise data.
