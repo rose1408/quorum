@@ -110,8 +110,8 @@ Unverified: whether Deriv also throttles GitHub's addresses; no live run has bee
 Verified locally: 135 node tests.
 
 ## 2026-12-02 (night): GitHub Step Index collector is live
-Owner authorised setup. Cloudflare API token (D1 Edit only, expires 2027-12-02) stored as GitHub secret CF_API_TOKEN,
+Owner authorised setup. Cloudflare API token (D1 Edit only, no expiry) stored as GitHub secret CF_API_TOKEN,
 with CF_ACCOUNT_ID and CF_D1_DATABASE_ID. dev/cloud-rules-m4 fast-forwarded into main (f065c7b). Worker version 1e61f510
 deployed. First manual run succeeded: Deriv accepted the GitHub runner, collector heartbeat ONLINE, the 12:50 to 14:50 UTC
 hole filled, Step Index 748 contiguous bars. Scheduled runs every 5 minutes from main; Cloudflare poller is the fallback.
-Open: token expires 2027-12-02; GitHub scheduled runs can be delayed; Biquote remains the XAUUSD/US30 feed.
+Open: GitHub scheduled runs can be delayed; Biquote remains the XAUUSD/US30 feed.
