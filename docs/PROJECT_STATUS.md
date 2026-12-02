@@ -141,3 +141,9 @@ every year but is probably a spread artifact; unverified without bid/ask tick da
 - New page `/advisory` (linked from the dashboard sidebar) and APIs `/api/advisory`, `/api/advisory/explain` (owner-only, GET). Per market: stance, suggestions each with Why / Evidence / Caveats / What would change this, profile chart (hourly share of movement, UTC with Manila tooltip), live Monday-dip state, economic calendar table.
 - "Ask the advisor" is a rule-based explainer over stored evidence (`quorum_advisory_evidence`, 13 curated findings from `research/offline-study-2026-12/make_evidence_sql.py` -> `cloud/advisory-evidence.sql`). It is not a language model and cannot create evidence; no paid service. To update the advice, edit the script, regenerate the SQL and apply it.
 - Cloud tests 156 passing. The page script is executed against a fake DOM in `cloud/advisory.test.mjs`.
+
+## 2026-12-03 FRED actuals and watchdog fix
+- News collector now fills actuals for Federal Funds Rate, Core PCE and PCE m/m, Unemployment Claims and JOLTS from the public FRED CSV download (no key). Polled in the first cycle of each hour for releases up to 3 days old; actual_source='FRED'. BLS still covers NFP, unemployment, earnings, CPI.
+- Feed watchdog no longer alarms in the first 20 minutes after the daily break (FEED_STALE false positive seen at 23:00 UTC).
+- First live FRED check: Unemployment Claims on 2026-12-03 13:30 UTC.
+- Audit: all cloud and collector tests pass; Deriv 429s on Step Index persist (~26/day) but the GitHub poller keeps candles flowing.

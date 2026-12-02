@@ -24,3 +24,8 @@ test("only runs once per five minutes and never alarms while the market is close
   assert.equal(marketClosed("session",slot),false);
   assert.equal(await feedWatchdog(fakeDb(sat-90000),sat+5),1,"only the 24/7 Step Index feed is judged on a Saturday");
 });
+
+test("the first minutes after the daily break do not raise a stale alarm",()=>{
+  assert.equal(marketClosed("session",Date.UTC(2026,11,2,23,0,31)/1000),true);
+  assert.equal(marketClosed("session",Date.UTC(2026,11,2,23,30,0)/1000),false);
+});

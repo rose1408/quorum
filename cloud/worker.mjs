@@ -716,7 +716,8 @@ export const WATCHED=[["STEP_INDEX","DERIV_PUBLIC",300,"24/7"],["XAUUSD","BIQUOT
 export function marketClosed(kind,now){
   if(kind==="24/7")return false;
   const d=new Date(now*1000),dow=d.getUTCDay(),h=d.getUTCHours();
-  return dow===6||(dow===5&&h>=21)||(dow===0&&h<22)||h===21||h===22; // weekend and the daily break (approximate, errs towards silence)
+  const reopening=h===23&&d.getUTCMinutes()<20; // the break runs to 23:00 UTC in winter; the first bar after it is not complete yet
+  return dow===6||(dow===5&&h>=21)||(dow===0&&h<22)||h===21||h===22||reopening; // weekend and the daily break (approximate, errs towards silence)
 }
 export async function feedWatchdog(db,now){
   if(now%300>=60)return 0;

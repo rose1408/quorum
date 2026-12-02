@@ -56,3 +56,6 @@ Open: FOMC rate and other non-BLS actuals have no source yet.
 ## 2026-12-03 late
 Check: `SELECT worker_id,status,datetime(heartbeat_at,'unixepoch') FROM quorum_workers WHERE worker_id LIKE 'github-%'` every few hours; a stale github-deriv-collector means the loop chain broke (re-dispatch the workflow; the Worker poller covers Step Index meanwhile).
 First live Monday dip check: Sunday 23:04 UTC. Verify the `us30_weekly_dip` row leaves OUT_OF_WINDOW and signals appear with source weekly_dip_seeded.
+
+## 2026-12-03
+FRED actuals added (cloud/news-core.mjs FRED_MAP). Watchdog grace after the daily break. Pending: verify Claims actual on 2026-12-03, loop self-restart ~03:12 UTC, NFP actual on 2026-12-04, first Monday dip window 2026-12-06 23:04 UTC.
