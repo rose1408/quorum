@@ -1,0 +1,1552 @@
+import {ctraderRoute,configured as ctConfigured,withVault,demoSession} from "./ctrader.mjs";
+import * as V12 from "./research-v12.mjs";
+import * as Accept from "./v12-acceptance.mjs";
+// ---- inlined from rules.mjs ----
+// Quorum real rules for the cloud worker: a line-by-line port of the Python engine's XAUUSD Premium Fusion
+// (quorum/agents/ported.py). Parity with Python is enforced by rules.test.mjs against fixtures written by the engine.
+// Advisory research only. Nothing here places an order.
+const NAN = NaN;
+const isNaN_ = x => x !== x;
+class RMA { constructor(n){this.n=n;this.alpha=1/n;this.count=0;this.total=0;this.value=NAN;}
+  update(x){ if(isNaN_(x))return this.value;
+    if(this.count<this.n){this.count++;this.total+=x;if(this.count===this.n)this.value=this.total/this.n;return this.value;}
+    this.value=this.alpha*x+(1-this.alpha)*this.value;return this.value;} }
+class EMA { constructor(n){this.alpha=2/(n+1);this.value=NAN;}
+  update(x){this.value=isNaN_(this.value)?x:this.alpha*x+(1-this.alpha)*this.value;return this.value;} }
+class SMA { constructor(n){this.n=n;this.buf=[];this.total=0;}
+  update(x){this.buf.push(x);this.total+=x;if(this.buf.length>this.n)this.total-=this.buf.shift();return this.buf.length===this.n?this.total/this.n:NAN;} }
+class RSI { constructor(n){this.up=new RMA(n);this.down=new RMA(n);this.prev=NAN;}
+  update(x){ if(isNaN_(this.prev)){this.prev=x;return NAN;}
+    const ch=x-this.prev;this.prev=x;
+    const u=this.up.update(Math.max(ch,0)),d=this.down.update(Math.max(-ch,0));
+    if(isNaN_(u)||isNaN_(d))return NAN; if(d===0)return 100; if(u===0)return 0;
+    return 100-100/(1+u/d);} }
+class DMI { constructor(n=14){this.tr=new RMA(n);this.plus=new RMA(n);this.minus=new RMA(n);this.adxRma=new RMA(n);this.prev=null;this.diPlus=NAN;this.diMinus=NAN;this.adx=NAN;}
+  update(c,tr){ if(this.prev===null){this.prev=c;return;}
+    const up=c.high-this.prev.high,down=this.prev.low-c.low;this.prev=c;
+    const plus=(up>down&&up>0)?up:0,minus=(down>up&&down>0)?down:0;
+    const t=this.tr.update(tr),p=this.plus.update(plus),m=this.minus.update(minus);
+    if(isNaN_(t)||isNaN_(p)||isNaN_(m)||t===0)return;
+    this.diPlus=100*p/t;this.diMinus=100*m/t;const total=this.diPlus+this.diMinus;
+    this.adx=this.adxRma.update(100*Math.abs(this.diPlus-this.diMinus)/(total!==0?total:1));} }
+function trueRange(c,prev){return prev?Math.max(c.high-c.low,Math.abs(c.high-prev.close),Math.abs(c.low-prev.close)):c.high-c.low;}
+class Resampler { constructor(bucket){this.bucket=bucket;this.cur=null;}
+  push(c){const b=Math.floor(c.ts/this.bucket);let done=null;
+    if(this.cur===null||b!==this.cur[0]){if(this.cur!==null)done=[this.cur[1],this.cur[2],this.cur[3],this.cur[4]];this.cur=[b,c.open,c.high,c.low,c.close];}
+    else{this.cur[2]=Math.max(this.cur[2],c.high);this.cur[3]=Math.min(this.cur[3],c.low);this.cur[4]=c.close;}
+    return done;} }
+const FUSION_DEFAULTS = Object.freeze({atrPeriod:10,fastLen:21,slowLen:55,utKey:1.5,rsiLen:14,htfS:3600,htfLen:50,useAdx:true,minAdx:18,useRsi:true,
+  stopMult:1.5,tp1Mult:1.3,tp1Percent:75,trailImmediately:true,runnerAtr:3.5,moveBe:true,minAtr:0,maxAtr:0,newsMode:true,newsAtrLen:50,newsAtrRatio:1.8,
+  newsBarRatio:1.5,newsMaxBarRatio:3.5,breakoutLen:12,newsMinBody:0.55,newsCooldown:8,newsStopMult:2.0,useStrongAdx:false,strongAdx:25,useEmaGap:false,
+  emaGapAtr:0.3,useVolRegime:false,regimeLen:50,regimeMin:0.75,regimeMax:2.25});
+// Decisions for every candle: null, or {side, source, stopMult}. Each value uses candles up to its own only.
+function fusionSignals(candles, over={}) {
+  const p={...FUSION_DEFAULTS,...over};
+  const atrRma=new RMA(p.atrPeriod),fast=new EMA(p.fastLen),slow=new EMA(p.slowLen),rsi=new RSI(p.rsiLen),dmi=new DMI(14);
+  const htf=new Resampler(p.htfS),htfEma=new EMA(p.htfLen),newsBase=new SMA(p.newsAtrLen),regimeBase=new SMA(p.regimeLen);
+  let htfClose=NAN,prev=null,ut=NAN,lastNews=null;const highs=[],lows=[];const out=[],feat=[];
+  for(let k=0;k<candles.length;k++){
+    const c=candles[k],tr=trueRange(c,prev),atr=atrRma.update(tr);
+    const priorUt=isNaN_(ut)?c.close:ut,oldClose=prev?prev.close:NAN,loss=p.utKey*atr;let newUt;
+    if(isNaN_(loss))newUt=NAN;
+    else if(c.close>priorUt&&oldClose>priorUt)newUt=Math.max(priorUt,c.close-loss);
+    else if(c.close<priorUt&&oldClose<priorUt)newUt=Math.min(priorUt,c.close+loss);
+    else newUt=c.close>priorUt?c.close-loss:c.close+loss;
+    const oldUt=ut;ut=newUt;
+    const utBuy=!isNaN_(oldUt)&&!isNaN_(newUt)&&c.close>newUt&&oldClose<=oldUt;
+    const utSell=!isNaN_(oldUt)&&!isNaN_(newUt)&&c.close<newUt&&oldClose>=oldUt;
+    const f=fast.update(c.close),s=slow.update(c.close),r=rsi.update(c.close);dmi.update(c,tr);
+    const done=htf.push(c);if(done!==null){htfClose=done[3];htfEma.update(done[3]);}
+    const nb=!isNaN_(atr)?newsBase.update(atr):NAN,rb=!isNaN_(atr)?regimeBase.update(atr):NAN;
+    const n=p.breakoutLen;
+    const prevHigh=highs.length>=n?Math.max(...highs.slice(-n)):NAN,prevLow=lows.length>=n?Math.min(...lows.slice(-n)):NAN;
+    highs.push(c.high);lows.push(c.low);if(highs.length>4*n){highs.splice(0,2*n);lows.splice(0,2*n);}
+    prev=c;
+    feat.push({atr});
+    // ---- decision (mirrors XauFusion._decide) ----
+    let res=null;
+    if(!(isNaN_(atr)||atr<=0)){
+      const close=c.close,volOk=(p.minAtr===0||atr>=p.minAtr)&&(p.maxAtr===0||atr<=p.maxAtr);
+      const gap=Math.abs(f-s)/atr,ratio=(!isNaN_(rb)&&rb>0)?atr/rb:NAN;
+      const regimeOk=(!p.useStrongAdx||dmi.adx>=p.strongAdx)&&(!p.useEmaGap||gap>=p.emaGapAtr)&&(!p.useVolRegime||(p.regimeMin<=p.regimeMax&&p.regimeMin<=ratio&&ratio<=p.regimeMax));
+      const hc=htfClose,he=htfEma.value;
+      const longTrend=f>s&&close>f&&hc>he,shortTrend=f<s&&close<f&&hc<he;
+      const longMom=(!p.useAdx||(dmi.adx>=p.minAdx&&dmi.diPlus>dmi.diMinus))&&(!p.useRsi||r>50);
+      const shortMom=(!p.useAdx||(dmi.adx>=p.minAdx&&dmi.diMinus>dmi.diPlus))&&(!p.useRsi||r<50);
+      const normalLong=utBuy&&longTrend&&longMom&&volOk&&regimeOk,normalShort=utSell&&shortTrend&&shortMom&&volOk&&regimeOk;
+      let newsLong=false,newsShort=false;
+      if(p.newsMode&&!isNaN_(nb)&&nb>0){
+        const span=c.high-c.low,body=span>0?Math.abs(close-c.open)/span:0;
+        const expansion=atr>=nb*p.newsAtrRatio&&span>=nb*p.newsBarRatio&&span<=nb*p.newsMaxBarRatio&&body>=p.newsMinBody;
+        const ready=lastNews===null||k-lastNews>p.newsCooldown;
+        newsLong=expansion&&ready&&close>c.open&&close>prevHigh&&longTrend&&longMom&&volOk&&regimeOk;
+        newsShort=expansion&&ready&&close<c.open&&close<prevLow&&shortTrend&&shortMom&&volOk&&regimeOk;
+      }
+      if(normalLong||newsLong){const source=normalLong&&newsLong?"BOTH":normalLong?"TREND":"BREAKOUT";if(newsLong&&!normalLong)lastNews=k;
+        res={side:1,source,stopMult:newsLong&&!normalLong?p.newsStopMult:p.stopMult};}
+      else if(normalShort||newsShort){const source=normalShort&&newsShort?"BOTH":normalShort?"TREND":"BREAKOUT";if(newsShort&&!normalShort)lastNews=k;
+        res={side:-1,source,stopMult:newsShort&&!normalShort?p.newsStopMult:p.stopMult};}
+    }
+    out.push(res);
+  }
+  out.atr=feat.map(x=>x.atr);return out;
+}
+// The paper trade plan for a signal on candle k (entry at that candle's close).
+function fusionPlan(candles, signals, k, over={}) {
+  const p={...FUSION_DEFAULTS,...over},s=signals[k];if(!s)return null;
+  const atr=signals.atr[k],entry=candles[k].close;
+  return {side:s.side,source:s.source,entry,stop:entry-s.side*atr*s.stopMult,tp1:entry+s.side*atr*p.tp1Mult,tp1Share:p.tp1Percent/100,
+          trail:p.runnerAtr*atr,trailAtrLen:p.atrPeriod,trailMult:p.runnerAtr,breakevenAfterTp1:p.moveBe,atr,ts:candles[k].ts};
+}
+
+// ---- inlined from rule-runner.mjs ----
+// Runs the real rules on the candles the worker has already stored. Reads only; writes signal evidence.
+const RULES = Object.freeze([
+  {rule:"xau_fusion",symbol:"XAUUSD",tf:900,warmup:250,minBars:300,window:1500,run:(c)=>{const s=fusionSignals(c);return {s,plan:k=>fusionPlan(c,s,k)};}},
+]);
+async function evaluateRules(db,now,rules=RULES){
+  const done=[];
+  for(const r of rules){
+    const providers=(await db.prepare("SELECT DISTINCT provider FROM quorum_candles WHERE symbol=? AND timeframe_seconds=?").bind(r.symbol,r.tf).all()).results;
+    for(const {provider} of providers){
+      const key=[r.symbol,provider,r.tf,r.rule];
+      const latest=await db.prepare("SELECT MAX(epoch) AS e FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=?").bind(r.symbol,provider,r.tf).first();
+      const state=await db.prepare("SELECT last_epoch FROM quorum_rule_state WHERE symbol=? AND provider=? AND timeframe_seconds=? AND rule=?").bind(...key).first();
+      if(!latest?.e||state?.last_epoch===latest.e){done.push([provider,"UNCHANGED"]);continue;}
+      const rows=(await db.prepare("SELECT epoch,open,high,low,close FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? ORDER BY epoch DESC LIMIT ?").bind(r.symbol,provider,r.tf,r.window).all()).results.reverse();
+      const candles=rows.map(x=>({ts:x.epoch,open:x.open,high:x.high,low:x.low,close:x.close}));
+      let gaps=0;for(let i=1;i<candles.length;i++)if(candles[i].ts-candles[i-1].ts!==r.tf)gaps++;
+      const status=candles.length<r.minBars?"WARMING_UP":"EVALUATED";
+      let lastSignal=null;const statements=[];
+      if(status==="EVALUATED"){
+        const {s,plan}=r.run(candles);
+        for(let k=r.warmup;k<candles.length;k++){const p=s[k]&&plan(k);if(!p)continue;lastSignal=candles[k].ts;
+          statements.push(db.prepare("INSERT OR IGNORE INTO quorum_rule_signals(symbol,provider,timeframe_seconds,rule,epoch,side,source,entry,stop,tp1,tp1_share,trail_mult,atr,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+            .bind(...key,candles[k].ts,p.side,p.source,p.entry,p.stop,p.tp1,p.tp1Share,p.trailMult,p.atr,now));}
+      }
+      statements.push(db.prepare("INSERT INTO quorum_rule_state(symbol,provider,timeframe_seconds,rule,bars,gap_count,last_epoch,status,last_signal_epoch,evaluated_at) VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(symbol,provider,timeframe_seconds,rule) DO UPDATE SET bars=excluded.bars,gap_count=excluded.gap_count,last_epoch=excluded.last_epoch,status=excluded.status,last_signal_epoch=COALESCE(excluded.last_signal_epoch,quorum_rule_state.last_signal_epoch),evaluated_at=excluded.evaluated_at")
+        .bind(...key,candles.length,gaps,latest.e,status,lastSignal,now));
+      await db.batch(statements);done.push([provider,status]);
+    }
+  }
+  return done;
+}
+
+
+// Quorum cloud V5: bounded research, frozen forward trials, private dashboard.
+const PAIRS = Object.freeze({
+  BTCUSD: "BTC/USD", ETHUSD: "ETH/USD",
+  LTCUSD: "LTC/USD", XRPUSD: "XRP/USD"
+});
+const DERIV = Object.freeze({STEP_INDEX:"stpRNG", US30:"OTC_DJI", XAUUSD:"frxXAUUSD"});
+const TF = 300; // retained for inactive Kraken M5 parser
+export const FOCUS = Object.freeze({
+  STEP_INDEX:Object.freeze([300]), US30:Object.freeze([300]), XAUUSD:Object.freeze([300,900])
+});
+export function allowedFocus(symbol,tf){return FOCUS[symbol]?.includes(tf)===true;}
+const LIMIT = 48;
+const DERIV_LIMIT = 96;
+
+export function parseKraken(payload, pair, now, last = null) {
+  if (!Array.isArray(payload?.error) || payload.error.length ||
+      !Array.isArray(payload?.result?.[pair])) {
+    throw new Error("PROVIDER_RESPONSE_INVALID");
+  }
+  const rows = payload.result[pair];
+  if (rows.length < 1 || rows.length > 720) throw new Error("PROVIDER_ROW_COUNT");
+  const closed = [];
+  let previous = 0;
+  // Kraken's last returned candle is always uncommitted.
+  for (const r of rows.slice(0, -1)) {
+    if (!Array.isArray(r) || r.length !== 8 ||
+        [0,1,2,3,4,6].some(i => r[i] === null || r[i] === "" ||
+          !["string","number"].includes(typeof r[i]))) throw new Error("INVALID_CANDLE");
+    const [t,o,h,l,c,v] = [0,1,2,3,4,6].map(i => Number(r[i]));
+    if (!Number.isSafeInteger(t) || t <= previous || t <= 0 || t % TF ||
+        ![o,h,l,c,v].every(Number.isFinite) || l <= 0 || v < 0 ||
+        h < Math.max(o,c) || l > Math.min(o,c) || h < l)
+      throw new Error("INVALID_CANDLE");
+    previous = t;
+    if (t + TF <= now && (last === null || t > last)) closed.push([t,o,h,l,c,v]);
+  }
+  if (last !== null && closed.length && closed[0][0] !== last + TF)
+    throw new Error("HISTORY_GAP");
+  const selected = last === null ? closed.slice(-LIMIT) : closed.slice(0,LIMIT);
+  for (let i=1;i<selected.length;i++) {
+    if (selected[i][0] !== selected[i-1][0] + TF) throw new Error("HISTORY_GAP");
+  }
+  return selected;
+}
+
+// Public Deriv Options history only; no authentication or trading operations.
+export async function derivRequest(symbol,tf,Socket=globalThis.WebSocket,timeoutMs=12000,end="latest",calendarDate=null) {
+  if(end!=="latest"&&(!Number.isSafeInteger(end)||end<=0))throw Error("INVALID_HISTORY_BOUNDARY");
+  return await new Promise((resolve,reject)=>{
+    let ws,done=false,opened=false,timer;
+    function finish(error,value) {
+      if(done)return;
+      done=true;clearTimeout(timer);
+      try{ws?.close(1000,"complete");}catch{}
+      if(error)reject(error);else resolve(value);
+    }
+    try{
+      ws=new Socket("wss://api.derivws.com/trading/v1/options/ws/public");
+      timer=setTimeout(()=>finish(new Error(opened?"DERIV_RESPONSE_TIMEOUT":"DERIV_CONNECT_TIMEOUT")),timeoutMs);
+      ws.addEventListener("open",()=>{
+        opened=true;
+        try{ws.send(JSON.stringify(calendarDate?{trading_times:calendarDate,req_id:1}:{ticks_history:symbol,style:"candles",end,
+          granularity:tf,count:DERIV_LIMIT+2,req_id:1}));}
+        catch{finish(new Error("DERIV_SEND_FAILED"));}
+      });
+      ws.addEventListener("message",event=>{
+        if(typeof event.data!=="string" || event.data.length>200000){
+          finish(new Error("DERIV_FRAME_INVALID"));return;
+        }
+        let payload;
+        try{payload=JSON.parse(event.data);}catch{finish(new Error("DERIV_JSON_INVALID"));return;}
+        if(payload?.error){
+          const code=payload.error.code;
+          finish(new Error(typeof code==="string" && /^[A-Za-z0-9_]{1,48}$/.test(code)?"DERIV_API_"+code:"DERIV_API_ERROR"));
+          return;
+        }
+        finish(null,payload);
+      });
+      ws.addEventListener("error",()=>finish(new Error(opened?"DERIV_SOCKET_ERROR":"DERIV_CONNECT_ERROR")));
+      ws.addEventListener("close",()=>finish(new Error(opened?"DERIV_SOCKET_CLOSED":"DERIV_CONNECT_CLOSED")));
+    }catch{finish(new Error("DERIV_SOCKET_INIT_FAILED"));}
+  });
+}
+
+// A single bounded outbound connection; ping and market request share the socket.
+// No alternate IPs, accounts, endpoint rotation, or immediate retries.
+export async function gatewayRequest(symbol,tf,end="latest",calendarDate=null,fetcher=(url,init)=>globalThis.fetch(url,init),timeoutMs=12000){
+  if(end!=="latest"&&(!Number.isSafeInteger(end)||end<=0))throw Error("INVALID_HISTORY_BOUNDARY");
+  const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),timeoutMs);
+  let response;
+  try{
+    response=await fetcher("https://api.derivws.com/trading/v1/options/ws/public",{headers:{Upgrade:"websocket"},redirect:"manual",signal:abort.signal});
+  }catch{throw Error("DERIV_UPGRADE_NETWORK_ERROR");}
+  finally{clearTimeout(timer);}
+  if(response.status!==101||!response.webSocket){
+    const status=Number.isInteger(response.status)&&response.status>=100&&response.status<=599?response.status:0;
+    const raw=response.headers?.get("Retry-After");
+    const delay=raw&&/^\d{1,8}$/.test(raw)?Number(raw):raw?Math.max(0,Math.ceil((Date.parse(raw)-Date.now())/1000)):0;
+    const error=Error("DERIV_UPGRADE_HTTP_"+status);error.retryAfter=Number.isFinite(delay)?delay:0;
+    try{await response.body?.cancel();}catch{}
+    throw error;
+  }
+  const ws=response.webSocket;
+  return new Promise((resolve,reject)=>{
+    let done=false,phase="PING";
+    const deadline=setTimeout(()=>finish(Error("DERIV_"+phase+"_TIMEOUT")),timeoutMs);
+    function finish(error,value){if(done)return;done=true;clearTimeout(deadline);try{ws.close(1000,"complete")}catch{}if(error)reject(error);else resolve(value);}
+    ws.addEventListener("message",ev=>{
+      if(typeof ev.data!=="string"||ev.data.length>200000)return finish(Error("DERIV_FRAME_INVALID"));
+      let p;try{p=JSON.parse(ev.data)}catch{return finish(Error("DERIV_JSON_INVALID"))}
+      if(p?.error){const code=p.error.code;return finish(Error(typeof code==="string"&&/^[A-Za-z0-9_]{1,48}$/.test(code)?"DERIV_API_"+code:"DERIV_API_ERROR"));}
+      if(phase==="PING"){
+        if(p.req_id!==2||p.msg_type!=="ping"||p.ping!=="pong")return finish(Error("DERIV_PING_INVALID"));
+        phase="RESPONSE";
+        try{ws.send(JSON.stringify(calendarDate?{trading_times:calendarDate,req_id:1}:{ticks_history:symbol,style:"candles",end,granularity:tf,count:DERIV_LIMIT+2,req_id:1}));}catch{return finish(Error("DERIV_SEND_FAILED"))}
+      }else{
+        if(p.req_id!==1)return finish(Error("DERIV_RESPONSE_ID_MISMATCH"));
+        finish(null,p);
+      }
+    });
+    ws.addEventListener("error",()=>finish(Error("DERIV_SOCKET_ERROR")));
+    ws.addEventListener("close",()=>finish(Error("DERIV_SOCKET_CLOSED")));
+    try{ws.accept();ws.send(JSON.stringify({ping:1,req_id:2}));}catch{finish(Error("DERIV_SOCKET_INIT_FAILED"))}
+  });
+}
+export function isProviderFailure(status){
+  return /^DERIV_(?:CONNECT|UPGRADE|SOCKET|PING|RESPONSE|SEND|FRAME|JSON|GATEWAY|API_RateLimit|API_ERROR)/.test(status);
+}
+export function circuitDecision(previous,status,now,retryAfter=0){
+  if(!isProviderFailure(status))return {failures:0,nextProbe:now,status:"CLOSED",reason:status};
+  const failures=Math.min(12,(previous?.failures||0)+1);
+  const rate=status==="DERIV_API_RateLimit"||status==="DERIV_UPGRADE_HTTP_429";
+  const denied=status==="DERIV_UPGRADE_HTTP_403"||status==="DERIV_UPGRADE_HTTP_401";
+  const base=denied?3600:rate?900:300;
+  const delay=Math.max(Math.min(21600,base*2**Math.min(5,failures-1)),Number.isFinite(retryAfter)?retryAfter:0);
+  return {failures,nextProbe:now+delay,status:"OPEN",reason:status};
+}
+async function acquireGateway(db,now){
+  const r=await db.prepare("UPDATE quorum_provider_gateway SET lease_until=? WHERE provider='DERIV_PUBLIC' AND next_probe_at<=? AND lease_until<=?").bind(now+90,now,now).run();
+  return r.meta?.changes===1;
+}
+async function settleGateway(db,now,status,retryAfter=0){
+  const old=await db.prepare("SELECT failures,status FROM quorum_provider_gateway WHERE provider='DERIV_PUBLIC'").first();
+  const n=circuitDecision(old,status,now,retryAfter);
+  await db.prepare("UPDATE quorum_provider_gateway SET failures=?,next_probe_at=?,status=?,reason=?,lease_until=0,updated_at=? WHERE provider='DERIV_PUBLIC'").bind(n.failures,n.nextProbe,n.status,n.reason,now).run();
+  return n;
+}
+export function parseDeriv(payload,symbol,now,last=null,continuous=false,tf=300) {
+  if(tf!==300&&tf!==900)throw new Error("TIMEFRAME_INVALID");
+  if(payload?.error || payload?.msg_type!=="candles" || payload.req_id!==1 ||
+      payload.echo_req?.ticks_history!==symbol || Number(payload.echo_req?.granularity)!==tf ||
+      !Array.isArray(payload.candles) || !payload.candles.length || payload.candles.length>DERIV_LIMIT+2)
+    throw new Error("PROVIDER_RESPONSE_INVALID");
+  let previous=0, excludedLeadingEpoch=null;
+  const rows=[];
+  for(const [index,r] of payload.candles.entries()){
+    const raw=[r?.epoch,r?.open,r?.high,r?.low,r?.close];
+    if(raw.some(v=>v===null||v===""||!["string","number"].includes(typeof v)))
+      throw new Error("INVALID_CANDLE");
+    const [t,o,h,l,c]=raw.map(Number);
+    if(!Number.isSafeInteger(t)||t<=previous||t<=0||
+        ![o,h,l,c].every(Number.isFinite)||l<=0||h<Math.max(o,c)||l>Math.min(o,c)||h<l)
+      throw new Error("INVALID_CANDLE");
+    previous=t;
+    if(t%tf){
+      // Live probe 46383719347: a session-market history response can begin
+      // with an off-grid fragment. Never round it or use it in research.
+      // Only the first row may be omitted, and only for noncontinuous markets.
+      if(index!==0||continuous||payload.candles.length<2)
+        throw new Error("INVALID_CANDLE");
+      excludedLeadingEpoch=t;
+      continue;
+    }
+    if(t+tf<=now&&(last===null||t>last))rows.push([t,o,h,l,c,null]);
+  }
+  const selected=last===null?rows.slice(-DERIV_LIMIT):rows.slice(0,DERIV_LIMIT);
+  let prior=last,gap=false;
+  for(const row of selected){
+    if(prior!==null&&row[0]!==prior+tf)gap=true;
+    prior=row[0];
+  }
+  if(gap&&continuous)throw new Error("HISTORY_GAP");
+  // Session-market gaps are flagged, not assumed to be legitimate exchange closures.
+  return excludedLeadingEpoch===null?{candles:selected,gap}:{candles:selected,gap,excludedLeadingEpoch};
+}
+
+// Back off failed streams rather than hammering a rate-limited provider.
+export function retryDelay(failures,status){
+  const n=Math.max(0,Math.min(5,Number(failures)||0));
+  if(!n)return 0;
+  return Math.min(900,(status==="DERIV_API_RateLimit"?120:60)*2**(n-1));
+}
+
+const ALT="BIQUOTE_AGGREGATE",CT="DERIV_CTRADER_DEMO";
+export function allowedProvider(symbol,tf,provider){return allowedFocus(symbol,tf)&&(provider==="DERIV_PUBLIC"||provider===ALT&&symbol!=="STEP_INDEX"||provider===CT&&symbol==="STEP_INDEX"&&tf===300);}
+export function parseBiquote(p,symbol,tf,now){
+ const interval=tf===300?"5m":tf===900?"15m":null;
+ if(!interval||!allowedProvider(symbol,tf,ALT)||p?.symbol!==symbol||p.interval!==interval||!Array.isArray(p.bars)||p.bars.length>201||!p.bars.length)throw Error("BIQUOTE_RESPONSE_INVALID");
+ const rows=[];
+ for(const b of p.bars){
+  if(typeof b?.isOpen!=="boolean")throw Error("BIQUOTE_CANDLE_STATE_INVALID");
+  if(b.isOpen)continue;
+  const t=typeof b.openTime==="string"&&/Z$/.test(b.openTime)?Date.parse(b.openTime)/1000:NaN;
+  const {open:o,high:h,low:l,close:c}=b;
+  if(!Number.isSafeInteger(t)||t<=0||t%tf||t+tf>now||![o,h,l,c].every(v=>typeof v==="number"&&Number.isFinite(v)&&v>0)||h<Math.max(o,c)||l>Math.min(o,c))throw Error("BIQUOTE_CANDLE_INVALID");
+  rows.push([t,o,h,l,c,null]);
+ }
+ rows.sort((a,b)=>a[0]-b[0]);
+ if(!rows.length||rows.some((b,i)=>i&&rows[i-1][0]>=b[0]))throw Error("BIQUOTE_EMPTY_OR_DUPLICATE");
+ return rows;
+}
+// Store bounded error categories only; never raw exception details or headers.
+export function networkClass(error,aborted=false){
+  if(aborted||error?.name==="AbortError"||error?.name==="TimeoutError")return "TIMEOUT";
+  const msg=String(error?.message??"").slice(0,512);
+  if(/\b(?:dns|ENOTFOUND|EAI_AGAIN|resolve hostname)\b/i.test(msg))return "DNS";
+  if(/\b(?:TLS|SSL|certificate|CERT_|handshake)\b/i.test(msg))return "TLS";
+  if(/\b(?:ECONNRESET|connection reset|network connection lost)\b/i.test(msg))return "RESET";
+  if(/\b(?:ECONNREFUSED|connection refused)\b/i.test(msg))return "REFUSED";
+  if(/\b(?:timeout|timed out|ETIMEDOUT)\b/i.test(msg))return "TIMEOUT";
+  return error?.name==="TypeError"?"TYPE_ERROR":"ERROR";
+}
+// A fixed, public neutral control endpoint. One probe per hour only when both
+// provider circuits are open; it is never a market-data relay or a retry.
+export async function controlProbe(fetcher=(url,init)=>globalThis.fetch(url,init)){
+ const abort=new AbortController(),start=Date.now(),timer=setTimeout(()=>abort.abort(),6000);
+ try{
+  const r=await fetcher("https://example.com/",{method:"HEAD",redirect:"manual",signal:abort.signal});
+  const code=Number.isInteger(r.status)&&r.status>=100&&r.status<=599?r.status:0;
+  try{await r.body?.cancel()}catch{}
+  return {status:code===200?"CONTROL_HTTPS_OK":"CONTROL_HTTP_"+code,elapsedMs:Math.max(0,Date.now()-start)};
+ }catch(error){return {status:"CONTROL_NETWORK_"+networkClass(error,abort.signal.aborted),elapsedMs:Math.max(0,Date.now()-start)}}
+ finally{clearTimeout(timer)}
+}
+async function maybeControlProbe(db,now){
+ const gates=(await db.prepare("SELECT provider,status,next_probe_at FROM quorum_provider_gateway WHERE provider IN ('DERIV_PUBLIC','BIQUOTE_AGGREGATE')").all()).results;
+ if(gates.length!==2||!gates.every(g=>g.status==="OPEN"&&g.next_probe_at>now))return null;
+ const last=await db.prepare("SELECT heartbeat_at FROM quorum_workers WHERE worker_id='cloud-egress-control'").first();
+ if(last&&now-last.heartbeat_at<3600)return null;
+ // Atomic lease via heartbeat: concurrent invocations cannot duplicate the probe.
+ const claim=await db.prepare("INSERT INTO quorum_workers(worker_id,worker_type,status,heartbeat_at) VALUES ('cloud-egress-control','NETWORK_DIAGNOSTIC','RUNNING',?) ON CONFLICT(worker_id) DO UPDATE SET status='RUNNING',heartbeat_at=excluded.heartbeat_at WHERE quorum_workers.heartbeat_at<=?").bind(now,now-3600).run();
+ if(claim.meta?.changes!==1)return null;
+ const result=await controlProbe();
+ await db.batch([db.prepare("UPDATE quorum_workers SET status=?,heartbeat_at=? WHERE worker_id='cloud-egress-control'").bind(result.status,now),db.prepare("INSERT INTO quorum_system_events(event_type,component,severity,message) VALUES ('EGRESS_CONTROL','cloud-egress-control',?,?)").bind(result.status==="CONTROL_HTTPS_OK"?"INFO":"WARNING",result.status+" | elapsed_ms="+result.elapsedMs)]);
+ return result.status;
+}
+export async function biquoteRequest(symbol,tf,fetcher=(url,init)=>globalThis.fetch(url,init)){
+ if(!allowedProvider(symbol,tf,ALT))throw Error("BIQUOTE_MAPPING_INVALID");
+ const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),12000);
+ let r;try{r=await fetcher("https://biquote.io/api/"+symbol+"/ohlc?interval="+(tf===300?"5m":"15m")+"&limit=200",{redirect:"manual",signal:abort.signal,headers:{Accept:"application/json"}})}catch(error){throw Error("BIQUOTE_NETWORK_"+networkClass(error,abort.signal.aborted))}finally{clearTimeout(timer)}
+ if(!r.ok){const error=Error("BIQUOTE_HTTP_"+r.status);const raw=r.headers?.get("Retry-After");const secs=raw&&/^\d+$/.test(raw)?Number(raw):raw?Math.max(0,Math.ceil((Date.parse(raw)-Date.now())/1000)):0;error.retryAfter=Number.isFinite(secs)?secs:0;try{await r.body?.cancel()}catch{}throw error;}
+ const raw=await r.text();if(raw.length>250000)throw Error("BIQUOTE_RESPONSE_OVERSIZE");
+ try{return JSON.parse(raw)}catch{throw Error("BIQUOTE_JSON_INVALID")}
+}
+export function alternativeCooldown(failures,status,retryAfter=0){const base=status==="BIQUOTE_HTTP_429"?900:status==="BIQUOTE_HTTP_401"||status==="BIQUOTE_HTTP_403"?3600:180;return failures?Math.max(Math.min(21600,base*2**Math.min(6,failures-1)),Number.isFinite(retryAfter)?retryAfter:0):0;}
+async function collectAlternative(env,now){
+ const db=env.RESEARCH_DB,gate=await db.prepare("SELECT * FROM quorum_provider_gateway WHERE provider=?").bind(ALT).first();
+ if(!gate||gate.next_probe_at>now||gate.lease_until>now)return "ALTERNATIVE_COOLDOWN";
+ const m=await db.prepare("SELECT m.symbol,m.provider_symbol,m.timeframe_seconds,c.last_attempt_at,c.last_candle_epoch FROM quorum_markets m LEFT JOIN quorum_collectors c ON c.symbol=m.symbol AND c.provider=m.provider AND c.timeframe_seconds=m.timeframe_seconds WHERE m.provider=? AND m.enabled=1 ORDER BY COALESCE(c.last_attempt_at,0),m.symbol,m.timeframe_seconds LIMIT 1").bind(ALT).first();
+ if(!m||now-(m.last_attempt_at??0)<180)return "ALTERNATIVE_NOT_DUE";
+ const tf=m.timeframe_seconds,symbol=m.symbol,key=[symbol,ALT,tf];
+ const lease=await db.prepare("UPDATE quorum_provider_gateway SET lease_until=? WHERE provider=? AND next_probe_at<=? AND lease_until<=?").bind(now+90,ALT,now,now).run();
+ if(lease.meta?.changes!==1)return "ALTERNATIVE_COOLDOWN";
+ const settle=(status,failures,next)=>db.prepare("UPDATE quorum_provider_gateway SET status=?,reason=?,failures=?,next_probe_at=?,lease_until=0,updated_at=? WHERE provider=?").bind(failures?"OPEN":"CLOSED",status,failures,next,now,ALT);
+ try{
+  if(symbol!==m.provider_symbol||!allowedProvider(symbol,tf,ALT))throw Error("BIQUOTE_MAPPING_INVALID");
+  await db.prepare("INSERT INTO quorum_collectors(symbol,provider,timeframe_seconds,last_attempt_at,status) VALUES (?,?,?,?,'COLLECTING') ON CONFLICT(symbol,provider,timeframe_seconds) DO UPDATE SET last_attempt_at=excluded.last_attempt_at,status='COLLECTING'").bind(...key,now).run();
+  const rows=parseBiquote(await biquoteRequest(symbol,tf),symbol,tf,Math.floor(Date.now()/1000));
+  const known=(await db.prepare("SELECT epoch,open,high,low,close FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? AND epoch>=? AND epoch<=?").bind(...key,rows[0][0],rows.at(-1)[0]).all()).results;
+  const repair=missingClosedBars(rows,known,m.last_candle_epoch??null,tf),writes=[];
+  for(let i=0;i<repair.missing.length;i+=8){const chunk=repair.missing.slice(i,i+8);writes.push(db.prepare("INSERT OR IGNORE INTO quorum_candles(symbol,provider,timeframe_seconds,epoch,open,high,low,close,volume) VALUES "+chunk.map(()=>"(?,?,?,?,?,?,?,?,?)").join(",")).bind(...chunk.flatMap(r=>[...key,...r])));}
+  const latest=Math.max(m.last_candle_epoch??0,rows.at(-1)[0]),fresh=now-latest-tf<=Math.max(900,3*tf),status=repair.conflicts?"DATA_REVISION_CONFLICT":fresh?"ONLINE":"STALE_OR_MARKET_CLOSED_UNVERIFIED";
+  writes.push(db.prepare("UPDATE quorum_collectors SET last_candle_epoch=?,last_success_at=?,status=?,failure_count=0 WHERE symbol=? AND provider=? AND timeframe_seconds=?").bind(latest,now,status,...key),settle(status,0,now));
+  if(repair.conflicts)writes.push(db.prepare("INSERT INTO quorum_system_events(event_type,component,severity,message) VALUES ('CANDLE_REVISION_CONFLICT',?,'WARNING',?)").bind(key.join(":"),repair.conflicts+" conflicting aggregate observations; original preserved"));
+  await db.batch(writes);return {status,key,researchReady:fresh&&!repair.conflicts};
+ }catch(error){
+  const msg=String(error?.message??""),status=/^BIQUOTE_[A-Z0-9_]{1,64}$/.test(msg)?msg:"BIQUOTE_COLLECTION_FAILED",failures=Math.min(12,(gate.failures||0)+1);
+  await db.batch([db.prepare("UPDATE quorum_collectors SET status=?,failure_count=failure_count+1 WHERE symbol=? AND provider=? AND timeframe_seconds=?").bind(status,...key),settle(status,failures,now+alternativeCooldown(failures,status,error?.retryAfter)),db.prepare("INSERT INTO quorum_system_events(event_type,component,severity,message) VALUES ('COLLECTION_ERROR',?,'WARNING',?)").bind(key.join(":"),status)]);
+  return {status,key};
+ }
+}
+// Independent source, no reuse of public Options trials or risk slots.
+// Collection remains off until account authorization, explicit enable switch,
+// approved symbol binding, and live transport/credential-log acceptance.
+export function ctCollectionAllowed(env){return ctConfigured(env)&&env.QUORUM_CT_COLLECTION_ENABLED==="yes";}
+export function ctWindow(now,last,oldest,history=false){
+ const end=Math.floor(now/300)*300;
+ if(history&&Number.isSafeInteger(oldest)&&oldest>now-7*86400)return {from:oldest-144*300,to:oldest};
+ return {from:end-(last?96:144)*300,to:end};
+}
+async function collectCT(env,now){
+ if(!ctCollectionAllowed(env))return "CT_NOT_DUE";
+ const db=env.RESEARCH_DB,key=["STEP_INDEX",CT,300];
+ const gate=await db.prepare("SELECT status,next_probe_at,lease_until,failures FROM quorum_provider_gateway WHERE provider=?").bind(CT).first();
+ if(!gate||gate.next_probe_at>now||gate.lease_until>now)return "CT_NOT_DUE";
+ const m=await db.prepare("SELECT m.enabled,c.last_attempt_at,c.last_candle_epoch FROM quorum_markets m LEFT JOIN quorum_collectors c ON c.symbol=m.symbol AND c.provider=m.provider AND c.timeframe_seconds=m.timeframe_seconds WHERE m.symbol=? AND m.provider=? AND m.timeframe_seconds=?").bind(...key).first();
+ if(m?.enabled!==1||now-(m.last_attempt_at??0)<300)return "CT_NOT_DUE";
+ const vault=await db.prepare("SELECT status FROM quorum_ct_vault WHERE id=1").first();
+ if(vault?.status!=="VIEW_ONLY_DEMO_VERIFIED")return "CT_NOT_DUE";
+ const claim=await db.prepare("UPDATE quorum_provider_gateway SET lease_until=? WHERE provider=? AND next_probe_at<=? AND lease_until<=?").bind(now+120,CT,now,now).run();if(claim.meta?.changes!==1)return "CT_NOT_DUE";
+ const settle=(status,fail,next)=>db.prepare("UPDATE quorum_provider_gateway SET status=?,reason=?,failures=?,next_probe_at=?,lease_until=0,updated_at=? WHERE provider=?").bind(fail?"OPEN":"CLOSED",status,fail,next,now,CT);
+ try{
+  await db.prepare("INSERT INTO quorum_collectors(symbol,provider,timeframe_seconds,last_attempt_at,status) VALUES (?,?,?,?,'COLLECTING') ON CONFLICT(symbol,provider,timeframe_seconds) DO UPDATE SET last_attempt_at=excluded.last_attempt_at,status='COLLECTING'").bind(...key,now).run();
+  const oldest=(await db.prepare("SELECT MIN(epoch) AS oldest FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=?").bind(...key).first())?.oldest;
+  const backfill=!!m.last_candle_epoch&&now-(m.last_candle_epoch+300)<=600&&Math.floor(now/300)%6===0&&oldest>now-7*86400;
+  const range=ctWindow(now,m.last_candle_epoch,oldest,backfill);
+  const rows=await withVault(env,t=>demoSession(env,t,{kind:"history",...range,account:t.account,symbol:t.symbol,now}));
+  if(rows.some((r,i)=>i&&r[0]!==rows[i-1][0]+300))throw Error("CT_CONTIGUOUS_HISTORY_REQUIRED");
+  const known=(await db.prepare("SELECT epoch,open,high,low,close FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? AND epoch>=? AND epoch<=?").bind(...key,rows[0][0],rows.at(-1)[0]).all()).results;
+  const repair=missingClosedBars(rows,known,m.last_candle_epoch??null,300);
+  if(repair.conflicts)throw Error("CT_DATA_REVISION_CONFLICT");
+  const writes=[];for(let i=0;i<repair.missing.length;i+=8){const chunk=repair.missing.slice(i,i+8);writes.push(db.prepare("INSERT OR IGNORE INTO quorum_candles(symbol,provider,timeframe_seconds,epoch,open,high,low,close,volume) VALUES "+chunk.map(()=>"(?,?,?,?,?,?,?,?,?)").join(",")).bind(...chunk.flatMap(r=>[...key,...r])));}
+  const latest=Math.max(m.last_candle_epoch??0,rows.at(-1)[0]),fresh=now-latest-300<=900,status=backfill?"CT_HISTORY_PAGE_STORED":fresh?"ONLINE":"STALE_OR_MARKET_CLOSED_UNVERIFIED";
+  writes.push(db.prepare("UPDATE quorum_collectors SET last_candle_epoch=?,last_success_at=?,status=?,failure_count=0 WHERE symbol=? AND provider=? AND timeframe_seconds=?").bind(latest,now,status,...key),settle(status,0,now+300));
+  await db.batch(writes);return {status,key,researchReady:fresh};
+ }catch(error){const msg=String(error?.message??""),status=/^CT_[A-Z0-9_]{1,64}$/.test(msg)?msg:"CT_COLLECTION_FAILED",fail=Math.min(10,(gate.failures||0)+1);
+  await db.batch([db.prepare("UPDATE quorum_collectors SET status=?,failure_count=failure_count+1 WHERE symbol=? AND provider=? AND timeframe_seconds=?").bind(status,...key),settle(status,fail,now+Math.min(21600,300*2**Math.min(6,fail-1)))]);
+  return {status,key};
+ }
+}
+
+const V12_KEYS=[["XAUUSD","BIQUOTE_AGGREGATE",300],["XAUUSD","BIQUOTE_AGGREGATE",900],["US30","BIQUOTE_AGGREGATE",300],["STEP_INDEX","DERIV_PUBLIC",300],["STEP_INDEX","DERIV_CTRADER_DEMO",300],["XAUUSD","DERIV_PUBLIC",300],["XAUUSD","DERIV_PUBLIC",900],["US30","DERIV_PUBLIC",300]];
+function v12Compact(r){return {closed:r.closed,netR:r.netR,equity:r.equity,drawdown:r.drawdown,halt:r.halt};}
+export function v12ScoreStep(rows,v,tf,phase){
+ const start=V12.WARM,end=start+V12.TRAIN;
+ if(phase>=0&&phase<3){const a=start+phase*32;return v12Compact(V12.simulate(rows,a,a+32,v,tf));}
+ if(phase===3)return v12Compact(V12.simulate(rows,start,end,v,tf,true));
+ if(phase===4||phase===5)return v12Compact(V12.simulate(rows,start,end,{...v,stop:v.stop*(phase===4?.8:1.2)},tf,true));
+ throw Error("V12_SCORE_PHASE_INVALID");
+}
+export function v12TrainingDecision(v,parts){
+ if(parts.length!==6)throw Error("V12_INCOMPLETE_TRAINING");
+ const splits=parts.slice(0,3),stress=parts[3],neighbors=parts.slice(4);
+ return {variant:v,splits,stress,neighbors,eligible:splits.every(x=>x.closed>=3&&x.netR>0&&!x.halt)&&stress.netR>0&&!stress.halt&&neighbors.every(x=>x.netR>0&&!x.halt),score:splits.reduce((n,x)=>n+x.netR,0)};
+}
+async function v12JobStep(db,key,now){
+ const tf=key[2],job=await db.prepare("SELECT * FROM quorum_v12_jobs WHERE symbol=? AND provider=? AND timeframe_seconds=? AND state IN ('RUNNING','FROZEN') ORDER BY cutoff LIMIT 1").bind(...key).first();
+ if(job?.state==="FROZEN"){
+  const end=job.forward_start+(V12.FORWARD-1)*tf;
+  if(now<end+tf)return "V12_AWAITING_FORWARD";
+  const rows=await v8Rows(db,key,job.forward_start-V12.WARM*tf,end,V12.WARM+V12.FORWARD);
+  if(rows.length!==V12.WARM+V12.FORWARD||rows[0]?.epoch!==job.forward_start-V12.WARM*tf||!V12.validSample(rows,tf)){
+   // A closed market or network failure is not fabricated forward evidence.
+   if(now<end+tf+86400)return "V12_AWAITING_REPAIR";
+   await db.prepare("UPDATE quorum_v12_jobs SET state='GAP_REJECTED',updated_at=? WHERE id=? AND state='FROZEN'").bind(now,job.id).run();return "V12_GAP_REJECTED";
+  }
+  const d=JSON.parse(job.decision_json),v=d.variant;
+  if(!d.forwardBase){
+   const r=V12.simulate(rows,V12.WARM,rows.length,v,tf);
+   d.forwardBase=v12Compact(r);d.equityCurve=r.trades.map(t=>({epoch:t.epoch,equity:t.equity}));d.bootstrap=V12.blockBootstrap(r.trades);d.forwardSnapshot=JSON.stringify(rows);
+   await db.prepare("UPDATE quorum_v12_jobs SET decision_json=?,updated_at=? WHERE id=? AND decision_json=? AND state='FROZEN'").bind(JSON.stringify(d),now,job.id,job.decision_json).run();return "V12_FORWARD_BASE_RECORDED";
+  }
+  if(d.forwardSnapshot!==JSON.stringify(rows)){await db.prepare("UPDATE quorum_v12_jobs SET state='DATA_REJECTED',updated_at=? WHERE id=? AND state='FROZEN'").bind(now,job.id).run();return "V12_FORWARD_SNAPSHOT_CHANGED";}
+  d.forwardStress=v12Compact(V12.simulate(rows,V12.WARM,rows.length,v,tf,true));delete d.forwardSnapshot;
+  d.positive=d.forwardBase.closed>=5&&d.forwardStress.closed>=5&&d.forwardBase.netR>0&&d.forwardStress.netR>0&&!d.forwardBase.halt&&!d.forwardStress.halt;
+  d.status=d.positive?"POSITIVE_EXPLORATORY_WINDOW":"NEGATIVE_OR_INSUFFICIENT";d.notCertified=true;
+  await db.batch([db.prepare("UPDATE quorum_v12_jobs SET state='COMPLETED',decision_json=?,updated_at=? WHERE id=? AND state='FROZEN' AND decision_json=?").bind(JSON.stringify(d),now,job.id,job.decision_json),discoveryEvent(db,job.id+":forward",key,"V12_FORWARD_COMPLETED",d.status+" | "+v.id+" | no profitability claim",now)]);
+  return "V12_FORWARD_COMPLETED";
+ }
+ if(job){
+  const rows=JSON.parse(job.snapshot_json),variants=JSON.parse(job.hypotheses_json),scores=JSON.parse(job.scores_json);
+  if(!V12.validSample(rows,tf)||rows.length!==V12.SPAN||rows.at(-1).epoch!==job.cutoff){await db.prepare("UPDATE quorum_v12_jobs SET state='DATA_REJECTED',updated_at=? WHERE id=? AND state='RUNNING'").bind(now,job.id).run();return "V12_SNAPSHOT_INVALID";}
+  // Snapshot is immutable. Recheck stored bars before freezing a prospective plan.
+  const phase=scores.parts.length;
+  if(scores.done.length<variants.length){
+   scores.parts.push(v12ScoreStep(rows,variants[scores.done.length],tf,phase));
+   if(scores.parts.length===6){scores.done.push(v12TrainingDecision(variants[scores.done.length],scores.parts));scores.parts=[];}
+   await db.prepare("UPDATE quorum_v12_jobs SET scores_json=?,updated_at=? WHERE id=? AND scores_json=? AND state='RUNNING'").bind(JSON.stringify(scores),now,job.id,job.scores_json).run();return "V12_VARIANT_"+scores.done.length+"_OF_"+variants.length+"_PHASE_"+scores.parts.length;
+  }
+  const chosen=scores.done.filter(x=>x.eligible).sort((a,b)=>b.score-a.score||a.variant.id.localeCompare(b.variant.id))[0];
+  const d=job.decision_json?JSON.parse(job.decision_json):{policy:V12.V12_POLICY,variant:chosen?.variant??null,tested:variants.length,training:chosen??null,notCertified:true};
+  if(chosen&&!d.holdBase){
+   d.holdBase=v12Compact(V12.simulate(rows,V12.WARM+V12.TRAIN,V12.SPAN,chosen.variant,tf));
+   await db.prepare("UPDATE quorum_v12_jobs SET decision_json=?,updated_at=? WHERE id=? AND state='RUNNING' AND decision_json IS NULL").bind(JSON.stringify(d),now,job.id).run();return "V12_HOLDOUT_BASE_RECORDED";
+  }
+  if(chosen){
+   d.holdStress=v12Compact(V12.simulate(rows,V12.WARM+V12.TRAIN,V12.SPAN,chosen.variant,tf,true));
+   d.qualified=d.holdBase.closed>=5&&d.holdStress.closed>=5&&d.holdBase.netR>0&&d.holdStress.netR>0&&!d.holdBase.halt&&!d.holdStress.halt;
+  }else d.qualified=false;
+  const reread=await v8Rows(db,key,job.cutoff-(V12.SPAN-1)*tf,job.cutoff,V12.SPAN);
+  if(JSON.stringify(reread)!==job.snapshot_json){await db.prepare("UPDATE quorum_v12_jobs SET state='DATA_REJECTED',updated_at=? WHERE id=? AND state='RUNNING'").bind(now,job.id).run();return "V12_SNAPSHOT_CHANGED";}
+  const state=d.qualified?"FROZEN":"HISTORICAL_REJECTED",forward=d.qualified?Math.max(job.cutoff+tf,Math.ceil(now/tf)*tf):null;
+  d.status=state;
+  const writes=[db.prepare("UPDATE quorum_v12_jobs SET state=?,decision_json=?,forward_start=?,updated_at=? WHERE id=? AND state='RUNNING'").bind(state,JSON.stringify(d),forward,now,job.id),discoveryEvent(db,job.id+":decision",key,"V12_"+state,"V12 chronological training, stress and parameter neighbors; "+state,now)];
+  if(d.qualified){
+   const prior=await db.prepare("SELECT account_json FROM quorum_shadow_accounts WHERE symbol=? AND timeframe_seconds=? AND state='COMPLETED' ORDER BY updated_at DESC,id DESC LIMIT 1").bind(key[0],tf).first();
+   const equity=prior?JSON.parse(prior.account_json).equity:25;
+   if(equity>0)writes.push(db.prepare("INSERT OR IGNORE INTO quorum_shadow_accounts(id,symbol,provider,timeframe_seconds,strategy_json,forward_start,next_epoch,state,account_json,created_at,updated_at) SELECT ?,?,?,?,?,?,?,'ACTIVE',?,?,? WHERE NOT EXISTS (SELECT 1 FROM quorum_shadow_accounts WHERE symbol=? AND timeframe_seconds=? AND state IN ('ACTIVE','GAP_SUSPENDED'))").bind(job.id,...key,JSON.stringify({...d.variant,policy:V12.V12_POLICY}),forward,forward,JSON.stringify(Accept.initialBook(equity)),now,now,key[0],tf));
+  }
+  await db.batch(writes);
+  return "V12_"+state;
+ }
+ const prior=await db.prepare("SELECT cutoff,forward_start,state FROM quorum_v12_jobs WHERE symbol=? AND provider=? AND timeframe_seconds=? ORDER BY cutoff DESC LIMIT 1").bind(...key).first();
+ const rows=(await db.prepare("SELECT epoch,open,high,low,close FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? AND epoch<=? ORDER BY epoch DESC LIMIT ?").bind(...key,now-tf,V12.SPAN).all()).results.reverse();
+ if(rows.length!==V12.SPAN||!V12.validSample(rows,tf))return "V12_AWAITING_CONTIGUOUS_HISTORY";
+ const cutoff=rows.at(-1).epoch;
+ if(now-cutoff-tf>Math.max(900,3*tf))return "V12_STALE_HISTORY";
+ if(prior&&cutoff<Math.max(prior.cutoff+V12.FORWARD*tf,(prior.forward_start??0)+(V12.FORWARD-1)*tf))return "V12_AWAITING_NEW_WINDOW";
+ // Prevent repeated attempts of same immutable hypothesis/cutoff; all variants
+ // evaluated even when prior failures alter ordering. No holdout-based tuning.
+ const past=(await db.prepare("SELECT decision_json FROM quorum_v12_jobs WHERE symbol=? AND provider=? AND timeframe_seconds=? AND state='COMPLETED' AND updated_at<? ORDER BY cutoff DESC LIMIT 30").bind(...key,rows[V12.WARM].epoch).all()).results;
+ const variants=Accept.evolve(key[0],tf,past.flatMap(x=>{try{return [JSON.parse(x.decision_json)]}catch{return[]}}));
+ await db.prepare("INSERT OR IGNORE INTO quorum_v12_jobs(id,symbol,provider,timeframe_seconds,cutoff,state,snapshot_json,hypotheses_json,scores_json,created_at,updated_at) VALUES (?,?,?,?,?,'RUNNING',?,?,?,?,?)").bind([...key,V12.V12_POLICY,cutoff].join(":"),...key,cutoff,JSON.stringify(rows),JSON.stringify(variants),JSON.stringify({done:[],parts:[]}),now,now).run();
+ return "V12_JOB_STARTED";
+}
+async function v12Supervisor(db,now){
+ const slot=Math.floor(now/60);
+ if(slot%5!==4)return null;
+ // Do not delay an eligible recovery probe, or healthy recent collection.
+ const gate=await db.prepare("SELECT status,next_probe_at FROM quorum_provider_gateway WHERE provider='DERIV_PUBLIC'").first();
+ if(gate?.status==="OPEN"&&gate.next_probe_at<=now)return null;
+ const markets=(await db.prepare("SELECT m.symbol,m.provider,m.timeframe_seconds,c.status,c.last_success_at,EXISTS(SELECT 1 FROM quorum_candles b WHERE b.symbol=m.symbol AND b.provider=m.provider AND b.timeframe_seconds=m.timeframe_seconds) hasData FROM quorum_markets m LEFT JOIN quorum_collectors c ON c.symbol=m.symbol AND c.provider=m.provider AND c.timeframe_seconds=m.timeframe_seconds WHERE m.enabled=1 AND m.provider IN ('BIQUOTE_AGGREGATE','DERIV_PUBLIC','DERIV_CTRADER_DEMO')").all()).results;
+ const altGate=await db.prepare("SELECT status,next_probe_at FROM quorum_provider_gateway WHERE provider=?").bind(ALT).first();
+ // Never defer a due recovery or a healthy stream that is behind its poll target.
+ if(altGate?.status==="OPEN"&&altGate.next_probe_at<=now)return null;
+ if(markets.some(m=>m.status==="ONLINE"&&now-(m.last_success_at??0)>240))return null;
+ const eligible=markets.filter(m=>allowedProvider(m.symbol,m.timeframe_seconds,m.provider)).map(m=>({...m,key:[m.symbol,m.provider,m.timeframe_seconds]}));
+ const workers=(await db.prepare("SELECT worker_id,heartbeat_at FROM quorum_workers WHERE worker_type='V12_SUPERVISOR'").all()).results;
+ const chosen=Accept.chooseWork(eligible,workers,now);if(!chosen)return null;
+ const key=chosen.key;
+ const worker="v12:"+key.join(":");
+ const claim=await db.prepare("INSERT INTO quorum_workers(worker_id,worker_type,status,heartbeat_at) VALUES (?,'V12_SUPERVISOR','RUNNING',?) ON CONFLICT(worker_id) DO UPDATE SET status='RUNNING',heartbeat_at=excluded.heartbeat_at WHERE quorum_workers.heartbeat_at<?").bind(worker,now,now-30).run();
+ if(claim.meta?.changes!==1)return "V12_SLOT_ALREADY_CLAIMED";
+ let status="V12_RESEARCH_DEFERRED";
+ try{status=await v12JobStep(db,key,now)}catch{console.warn("Quorum V12 bounded research step deferred")}
+ await db.prepare("UPDATE quorum_workers SET status=?,heartbeat_at=? WHERE worker_id=?").bind(status,now,worker).run();return status;
+}
+
+export function archiveRange(now,oldest,checkpoint,tf){
+ if(![300,900].includes(tf)||!Number.isSafeInteger(oldest)||oldest<=0)throw Error("HISTORY_BOUNDARY");
+ const end=checkpoint?.next_end??oldest;
+ const target=Math.floor((now-30*86400)/tf)*tf;
+ return end<=target?null:{from:Math.max(target,end-200*tf),end};
+}
+export function archivePage(p,symbol,tf,range,now){
+ const interval=tf===300?"5m":tf===900?"15m":null;
+ if(!interval||p?.symbol!==symbol||p.interval!==interval||!Array.isArray(p.bars)||p.bars.length>201)throw Error("BIQUOTE_HISTORY_IDENTITY");
+ const closed=p.bars.filter(b=>b?.isOpen===false);
+ if(p.bars.some(b=>typeof b?.isOpen!=="boolean"))throw Error("BIQUOTE_HISTORY_CANDLE_STATE");
+ if(!closed.length)return [];
+ const rows=parseBiquote({...p,bars:closed},symbol,tf,now);
+ if(rows.some(r=>r[0]<range.from||r[0]>=range.end||r[0]+tf>range.end))throw Error("BIQUOTE_HISTORY_RANGE");
+ return rows;
+}
+async function collectArchive(env,now){
+ if(Math.floor(now/60)%15!==7)return null;
+ const db=env.RESEARCH_DB,gate=await db.prepare("SELECT * FROM quorum_provider_gateway WHERE provider=?").bind(ALT).first();
+ if(!gate||gate.status!=="CLOSED"||gate.next_probe_at>now||gate.lease_until>now)return null;
+ const candidates=(await db.prepare("SELECT m.symbol,m.timeframe_seconds,c.last_success_at,c.status FROM quorum_markets m LEFT JOIN quorum_collectors c ON c.symbol=m.symbol AND c.provider=m.provider AND c.timeframe_seconds=m.timeframe_seconds WHERE m.enabled=1 AND m.provider=? ORDER BY m.symbol,m.timeframe_seconds").bind(ALT).all()).results;
+ if(candidates.length!==3||candidates.some(m=>m.status!=="ONLINE"||now-(m.last_success_at??0)>240))return null;
+ const m=candidates[Math.floor(now/900)%candidates.length],key=[m.symbol,ALT,m.timeframe_seconds],tf=key[2];
+ const checkpoint=await db.prepare("SELECT * FROM quorum_v12_history WHERE symbol=? AND provider=? AND timeframe_seconds=?").bind(...key).first();
+ if(checkpoint&&["ARCHIVE_BOUNDARY_UNVERIFIED","TARGET_SEARCH_LIMIT_REACHED","HISTORY_REVIEW_REQUIRED"].includes(checkpoint.status))return null;
+ const oldest=(await db.prepare("SELECT MIN(epoch) oldest FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=?").bind(...key).first())?.oldest;
+ if(!oldest)return null;
+ const recent=(await db.prepare("SELECT epoch FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? AND epoch>=? ORDER BY epoch ASC LIMIT 600").bind(...key,now-2*86400).all()).results;
+ const gap=Accept.gapRange(recent,tf,now),priorRepair=gap?await db.prepare("SELECT attempted_at FROM quorum_v12_repairs WHERE symbol=? AND provider=? AND timeframe_seconds=? AND from_epoch=? AND end_epoch=?").bind(...key,gap.from,gap.end).first():null;
+ const repairing=!!gap&&now-(priorRepair?.attempted_at??0)>=21600;
+ const range=repairing?gap:archiveRange(now,oldest,checkpoint,tf);
+ if(!range)return null;
+ const claim=await db.prepare("UPDATE quorum_provider_gateway SET lease_until=? WHERE provider=? AND next_probe_at<=? AND lease_until<=?").bind(now+90,ALT,now,now).run();
+ if(claim.meta?.changes!==1)return null;
+ const save=(end,status,pages,empties)=>db.prepare("INSERT INTO quorum_v12_history(symbol,provider,timeframe_seconds,next_end,status,updated_at,pages,empty_pages) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(symbol,provider,timeframe_seconds) DO UPDATE SET next_end=excluded.next_end,status=excluded.status,updated_at=excluded.updated_at,pages=excluded.pages,empty_pages=excluded.empty_pages").bind(...key,end,status,now,pages,empties);
+ const settle=(status,failures,next)=>db.prepare("UPDATE quorum_provider_gateway SET status=?,reason=?,failures=?,next_probe_at=?,lease_until=0,updated_at=? WHERE provider=?").bind(failures?"OPEN":"CLOSED",status,failures,next,now,ALT);
+ const pages=checkpoint?.pages??0,empty=checkpoint?.empty_pages??0;
+ try{
+  const q=new URLSearchParams({interval:tf===300?"5m":"15m",limit:"200",from:new Date(range.from*1000).toISOString(),to:new Date((range.end-1)*1000).toISOString()});
+  const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),12000);let r;try{r=await fetch("https://biquote.io/api/"+key[0]+"/ohlc?"+q,{redirect:"manual",signal:abort.signal,headers:{Accept:"application/json"}})}catch(error){throw Error("BIQUOTE_NETWORK_"+networkClass(error,abort.signal.aborted))}finally{clearTimeout(timer)}
+  if(!r.ok){const error=Error("BIQUOTE_HTTP_"+r.status);const raw=r.headers.get("Retry-After");const secs=raw&&/^\d+$/.test(raw)?Number(raw):raw?Math.max(0,Math.ceil((Date.parse(raw)-Date.now())/1000)):0;error.retryAfter=Number.isFinite(secs)?secs:0;try{await r.body?.cancel()}catch{}throw error;}
+  const raw=await r.text();if(raw.length>250000)throw Error("BIQUOTE_HISTORY_OVERSIZE");
+  const rows=archivePage(JSON.parse(raw),key[0],tf,range,now);
+  // An empty or partial page does not imply session closure or continuous coverage.
+  // Page range <=200 aligned epochs, strict boundary; preserve original stored OHLC.
+  const known=(await db.prepare("SELECT epoch,open,high,low,close FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? AND epoch>=? AND epoch<?").bind(...key,range.from,range.end).all()).results;
+  const repair=missingClosedBars(rows,known,null,tf);
+  if(repair.conflicts)throw Error("BIQUOTE_HISTORY_REVISION_CONFLICT");
+  const writes=[];
+  for(let j=0;j<repair.missing.length;j+=8){const c=repair.missing.slice(j,j+8);writes.push(db.prepare("INSERT OR IGNORE INTO quorum_candles(symbol,provider,timeframe_seconds,epoch,open,high,low,close,volume) VALUES "+c.map(()=>"(?,?,?,?,?,?,?,?,?)").join(",")).bind(...c.flatMap(b=>[...key,...b])));}
+  const empties=rows.length?0:empty+1,status=empties>=3?"ARCHIVE_BOUNDARY_UNVERIFIED":range.from<=Math.floor((now-30*86400)/tf)*tf?"TARGET_SEARCH_LIMIT_REACHED":rows.length?"HISTORY_PAGE_STORED":"HISTORY_EMPTY_RANGE_UNVERIFIED";
+  const outcome=repairing?(rows.length?"GAP_REPAIR_PAGE_STORED":"GAP_REPAIR_EMPTY_UNVERIFIED"):status;
+  if(repairing)writes.push(db.prepare("INSERT INTO quorum_v12_repairs(symbol,provider,timeframe_seconds,from_epoch,end_epoch,attempted_at,status,inserted) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(symbol,provider,timeframe_seconds,from_epoch,end_epoch) DO UPDATE SET attempted_at=excluded.attempted_at,status=excluded.status,inserted=excluded.inserted").bind(...key,range.from,range.end,now,outcome,repair.missing.length));else writes.push(save(range.from,status,pages+1,empties));
+  writes.push(settle(outcome,0,now),db.prepare("INSERT INTO quorum_system_events(event_type,component,severity,message) VALUES ('HISTORY_BACKFILL',?,'INFO',?)").bind(key.join(":"),outcome+" | "+repair.missing.length+" immutable new candles"));
+  await db.batch(writes);return outcome;
+ }catch(error){const msg=String(error?.message??""),status=/^BIQUOTE_[A-Z0-9_]{1,64}$/.test(msg)?msg:"BIQUOTE_HISTORY_FAILED",fail=Math.min(12,(gate.failures??0)+1);
+  const checkpointWrite=repairing?db.prepare("INSERT INTO quorum_v12_repairs(symbol,provider,timeframe_seconds,from_epoch,end_epoch,attempted_at,status,inserted) VALUES (?,?,?,?,?,?,?,0) ON CONFLICT(symbol,provider,timeframe_seconds,from_epoch,end_epoch) DO UPDATE SET attempted_at=excluded.attempted_at,status=excluded.status").bind(...key,range.from,range.end,now,status):save(range.end,status,pages,empty);await db.batch([checkpointWrite,settle(status,fail,now+alternativeCooldown(fail,status,error?.retryAfter))]);return status;
+ }
+}
+async function collectScheduled(env,now){
+ const db=env.RESEARCH_DB,d=await db.prepare("SELECT status,next_probe_at,lease_until FROM quorum_provider_gateway WHERE provider='DERIV_PUBLIC'").first();
+ if(d?.status==="OPEN"&&d.next_probe_at<=now&&d.lease_until<=now)return collectOne(env);
+ if(ctCollectionAllowed(env)){const ct=await collectCT(env,now);if(ct!=="CT_NOT_DUE")return ct;}
+ const archive=await collectArchive(env,now);if(archive)return archive;
+ if(d?.next_probe_at>now||Math.floor(now/60)%2===1){
+  const r=await collectAlternative(env,now);
+  if(r!=="ALTERNATIVE_NOT_DUE"&&r!=="ALTERNATIVE_COOLDOWN")return r;
+  if(d?.next_probe_at>now)return "PROVIDER_CIRCUIT_OPEN";
+ }
+ return collectOne(env);
+}
+export function compareProviders(a,b,tf){
+ const map=new Map(b.map(x=>[x.epoch,x]));let overlap=0,pairs=0,agree=0,abs=0;
+ for(let i=0;i<a.length;i++){const x=a[i],y=map.get(x.epoch);if(!y)continue;overlap++;const prev=a[i-1],yp=map.get(x.epoch-tf);if(prev?.epoch!==x.epoch-tf||!yp||!(prev.close>0)||!(yp.close>0))continue;const ra=x.close/prev.close-1,rb=y.close/yp.close-1;pairs++;if(Math.sign(ra)===Math.sign(rb))agree++;abs+=Math.abs(ra-rb)*10000;}
+ return {overlap,pairs,directionAgreement:pairs?agree/pairs:null,meanAbsoluteReturnDifferenceBps:pairs?abs/pairs:null,status:pairs>=30?"DESCRIPTIVE_AGGREGATE_COMPARISON":"INSUFFICIENT_OVERLAP"};
+}
+
+async function collectOne(env) {
+  const db = env.RESEARCH_DB;
+  const now = Math.floor(Date.now()/1000);
+  const market = await db.prepare(`
+    SELECT m.symbol, m.provider, m.provider_symbol, m.timeframe_seconds, c.last_candle_epoch, c.last_attempt_at, c.failure_count, c.status, c.last_success_at
+    FROM quorum_markets m LEFT JOIN quorum_collectors c
+      ON c.symbol=m.symbol AND c.provider=m.provider
+      AND c.timeframe_seconds=m.timeframe_seconds
+    WHERE m.enabled=1 AND m.provider='DERIV_PUBLIC'
+      AND ((m.symbol IN ('STEP_INDEX','US30') AND m.timeframe_seconds=300)
+        OR (m.symbol='XAUUSD' AND m.timeframe_seconds IN (300,900)))
+    ORDER BY COALESCE(c.last_attempt_at,0),m.symbol,m.timeframe_seconds LIMIT 4
+  `).all();
+  const candidates=market.results;
+  if (!candidates.length) return "NO_ENABLED_STREAMS";
+  const gateway=await db.prepare("SELECT status,next_probe_at,lease_until FROM quorum_provider_gateway WHERE provider='DERIV_PUBLIC'").first();
+  if(!gateway)throw Error("GATEWAY_SCHEMA_MISSING");
+  if(gateway.next_probe_at>now||gateway.lease_until>now)return "PROVIDER_CIRCUIT_OPEN";
+  if(candidates.some(m=>m.status==="DERIV_API_RateLimit"&&now-(m.last_attempt_at??0)<120))return "PROVIDER_GLOBAL_COOLDOWN";
+  const history=await db.prepare("SELECT status,heartbeat_at FROM quorum_workers WHERE worker_id='cloud-history-backfill'").first();
+  if(history?.status==="DERIV_API_RateLimit"&&now-history.heartbeat_at<120)return "PROVIDER_GLOBAL_COOLDOWN";
+  // One provider request per invocation. A historical page may replace a live
+  // slot only when every configured stream has a recent successful poll.
+  const calendar=await db.prepare("SELECT status,heartbeat_at FROM quorum_workers WHERE worker_id='cloud-session-calendar'").first();
+  if(calendar?.status==="DERIV_API_RateLimit"&&now-calendar.heartbeat_at<120)return "PROVIDER_GLOBAL_COOLDOWN";
+  const recovering=gateway.status==="OPEN";
+  const calendarDue=!recovering&&Math.floor(now/60)%60===5&&now-(calendar?.heartbeat_at??0)>=3600&&candidates.every(m=>!m.failure_count&&now-(m.last_success_at??0)<=420);
+  const backfill=recovering?null:chooseBackfill(candidates,now,history);
+  const eligible=recovering?candidates[0]:candidates.find(m=>now-(m.last_attempt_at??0)>=Math.max(retryDelay(m.failure_count,m.status),m.failure_count?0:Math.min(180,m.timeframe_seconds)));
+  if(!calendarDue&&!backfill&&!eligible)return "PROVIDER_COOLDOWN";
+  if(!await acquireGateway(db,now))return "PROVIDER_CIRCUIT_OPEN";
+  let result;
+  try{
+    result=calendarDue?await collectCalendar(env,now):backfill?await collectHistory(env,backfill,now):await collectMarket(env,eligible,now);
+    const status=typeof result==="string"?result:result.status;
+    await settleGateway(db,Math.floor(Date.now()/1000),status,result?.retryAfter);
+    return result;
+  }catch(error){
+    await settleGateway(db,Math.floor(Date.now()/1000),"DERIV_GATEWAY_INTERNAL_ERROR");
+    throw error;
+  }
+}
+// Recent market polls take priority over optional historical collection.
+export function chooseBackfill(markets,now,history){
+  if(!markets.length||Math.floor(now/60)%15!==0||now-(history?.heartbeat_at??0)<900)return null;
+  if(markets.some(m=>m.failure_count||!m.last_success_at||now-m.last_success_at>420||!m.last_candle_epoch))return null;
+  const sorted=markets.slice().sort((a,b)=>a.symbol.localeCompare(b.symbol)||a.timeframe_seconds-b.timeframe_seconds);
+  return sorted[Math.floor(now/900)%sorted.length];
+}
+export function historicalPage(payload,pair,tf,end,continuous){
+  if(!Number.isSafeInteger(end)||end<=0||Number(payload?.echo_req?.end)!==end)throw Error("HISTORY_BOUNDARY_MISMATCH");
+  const parsed=parseDeriv(payload,pair,end+1,null,continuous,tf);
+  if(!parsed.candles.length||parsed.candles.some(r=>r[0]+tf>end+1))throw Error("HISTORY_EMPTY_OR_OUTSIDE_BOUNDARY");
+  return parsed.candles;
+}
+async function collectHistory(env,market,now){
+  const db=env.RESEARCH_DB,key=[market.symbol,market.provider,market.timeframe_seconds],tf=key[2],pair=DERIV[key[0]];
+  const worker="cloud-history-backfill";
+  const save=(status)=>db.prepare("INSERT INTO quorum_workers(worker_id,worker_type,status,heartbeat_at) VALUES (?,'HISTORY_BACKFILL',?,?) ON CONFLICT(worker_id) DO UPDATE SET status=excluded.status,heartbeat_at=excluded.heartbeat_at").bind(worker,status,now);
+  await save("RUNNING").run();
+  try{
+    if(!pair||pair!==market.provider_symbol||!allowedFocus(key[0],tf))throw Error("MARKET_MAPPING_INVALID");
+    const earliest=(await db.prepare("SELECT MIN(epoch) AS oldest FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=?").bind(...key).first())?.oldest;
+    if(!earliest||earliest<=now-7*86400){await save("HISTORY_TARGET_REACHED").run();return "HISTORY_TARGET_REACHED";}
+    const end=earliest-1,payload=await gatewayRequest(pair,tf,end),rows=historicalPage(payload,pair,tf,end,key[0]==="STEP_INDEX");
+    if(rows.at(-1)[0]>=earliest)throw Error("HISTORY_BOUNDARY_MISMATCH");
+    const bounded=rows.filter(r=>r[0]>=now-7*86400);
+    const writes=[];
+    for(let i=0;i<bounded.length;i+=8){const chunk=bounded.slice(i,i+8);writes.push(db.prepare("INSERT OR IGNORE INTO quorum_candles(symbol,provider,timeframe_seconds,epoch,open,high,low,close,volume) VALUES "+chunk.map(()=>"(?,?,?,?,?,?,?,?,?)").join(",")).bind(...chunk.flatMap(r=>[...key,...r])));}
+    writes.push(save("HISTORY_PAGE_STORED"),db.prepare("INSERT INTO quorum_system_events(event_type,component,severity,message) VALUES ('HISTORY_BACKFILL',?,'INFO',?)").bind(key[0]+":"+tf,bounded.length+" older closed bars offered for immutable insertion"));
+    await db.batch(writes);return "HISTORY_PAGE_STORED";
+  }catch(error){
+    const msg=String(error?.message??"");
+    const status=/^DERIV_[A-Za-z0-9_]{1,64}$/.test(msg)?msg:"HISTORY_PAGE_REJECTED";
+    await save(status).run();
+    return {status,retryAfter:error?.retryAfter};
+  }
+}
+async function collectMarket(env,market,now){
+  const db=env.RESEARCH_DB;
+  const symbol=market.symbol, pair=DERIV[symbol];
+  const tf=market.timeframe_seconds;
+  const key=[symbol,market.provider,tf];
+  await db.prepare(`
+    INSERT INTO quorum_collectors
+      (symbol,provider,timeframe_seconds,last_attempt_at,status)
+    VALUES (?,?,?,?,'COLLECTING')
+    ON CONFLICT(symbol,provider,timeframe_seconds)
+    DO UPDATE SET last_attempt_at=excluded.last_attempt_at,status='COLLECTING'
+  `).bind(...key,now).run();
+  let stage="MAPPING";
+  try {
+    if (!pair || pair!==market.provider_symbol || !allowedFocus(symbol,tf)) throw new Error("MARKET_MAPPING_INVALID");
+    const last=market.last_candle_epoch ?? null;
+    stage="DERIV_REQUEST";
+    const payload=await gatewayRequest(pair,tf);
+    stage="CANDLE_VALIDATION";
+    // Validate the returned history independently of the last stored timestamp.
+    // Insert only missing closed bars; never mutate earlier observations.
+    const parsed=parseDeriv(payload,pair,now,null,symbol==="STEP_INDEX",tf);
+    const {excludedLeadingEpoch}=parsed;
+    if(!parsed.candles.length&&last===null)throw new Error("NO_CLOSED_CANDLES");
+    const known=parsed.candles.length?(await db.prepare("SELECT epoch,open,high,low,close FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? AND epoch>=? AND epoch<=?").bind(...key,parsed.candles[0][0],parsed.candles.at(-1)[0]).all()).results:[];
+    const repair=missingClosedBars(parsed.candles,known,last,tf);
+    const candles=repair.missing,gap=parsed.gap||repair.gap;
+    const latest=Math.max(last??0,parsed.candles.at(-1)?.[0]??0);
+    if(!latest)throw new Error("NO_CLOSED_CANDLES");
+    stage="D1_PREPARE";
+    const statements=[];
+    // 8 rows * 9 bound values = 72, below D1's 100-parameter statement limit.
+    for (let i=0;i<candles.length;i+=8) {
+      const chunk=candles.slice(i,i+8);
+      statements.push(db.prepare(`
+        INSERT OR IGNORE INTO quorum_candles
+        (symbol,provider,timeframe_seconds,epoch,open,high,low,close,volume)
+        VALUES ${chunk.map(()=>"(?,?,?,?,?,?,?,?,?)").join(",")}
+      `).bind(...chunk.flatMap(row=>[...key,...row])));
+    }
+    const status=repair.conflicts?"DATA_REVISION_CONFLICT":now-(latest+tf)>Math.max(900,3*tf)?"STALE_OR_MARKET_CLOSED_UNVERIFIED":gap?"HISTORY_GAP_UNVERIFIED":"ONLINE";
+    if(excludedLeadingEpoch!==undefined && (last===null||excludedLeadingEpoch>last)) statements.push(db.prepare(`
+      INSERT INTO quorum_system_events(event_type,component,severity,message)
+      VALUES ('LEADING_FRAGMENT_EXCLUDED',?,'INFO',?)
+    `).bind(symbol+":"+tf,"Off-grid first history candle excluded; epoch="+excludedLeadingEpoch));
+    if(repair.repaired>0) statements.push(db.prepare("INSERT INTO quorum_system_events(event_type,component,severity,message) VALUES ('CANDLE_RECOVERY',?,'INFO',?)").bind(symbol+":"+tf,repair.repaired+" missing closed bars recovered without rewriting history"));
+    if(repair.conflicts>0) statements.push(db.prepare("INSERT INTO quorum_system_events(event_type,component,severity,message) VALUES ('CANDLE_REVISION_CONFLICT',?,'WARNING',?)").bind(symbol+":"+tf,repair.conflicts+" provider revisions differ from stored evidence; original values preserved"));
+    if(gap) statements.push(db.prepare(`
+      INSERT INTO quorum_system_events(event_type,component,severity,message)
+      VALUES ('CANDLE_GAP',?,'WARNING',?)
+    `).bind(symbol+":"+tf,symbol==="STEP_INDEX"?"Missing candles in a 24/7 market; no session closure explains this gap":"Session-market gap requires calendar validation"));
+    statements.push(db.prepare(`
+      UPDATE quorum_collectors
+      SET last_candle_epoch=MAX(COALESCE(last_candle_epoch,0),?),
+          last_success_at=?,status=?,failure_count=0
+      WHERE symbol=? AND provider=? AND timeframe_seconds=?
+    `).bind(latest,now,status,...key));
+    stage="D1_BATCH";
+    await db.batch(statements);
+    return {status,key,researchReady:!repair.conflicts&&now-(latest+tf)<=Math.max(900,3*tf)};
+  } catch (error) {
+    const known=["PROVIDER_RESPONSE_INVALID","PROVIDER_ROW_COUNT","INVALID_CANDLE",
+      "HISTORY_GAP","MARKET_MAPPING_INVALID","PROVIDER_HTTP_ERROR","NO_CLOSED_CANDLES",
+      "DERIV_UPGRADE_FAILED","DERIV_TIMEOUT","DERIV_SOCKET_ERROR","DERIV_SOCKET_CLOSED"];
+    const detail=String(error?.message??"");
+    const status=known.includes(detail)||/^DERIV_[A-Za-z0-9_]{1,64}$/.test(detail)
+      ?detail:stage+"_FAILED";
+    // Do not persist arbitrary exception text or provider payloads. Preserve safe error class and stage.
+    const errorType=typeof error?.name==="string"&&/^[A-Za-z0-9_]{1,40}$/.test(error.name)?error.name:"Error";
+    await db.prepare(`
+      UPDATE quorum_collectors SET status=?,failure_count=failure_count+1
+      WHERE symbol=? AND provider=? AND timeframe_seconds=?
+    `).bind(status,...key).run();
+    console.warn("Quorum collector blocked",symbol,tf,status,stage,errorType);
+    try {
+      await db.prepare(`INSERT INTO quorum_system_events(event_type,component,severity,message)
+        VALUES ('COLLECTION_ERROR',?,'WARNING',?)`)
+        .bind(symbol+":"+tf,stage+" | "+status+" | "+errorType).run();
+    }catch{console.warn("Quorum diagnostic event write failed",symbol,tf);}
+    return {status,key,retryAfter:error?.retryAfter};
+  }
+}
+
+async function offlineResearch(db,now){
+  const market=await db.prepare("SELECT m.symbol,m.provider,m.timeframe_seconds FROM quorum_markets m LEFT JOIN quorum_workers w ON w.worker_id='research:'||m.symbol||':'||m.provider||':'||m.timeframe_seconds WHERE m.enabled=1 AND m.provider IN ('DERIV_PUBLIC','BIQUOTE_AGGREGATE','DERIV_CTRADER_DEMO') AND ((m.symbol IN ('STEP_INDEX','US30') AND m.timeframe_seconds=300) OR (m.symbol='XAUUSD' AND m.timeframe_seconds IN (300,900))) AND EXISTS (SELECT 1 FROM quorum_candles b WHERE b.symbol=m.symbol AND b.provider=m.provider AND b.timeframe_seconds=m.timeframe_seconds) ORDER BY COALESCE(w.heartbeat_at,0),m.symbol,m.timeframe_seconds LIMIT 1").first();
+  if(!market||!allowedProvider(market.symbol,market.timeframe_seconds,market.provider))return;
+  const key=[market.symbol,market.provider,market.timeframe_seconds],tf=key[2];
+  const pending=await db.prepare("SELECT policy,forward_start FROM quorum_cloud_trials WHERE symbol=? AND provider=? AND timeframe_seconds=? AND state='FROZEN' ORDER BY cutoff LIMIT 1").bind(...key).first();
+  const shadow=await db.prepare("SELECT next_epoch FROM quorum_shadow_accounts WHERE symbol=? AND provider=? AND timeframe_seconds=? AND state IN ('ACTIVE','GAP_SUSPENDED') LIMIT 1").bind(...key).first();
+  let status="OFFLINE_AWAITING_CLOSED_DATA";
+  if(shadow&&shadow.next_epoch+tf<=now){
+    status=await shadowCycle(db,key,now);
+  }else if(pending){
+    const warm=pending.policy==="research-v3"?40:pending.policy==="discovery-v2"?30:21;
+    const count=pending.policy==="research-v3"?48:24;
+    const from=pending.forward_start-warm*tf,end=pending.forward_start+(count-1)*tf;
+    if(now>=end+tf){
+      const bars=await v8Rows(db,key,from,end,warm+count);
+      if(bars.length===warm+count&&bars[0].epoch===from&&validWindow(bars,tf))status=await nextResearchCycle(db,key,now);
+    }
+  }else{
+    const job=await db.prepare("SELECT variants_json,scores_json FROM quorum_v8_jobs WHERE symbol=? AND provider=? AND timeframe_seconds=? AND state='RUNNING' LIMIT 1").bind(...key).first();
+    if(job&&JSON.parse(job.scores_json).length<JSON.parse(job.variants_json).length)status=await nextResearchCycle(db,key,now);
+    else{
+      const dirty=await db.prepare("SELECT id FROM quorum_cloud_trials WHERE symbol=? AND provider=? AND timeframe_seconds=? AND policy=? AND state='COMPLETED' AND NOT EXISTS (SELECT 1 FROM quorum_lifecycle_checkpoints c WHERE c.trial_id=quorum_cloud_trials.id) ORDER BY cutoff LIMIT 1").bind(...key,V8).first();
+      if(dirty)status=await persistLifecycle(db,key,dirty.id,now);
+    }
+  }
+  await db.prepare("INSERT INTO quorum_workers(worker_id,worker_type,status,heartbeat_at) VALUES (?,'RESEARCH',?,?) ON CONFLICT(worker_id) DO UPDATE SET status=excluded.status,heartbeat_at=excluded.heartbeat_at").bind("research:"+key.join(":"),status,now).run();
+}
+export default {
+  async fetch(request, env, ctx) {
+    const path = new URL(request.url).pathname;
+    if(path.startsWith("/api/ctrader/")){const ct=await ctraderRoute(request,env,ctx,authorizeOwnerRequest);return ct??new Response("Not found",{status:404});}
+    if (request.method!=="GET") return new Response("Method not allowed",{status:405});
+    if (path==="/api/evolution/status") {
+      const headers={"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"};
+      if (!await authorizeOwnerRequest(request,env,ctx)) return Response.json({error:"OWNER_AUTH_REQUIRED"},{status:403,headers});
+      try {
+        const db=env.RESEARCH_DB;
+        const artifacts=await db.prepare("SELECT COUNT(*) AS n FROM quorum_evolution_artifacts").first();
+        const evidence=await db.prepare("SELECT stage, COUNT(*) AS n FROM quorum_evolution_evidence GROUP BY stage ORDER BY stage").all();
+        return Response.json({artifacts:artifacts.n,evidence:evidence.results,executionEnabled:false,status:"RESEARCH_ONLY"},{headers});
+      } catch {return Response.json({error:"EVOLUTION_SCHEMA_OR_QUERY_UNAVAILABLE",executionEnabled:false},{status:503,headers});}
+    }
+    if (path==="/api/research") {
+      if (!await authorizeOwnerRequest(request,env,ctx)) return Response.json({error:"OWNER_AUTH_REQUIRED"},{status:403,headers:{"Cache-Control":"no-store"}});
+      try { return Response.json(await dashboardData(env.RESEARCH_DB,new URL(request.url)),{headers:{"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}}); }
+      catch {return Response.json({error:"RESEARCH_SCHEMA_OR_QUERY_UNAVAILABLE"},{status:503,headers:{"Cache-Control":"no-store"}});}
+    }
+    if (path==="/dashboard") return new Response(DASHBOARD,{headers:{
+      "Content-Type":"text/html; charset=utf-8",
+      "Cache-Control":"no-store",
+      "X-Content-Type-Options":"nosniff",
+      "Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+    }});
+    if (path!=="/" && path!=="/api/health") return new Response("Not found",{status:404});
+    const headers={"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"};
+    try {
+      const r=await env.RESEARCH_DB.prepare("SELECT 1 AS connected").first();
+      if (r?.connected!==1) throw new Error("DB");
+      return Response.json({application:"Quorum AI",environment:"CLOUD",worker_status:"ONLINE",
+        database_status:"CONNECTED",collector:"DERIV_FOCUS_M5_M15_HANDLER_INSTALLED",
+        version:"cloud-focus-v12.1",focus:FOCUS,dashboard:"/dashboard",
+        research_engine:"INSTALLED_NOT_ACCEPTED",continuous_learning:"PROSPECTIVE_EVIDENCE_REQUIRED",trading_enabled:false},{headers});
+    } catch {
+      return Response.json({application:"Quorum AI",database_status:"CONNECTION_FAILED",
+        trading_enabled:false},{status:503,headers});
+    }
+  },
+  async scheduled(controller,env) {
+    const db=env.RESEARCH_DB;
+    const started=Math.floor(Date.now()/1000);
+    try{await evaluateRules(db,started);}catch{console.warn("Quorum rule evaluation deferred: schema or data not ready");}
+    await db.prepare(`INSERT INTO quorum_workers(worker_id,worker_type,status,heartbeat_at)
+      VALUES ('cloud-market-collector','MARKET_COLLECTOR','RUNNING',?)
+      ON CONFLICT(worker_id) DO UPDATE SET status='RUNNING',heartbeat_at=excluded.heartbeat_at`).bind(started).run();
+    try {
+      const v12=await v12Supervisor(db,started);
+      const result=v12??await collectScheduled(env,started);
+      const status=typeof result==="string"?result:result.status;
+      await db.prepare("UPDATE quorum_workers SET status=?,heartbeat_at=? WHERE worker_id='cloud-market-collector'")
+        .bind(status,Math.floor(Date.now()/1000)).run();
+      if(status==="PROVIDER_CIRCUIT_OPEN"||status==="PROVIDER_COOLDOWN"||status==="PROVIDER_GLOBAL_COOLDOWN"){
+        try{
+          const n=Math.floor(Date.now()/1000);
+          const control=await maybeControlProbe(db,n);
+          if(!control)await offlineResearch(db,n);
+        }catch{console.warn("Quorum offline research or control diagnostic deferred");}
+      }
+      if((status==="ONLINE"||result.researchReady===true) && result.key) {
+        const workerId="research:"+result.key.join(":");
+        let researchStatus="RESEARCH_FAILED";
+        try {
+          const n=Math.floor(Date.now()/1000);
+          // Prioritize one bar of active shadow work, then finish the frozen research
+          // cohort. Register the independent shadow experiment atomically with
+          // the first discovery decision, before its future interval begins.
+          const shadow=await db.prepare("SELECT next_epoch FROM quorum_shadow_accounts WHERE symbol=? AND provider=? AND timeframe_seconds=? AND state IN ('ACTIVE','GAP_SUSPENDED') LIMIT 1").bind(...result.key).first();
+          if(shadow&&shadow.next_epoch+result.key[2]<=n)researchStatus=await shadowCycle(db,result.key,n);
+          else {
+            const dirty=await db.prepare("SELECT id FROM quorum_cloud_trials WHERE symbol=? AND provider=? AND timeframe_seconds=? AND policy=? AND state='COMPLETED' AND NOT EXISTS (SELECT 1 FROM quorum_lifecycle_checkpoints c WHERE c.trial_id=quorum_cloud_trials.id) ORDER BY cutoff LIMIT 1").bind(...result.key,V8).first();
+            researchStatus=dirty?await persistLifecycle(db,result.key,dirty.id,n):await nextResearchCycle(db,result.key,n);
+          }
+        }
+        catch { console.warn("Quorum research deferred: schema, resource or research error"); }
+        await db.prepare(`INSERT INTO quorum_workers(worker_id,worker_type,status,heartbeat_at)
+          VALUES (?,'RESEARCH',?,?) ON CONFLICT(worker_id) DO UPDATE SET status=excluded.status,heartbeat_at=excluded.heartbeat_at`)
+          .bind(workerId,researchStatus,Math.floor(Date.now()/1000)).run();
+      }
+    } catch(error) {
+      await db.prepare("UPDATE quorum_workers SET status='SCHEDULER_FAILED',heartbeat_at=? WHERE worker_id='cloud-market-collector'")
+        .bind(Math.floor(Date.now()/1000)).run();
+      throw error;
+    }
+  }
+};
+
+
+const POLICY="bounded-v1";
+const FAMILIES=["trend","breakout","reversion"];
+const COST_ATR=0.10; // hypothetical round-trip cost, NOT broker verified
+const TRAIN=24,HOLDOUT=16,FORWARD=24,WARM=21;
+function avg(v){return v.reduce((a,b)=>a+b,0)/v.length;}
+function atrAt(rows,i){let total=0;for(let j=i-13;j<=i;j++){const b=rows[j],p=rows[j-1];total+=Math.max(b.high-b.low,Math.abs(b.high-p.close),Math.abs(b.low-p.close));}return total/14;}
+export function validWindow(rows,tf){
+  return rows.length>0&&rows.every((r,i)=>Number.isSafeInteger(r.epoch)&&r.epoch%tf===0&&
+    [r.open,r.high,r.low,r.close].every(Number.isFinite)&&r.low>0&&
+    r.high>=Math.max(r.open,r.close)&&r.low<=Math.min(r.open,r.close)&&
+    (!i||r.epoch===rows[i-1].epoch+tf));
+}
+export function signalAt(rows,i,family){
+  if(i<20)return null;
+  const recent=rows.slice(i-20,i+1),b=rows[i],atr=atrAt(rows,i);
+  if(!Number.isFinite(atr)||atr<=0)return null;
+  const fast=avg(recent.slice(-8).map(r=>r.close)),slow=avg(recent.map(r=>r.close));
+  const prior=recent.slice(0,-1),hi=Math.max(...prior.map(r=>r.high)),lo=Math.min(...prior.map(r=>r.low));
+  let side=0;
+  if(family==="trend")side=fast>slow&&b.close>fast?1:fast<slow&&b.close<fast?-1:0;
+  if(family==="breakout")side=b.close>hi?1:b.close<lo?-1:0;
+  if(family==="reversion")side=b.close<slow-atr?1:b.close>slow+atr?-1:0;
+  return side?{side,atr}:null;
+}
+// Frozen signal at prior closed candle; fill at next open; close within that bar.
+// Conservative stop-first ordering if stop and target both touched. No overnight positions.
+// Independent normalized accounts, not broker lots. Stop/target use previous ATR.
+export function simulateWindow(rows,start,end,family){
+  let equity=100,peak=100,drawdown=0,day=null,dayEquity=100,blocked=false,halt=false,streak=0;
+  const trades=[];
+  for(let i=start;i<end;i++){
+    const b=rows[i],d=Math.floor(b.epoch/86400);
+    if(d!==day){day=d;dayEquity=equity;blocked=false;}
+    if(halt||blocked)continue;
+    const spec=typeof family==="object"?family:null;
+    const p=spec?variantSignal(rows,i-1,spec):signalAt(rows,i-1,family);if(!p)continue;
+    const risk=p.atr*(spec?.stop??1),cost=COST_ATR*p.atr,stop=b.open-p.side*risk,target=b.open+p.side*(spec?.target??1.5)*risk;
+    if(stop<=0||target<=0)continue;
+    const stopHit=p.side===1?b.low<=stop:b.high>=stop;
+    const targetHit=p.side===1?b.high>=target:b.low<=target;
+    const exit=stopHit?stop:targetHit?target:b.close;
+    const size=Math.min(.01*equity/(risk+cost),Math.max(0,equity-.97*dayEquity)/(risk+cost),equity/b.open);
+    if(size<=0)continue;
+    // Conservative adverse excursion before exit; not a tick-path reconstruction.
+    const adverse=p.side===1?Math.max(stop,b.low):Math.min(stop,b.high);
+    const marked=equity+size*(p.side*(adverse-b.open)-cost);
+    const netR=(p.side*(exit-b.open)-cost)/risk,pnl=size*netR*risk;
+    equity+=pnl;peak=Math.max(peak,equity);
+    drawdown=Math.max(drawdown,1-Math.min(equity,marked)/peak);
+    streak=pnl<0?streak+1:0;
+    if(Math.min(marked,equity)<=.97*dayEquity)blocked=true;
+    if(drawdown>=.10||streak>=4||equity<=0)halt=true;
+    trades.push({epoch:b.epoch,side:p.side,entry:b.open,exit,netR,pnl,equity,reason:stopHit?"STOP":targetHit?"TARGET":"BAR_CLOSE"});
+  }
+  return {family:typeof family==="object"?family.family:family,closed:trades.length,netR:trades.reduce((n,t)=>n+t.netR,0),returnPct:equity-100,equity,drawdown,halt,trades};
+}
+function metrics(r){const {trades,...m}=r;return m;}
+export function chooseCandidate(rows,observations=[],cycle=0){
+  // Selection uses training bars only. Holdout cannot influence family selection.
+  const start=rows.length-TRAIN-HOLDOUT,end=rows.length-HOLDOUT;
+  if(start<WARM)return null;
+  let families=FAMILIES;
+  const prior=FAMILIES.map(f=>({f,score:observations.filter(x=>x.family===f).reduce((n,x)=>n+Math.max(-1,Math.min(1,x.score)),0)/(3+observations.filter(x=>x.family===f).length)}));
+  if(observations.length>=3){prior.sort((a,b)=>b.score-a.score||a.f.localeCompare(b.f));families=[prior[0].f,prior[1+cycle%2].f];}
+  const rank=FAMILIES.map(f=>simulateWindow(rows,start,end,f)).filter(r=>r.closed>=3&&!r.halt).sort((a,b)=>b.netR-a.netR||a.family.localeCompare(b.family));
+  const adaptive=rank.find(r=>families.includes(r.family)),control=rank[0];
+  const arm=r=>r?{family:r.family,training:metrics(r),holdout:metrics(simulateWindow(rows,end,rows.length,r.family))}:null;
+  return {adaptive:arm(adaptive),control:arm(control),families,trainStart:rows[start].epoch,holdoutStart:rows[end].epoch};
+}
+function passes(arm){return !!arm&&arm.training.netR>0&&arm.holdout.closed>=3&&arm.holdout.netR>0&&!arm.holdout.halt;}
+export async function researchCycle(db,key,now){
+  const [symbol,provider,tf]=key;
+  const q=await db.prepare(`SELECT epoch,open,high,low,close FROM quorum_candles
+    WHERE symbol=? AND provider=? AND timeframe_seconds=? AND epoch<=?
+    ORDER BY epoch DESC LIMIT 120`).bind(...key,now-tf).all();
+  const all=q.results.reverse();
+  if(!all.length)return "NO_DATA";
+  const cutoff=all.at(-1).epoch;
+  // Only contiguous suffixes enter research; session boundaries are not silently bridged.
+  let k=all.length-1;while(k>0&&all[k].epoch-all[k-1].epoch===tf)k--;
+  const rows=all.slice(k);
+  const pending=await db.prepare(`SELECT * FROM quorum_cloud_trials WHERE symbol=? AND provider=? AND timeframe_seconds=?
+      AND policy=? AND state='FROZEN' ORDER BY cutoff LIMIT 1`).bind(...key,POLICY).first();
+  if(pending){
+    const eligible=all.filter(r=>r.epoch>=pending.forward_start);
+    if(eligible.length<FORWARD)return "AWAITING_FORWARD_BARS";
+    const window=eligible.slice(0,FORWARD);
+    const i=all.findIndex(r=>r.epoch===window[0].epoch);
+    if(i<WARM||window[0].epoch!==pending.forward_start||!validWindow(all.slice(i-WARM,i+FORWARD),tf)){
+      await db.prepare("UPDATE quorum_cloud_trials SET state='GAP_REJECTED',completed_at=? WHERE id=? AND state='FROZEN'").bind(now,pending.id).run();return "GAP_REJECTED";
+    }
+    const plan=JSON.parse(pending.plan_json);
+    const a=passes(plan.adaptive)?simulateWindow(all,i,i+FORWARD,plan.adaptive.family):null;
+    const b=passes(plan.control)?simulateWindow(all,i,i+FORWARD,plan.control.family):null;
+    const enough=a&&b&&a.closed>=5&&b.closed>=5;
+    const outcome=!enough?"INSUFFICIENT_EVIDENCE":a.netR>b.netR&&a.drawdown<=b.drawdown&&!a.halt?"ADAPTIVE_BETTER_WINDOW":"NO_ADAPTIVE_EDGE";
+    const result={prospective:true,first:window[0].epoch,last:window.at(-1).epoch,adaptive:a?metrics(a):null,control:b?metrics(b):null,outcome,costModel:"HYPOTHETICAL_ATR_10_PERCENT",notBrokerCertified:true};
+    const writes=[];
+    for(const [arm,run] of [["adaptive",a],["control",b]])if(run){
+      for(let j=0;j<run.trades.length;j+=8){const group=run.trades.slice(j,j+8);writes.push(db.prepare(`INSERT OR IGNORE INTO quorum_cloud_paper
+          (trial_id,arm,epoch,evidence_json) VALUES ${group.map(()=>"(?,?,?,?)").join(",")}`).bind(...group.flatMap(t=>[pending.id,arm,t.epoch,JSON.stringify(t)])));}
+    }
+    writes.push(db.prepare("UPDATE quorum_cloud_trials SET state='COMPLETED',result_json=?,completed_at=? WHERE id=? AND state='FROZEN'").bind(JSON.stringify(result),now,pending.id));
+    await db.batch(writes);
+    return "FORWARD_WINDOW_COMPLETED";
+  }
+  if(rows.length<WARM+TRAIN+HOLDOUT||!validWindow(rows,tf))return "AWAITING_CONTIGUOUS_HISTORY";
+  const prev=await db.prepare(`SELECT cutoff,completed_at FROM quorum_cloud_trials WHERE symbol=? AND provider=? AND timeframe_seconds=? AND policy=? ORDER BY cutoff DESC LIMIT 1`).bind(...key,POLICY).first();
+  if(prev&&cutoff<prev.cutoff+FORWARD*tf)return "AWAITING_NEXT_WINDOW";
+  const historical=await db.prepare(`SELECT plan_json,result_json,completed_at FROM quorum_cloud_trials WHERE symbol=? AND provider=? AND timeframe_seconds=? AND policy=? AND state='COMPLETED' AND completed_at<? ORDER BY cutoff DESC LIMIT 12`).bind(...key,POLICY,rows[rows.length-HOLDOUT].epoch).all();
+  const observations=historical.results.flatMap(r=>{const p=JSON.parse(r.plan_json),v=JSON.parse(r.result_json);return v.adaptive&&v.adaptive.closed>=5?[{family:p.adaptive.family,score:v.adaptive.netR/v.adaptive.closed}]:[];});
+  const plan=chooseCandidate(rows,observations,Math.floor(cutoff/tf));
+  if(!plan)return "NO_PLAN";
+  // Frozen prospectively: even already-closed candles after cutoff cannot enter future results.
+  const forwardStart=Math.max(cutoff+tf,Math.ceil(now/tf)*tf);
+  const id=[...key,POLICY,cutoff].join(":");
+  await db.prepare(`INSERT OR IGNORE INTO quorum_cloud_trials
+    (id,symbol,provider,timeframe_seconds,policy,cutoff,created_at,forward_start,state,plan_json)
+    VALUES (?,?,?,?,?,?,?,?,?,?)`).bind(id,...key,POLICY,cutoff,now,forwardStart,"FROZEN",JSON.stringify(plan)).run();
+  return "TRIAL_FROZEN";
+}
+// Private routes fail closed without an exact owner, audience, issuer and valid signature.
+function decode64(s){return Uint8Array.from(atob(s.replace(/-/g,"+").replace(/_/g,"/").padEnd(Math.ceil(s.length/4)*4,"=")),c=>c.charCodeAt(0));}
+export async function ownerAuthorized(request,env,fetchKeys=fetch){
+  let stage="CONFIG";
+  const deny=(reason)=>{console.warn("QUORUM_AUTH_DENIED",reason);return false;};
+  try{
+    const issuer=env.QUORUM_ACCESS_ISSUER,aud=env.QUORUM_ACCESS_AUD,email=env.QUORUM_OWNER_EMAIL;
+    if(typeof issuer!=="string"||!/^https:\/\/[a-z0-9-]+\.cloudflareaccess\.com$/.test(issuer)||!aud||!email)return deny("CONFIG_INVALID");
+    stage="TOKEN";
+    const token=request.headers.get("Cf-Access-Jwt-Assertion");
+    if(!token||token.length>12000)return deny("TOKEN_MISSING_OR_OVERSIZE");
+    const parts=token.split(".");if(parts.length!==3)return deny("TOKEN_FORMAT");
+    const dec=new TextDecoder(),h=JSON.parse(dec.decode(decode64(parts[0]))),p=JSON.parse(dec.decode(decode64(parts[1])));
+    const now=Math.floor(Date.now()/1000);
+    if(h.alg!=="RS256"||typeof h.kid!=="string")return deny("ALGORITHM_OR_KEY_ID");
+    if(p.iss!==issuer)return deny("ISSUER_MISMATCH");
+    if(!Array.isArray(p.aud)||!p.aud.includes(aud))return deny("AUDIENCE_MISMATCH");
+    if(typeof p.email!=="string"||p.email.toLowerCase()!==email.toLowerCase())return deny("OWNER_MISMATCH");
+    if(!Number.isFinite(p.exp)||p.exp<=now||(p.nbf!==undefined&&(!Number.isFinite(p.nbf)||p.nbf>now)))return deny("TOKEN_TIME");
+    stage="JWKS_FETCH";
+    // Use a standard AbortController for Workers runtime compatibility.
+    const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),5000);
+    let keyset;
+    try{
+      const res=await fetchKeys(issuer+"/cdn-cgi/access/certs",{redirect:"error",signal:controller.signal});
+      if(!res.ok)return deny("JWKS_HTTP");
+      stage="JWKS_PARSE";
+      keyset=await res.json();
+    }finally{clearTimeout(timer);}
+    const jwk=keyset.keys?.find(k=>k.kid===h.kid&&k.kty==="RSA");
+    if(!jwk)return deny("JWKS_KEY_MISSING");
+    stage="KEY_IMPORT";
+    const key=await crypto.subtle.importKey("jwk",jwk,{name:"RSASSA-PKCS1-v1_5",hash:"SHA-256"},false,["verify"]);
+    stage="SIGNATURE";
+    const valid=await crypto.subtle.verify("RSASSA-PKCS1-v1_5",key,decode64(parts[2]),new TextEncoder().encode(parts[0]+"."+parts[1]));
+    return valid||deny("SIGNATURE_INVALID");
+  }catch{return deny(stage+"_EXCEPTION");}
+}
+// Trust only the platform-supplied Access context, never client identity headers.
+export async function authorizeOwnerRequest(request,env,ctx){
+  if(!ctx?.access)return ownerAuthorized(request,env);
+  const deny=reason=>{console.warn("QUORUM_AUTH_DENIED",reason);return false;};
+  try{
+    const aud=env.QUORUM_ACCESS_AUD,email=env.QUORUM_OWNER_EMAIL;
+    if(typeof aud!=="string"||!aud||typeof email!=="string"||!email)return deny("NATIVE_CONFIG_INVALID");
+    if(ctx.access.aud!==aud)return deny("NATIVE_AUDIENCE_MISMATCH");
+    const identity=await ctx.access.getIdentity();
+    if(typeof identity?.email!=="string"||identity.email.toLowerCase()!==email.toLowerCase())
+      return deny("NATIVE_OWNER_MISMATCH");
+    console.info("QUORUM_AUTH_ACCEPTED","NATIVE_ACCESS");
+    return true;
+  }catch{return deny("NATIVE_IDENTITY_EXCEPTION");}
+}
+
+const DISCOVERY_POLICY="discovery-v2";
+const DTRAIN=32,DHOLD=24,DFORWARD=24,DWARM=30;
+const defaults={fast:8,slow:21,lookback:20,threshold:1,stop:1,target:1.5,regime:"ANY"};
+function variant(family,overrides={}){
+  const v={family,...defaults,...overrides};
+  return {...v,id:["v2",v.family,v.fast,v.slow,v.lookback,v.threshold,v.stop,v.target,v.regime].join("-")};
+}
+export function generateVariants(cycle=0){
+  const baseline=FAMILIES.map(f=>variant(f));
+  const grid=[
+    variant("trend",{fast:5,slow:15,stop:1.25,target:2,regime:"TREND"}),
+    variant("trend",{fast:10,slow:30,stop:1.5,target:1.5,regime:"TREND"}),
+    variant("breakout",{lookback:12,stop:1.25,target:2,regime:"TREND"}),
+    variant("breakout",{lookback:30,stop:1.5,target:2,regime:"ANY"}),
+    variant("reversion",{slow:15,threshold:0.75,stop:1.25,target:1,regime:"RANGE"}),
+    variant("reversion",{slow:30,threshold:1.5,stop:1.5,target:1.5,regime:"RANGE"}),
+    variant("trend",{fast:5,slow:21,stop:1,target:2,regime:"ANY"}),
+    variant("breakout",{lookback:16,stop:1,target:1.5,regime:"ANY"}),
+    variant("reversion",{slow:21,threshold:1.25,stop:1,target:1,regime:"ANY"})
+  ];
+  const offset=((Math.trunc(cycle)%grid.length)+grid.length)%grid.length;
+  return {baseline,explore:Array.from({length:3},(_,i)=>grid[(offset+i)%grid.length])};
+}
+export function regimeAt(rows,i){
+  if(i<20)return "UNKNOWN";
+  let path=0;for(let j=i-19;j<=i;j++)path+=Math.abs(rows[j].close-rows[j-1].close);
+  const efficiency=path?Math.abs(rows[i].close-rows[i-20].close)/path:0;
+  return efficiency>=.45?"TREND":efficiency<=.25?"RANGE":"MIXED";
+}
+export function variantSignal(rows,i,v){
+  if(i<Math.max(20,v.slow-1,v.lookback))return null;
+  if(v.regime!=="ANY"&&regimeAt(rows,i)!==v.regime)return null;
+  const b=rows[i],atr=atrAt(rows,i);if(!Number.isFinite(atr)||atr<=0)return null;
+  let side=0;
+  if(v.family==="trend"){const fast=avg(rows.slice(i-v.fast+1,i+1).map(x=>x.close)),slow=avg(rows.slice(i-v.slow+1,i+1).map(x=>x.close));side=fast>slow&&b.close>fast?1:fast<slow&&b.close<fast?-1:0;}
+  if(v.family==="breakout"){const prior=rows.slice(i-v.lookback,i);side=b.close>Math.max(...prior.map(x=>x.high))?1:b.close<Math.min(...prior.map(x=>x.low))?-1:0;}
+  if(v.family==="reversion"){const slow=avg(rows.slice(i-v.slow+1,i+1).map(x=>x.close));side=b.close<slow-v.threshold*atr?1:b.close>slow+v.threshold*atr?-1:0;}
+  return side?{side,atr}:null;
+}
+function eligibleArm(a){return !!a&&a.training.closed>=5&&a.training.netR>0&&!a.training.halt&&a.holdout.closed>=5&&a.holdout.netR>0&&!a.holdout.halt;}
+export function discoveryPlan(rows,cycle,prior=[]){
+  const start=rows.length-DTRAIN-DHOLD,end=rows.length-DHOLD;
+  if(start<DWARM)return null;
+  const {baseline,explore}=generateVariants(cycle);
+  // Training rank only, no holdout-informed replacement. Prior outcomes must
+  // predate the training window (enforced by caller).
+  const score=v=>{const p=prior.filter(x=>x.id===v.id);return p.reduce((n,x)=>n+Math.max(-1,Math.min(1,x.score)),0)/(4+p.length)};
+  const all=[...baseline,...explore].map(v=>({variant:v,training:metrics(simulateWindow(rows,start,end,v))}));
+  const qualified=all.filter(x=>x.training.closed>=5&&x.training.netR>0&&!x.training.halt);
+  const rank=(xs,adaptive)=>xs.slice().sort((a,b)=>(b.training.netR+(adaptive?score(b.variant):0))-(a.training.netR+(adaptive?score(a.variant):0))||a.variant.id.localeCompare(b.variant.id));
+  const arm=x=>x?{family:x.variant.family,variant:x.variant,training:x.training,holdout:metrics(simulateWindow(rows,end,rows.length,x.variant))}:null;
+  const a=arm(rank(qualified,true)[0]),c=arm(rank(qualified.filter(x=>baseline.some(v=>v.id===x.variant.id)),false)[0]);
+  return {adaptive:a,control:c,adaptiveQualified:eligibleArm(a),controlQualified:eligibleArm(c),tested:all,regime:regimeAt(rows,rows.length-1),trainStart:rows[start].epoch,holdoutStart:rows[end].epoch,forwardBars:DFORWARD,policy:DISCOVERY_POLICY};
+}
+function discoveryEvent(db,id,key,type,message,now){
+  return db.prepare("INSERT OR IGNORE INTO quorum_discovery_events(id,symbol,provider,timeframe_seconds,event_type,message,created_at) VALUES (?,?,?,?,?,?,?)").bind(id,...key,type,message,now);
+}
+export async function nextResearchCycle(db,key,now){
+  const old=await db.prepare("SELECT policy FROM quorum_cloud_trials WHERE symbol=? AND provider=? AND timeframe_seconds=? AND policy IN ('bounded-v1','discovery-v2') AND state='FROZEN' ORDER BY cutoff LIMIT 1").bind(...key).first();
+  return old?.policy==="bounded-v1"?researchCycle(db,key,now):old?.policy==="discovery-v2"?discoveryCycle(db,key,now):v8Cycle(db,key,now);
+}
+export async function discoveryCycle(db,key,now){
+  const tf=key[2],q=await db.prepare("SELECT epoch,open,high,low,close FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? AND epoch<=? ORDER BY epoch DESC LIMIT 120").bind(...key,now-tf).all();
+  const all=q.results.reverse();if(!all.length)return "NO_DATA";
+  const cutoff=all.at(-1).epoch;
+  const pending=await db.prepare("SELECT * FROM quorum_cloud_trials WHERE symbol=? AND provider=? AND timeframe_seconds=? AND policy=? AND state='FROZEN' ORDER BY cutoff LIMIT 1").bind(...key,DISCOVERY_POLICY).first();
+  if(pending){
+    const later=all.filter(r=>r.epoch>=pending.forward_start);
+    if(later.length<DFORWARD)return "AWAITING_FORWARD_BARS";
+    const window=later.slice(0,DFORWARD),i=all.findIndex(r=>r.epoch===window[0].epoch);
+    if(i<DWARM||window[0].epoch!==pending.forward_start||!validWindow(all.slice(i-DWARM,i+DFORWARD),tf)){
+      await db.batch([db.prepare("UPDATE quorum_cloud_trials SET state='GAP_REJECTED',completed_at=? WHERE id=? AND state='FROZEN'").bind(now,pending.id),discoveryEvent(db,pending.id+":gap",key,"GAP_REJECTED","Forward window rejected: incomplete or misaligned candles.",now)]);return "GAP_REJECTED";
+    }
+    const p=JSON.parse(pending.plan_json);
+    const a=p.adaptiveQualified?simulateWindow(all,i,i+DFORWARD,p.adaptive.variant):null,c=p.controlQualified?simulateWindow(all,i,i+DFORWARD,p.control.variant):null;
+    const matched=!!a&&!!c&&a.closed>=5&&c.closed>=5;
+    const outcome=!matched?"INSUFFICIENT_EVIDENCE":a.netR>c.netR&&a.drawdown<=c.drawdown&&!a.halt?"ADAPTIVE_BETTER_WINDOW":"NO_ADAPTIVE_EDGE";
+    const positive=!!a&&a.closed>=5&&a.netR>0&&!a.halt;
+    const result={prospective:true,first:window[0].epoch,last:window.at(-1).epoch,adaptive:a?metrics(a):null,control:c?metrics(c):null,outcome,candidateResult:positive?"POSITIVE_FORWARD_WINDOW":"NOT_QUALIFIED_OR_NEGATIVE",costModel:"HYPOTHETICAL_ATR_10_PERCENT",notBrokerCertified:true};
+    const writes=[];
+    for(const [arm,run] of [["adaptive",a],["control",c]])if(run)for(let j=0;j<run.trades.length;j+=8){const group=run.trades.slice(j,j+8);writes.push(db.prepare("INSERT OR IGNORE INTO quorum_cloud_paper(trial_id,arm,epoch,evidence_json) VALUES "+group.map(()=>"(?,?,?,?)").join(",")).bind(...group.flatMap(t=>[pending.id,arm,t.epoch,JSON.stringify(t)])));}
+    writes.push(db.prepare("UPDATE quorum_cloud_trials SET state='COMPLETED',result_json=?,completed_at=? WHERE id=? AND state='FROZEN'").bind(JSON.stringify(result),now,pending.id),discoveryEvent(db,pending.id+":completed",key,positive?"POSITIVE_FORWARD_WINDOW":"FORWARD_COMPLETED",outcome+" | "+result.candidateResult+" | one window only",now));
+    await db.batch(writes);return "FORWARD_WINDOW_COMPLETED";
+  }
+  let k=all.length-1;while(k>0&&all[k].epoch-all[k-1].epoch===tf)k--;
+  const rows=all.slice(k);if(rows.length<DWARM+DTRAIN+DHOLD||!validWindow(rows,tf))return "AWAITING_CONTIGUOUS_HISTORY";
+  // Do not overlap prior forward evaluation intervals, even across policy versions.
+  const prev=await db.prepare("SELECT cutoff,forward_start,state FROM quorum_cloud_trials WHERE symbol=? AND provider=? AND timeframe_seconds=? ORDER BY cutoff DESC LIMIT 1").bind(...key).first();
+  if(prev&&cutoff<Math.max(prev.cutoff+DFORWARD*tf,prev.state==="HISTORICAL_REJECTED"?0:prev.forward_start+(DFORWARD-1)*tf))return "AWAITING_NEXT_WINDOW";
+  const trainStart=rows[rows.length-DTRAIN-DHOLD].epoch;
+  const history=await db.prepare("SELECT plan_json,result_json FROM quorum_cloud_trials WHERE symbol=? AND provider=? AND timeframe_seconds=? AND policy=? AND state='COMPLETED' AND completed_at<? ORDER BY cutoff DESC LIMIT 12").bind(...key,DISCOVERY_POLICY,trainStart).all();
+  const prior=history.results.flatMap(x=>{const p=JSON.parse(x.plan_json),r=JSON.parse(x.result_json);return ["adaptive","control"].flatMap(a=>p[a]?.variant?.id&&r[a]?.closed>=5?[{id:p[a].variant.id,score:r[a].netR/r[a].closed}]:[]);});
+  const p=discoveryPlan(rows,Math.floor(cutoff/(DFORWARD*tf)),prior);if(!p)return "NO_PLAN";
+  const id=[...key,DISCOVERY_POLICY,cutoff].join(":"),forward=Math.max(cutoff+tf,Math.ceil(now/tf)*tf),state=p.adaptiveQualified||p.controlQualified?"FROZEN":"HISTORICAL_REJECTED";
+  const writes=p.tested.map(x=>db.prepare("INSERT OR IGNORE INTO quorum_strategy_registry(symbol,provider,timeframe_seconds,strategy_id,definition_json,created_at) VALUES (?,?,?,?,?,?)").bind(...key,x.variant.id,JSON.stringify(x.variant),now));
+  writes.push(db.prepare("INSERT OR IGNORE INTO quorum_cloud_trials(id,symbol,provider,timeframe_seconds,policy,cutoff,created_at,forward_start,state,plan_json,completed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)").bind(id,...key,DISCOVERY_POLICY,cutoff,now,forward,state,JSON.stringify(p),state==="HISTORICAL_REJECTED"?now:null),
+    discoveryEvent(db,id+":decision",key,state==="FROZEN"?"CANDIDATE_FROZEN":"HISTORICAL_REJECTED",state==="FROZEN"?"Historical gate passed by at least one arm; frozen for later evaluation.":"No selected arm passed both training and holdout.",now));
+  await db.batch(writes);return state==="FROZEN"?"TRIAL_FROZEN":"HISTORICAL_REJECTED";
+}
+
+
+export function missingClosedBars(rows,known,last,tf){
+  const map=new Map(known.map(r=>[r.epoch,r]));
+  let conflicts=0,repaired=0;
+  const missing=[];
+  for(const r of rows){const old=map.get(r[0]);if(old){if([old.open,old.high,old.low,old.close].some((v,i)=>v!==r[i+1]))conflicts++;continue;}missing.push(r);if(last!==null&&r[0]<=last)repaired++;}
+  const newer=rows.find(r=>last!==null&&r[0]>last);
+  return {missing,conflicts,repaired,gap:!!(newer&&newer[0]>last+tf)};
+}
+const V8="research-v3";
+const V8WARM=40,V8TRAIN=64,V8HOLD=32,V8FORWARD=48,V8SPAN=V8WARM+V8TRAIN+V8HOLD;
+function v8Variant(family,p={}){
+  const v={family,fast:8,slow:21,lookback:20,threshold:1,stop:1,target:1.5,regime:"ANY",maxBars:6,trail:0,breakeven:0,...p};
+  return {...v,id:["v3",family,v.fast,v.slow,v.lookback,v.threshold,v.stop,v.target,v.regime,v.maxBars,v.trail,v.breakeven].join("-")};
+}
+export function v8Variants(symbol,tf,cycle){
+  const base=[v8Variant("trend"),v8Variant("breakout"),v8Variant("reversion")];
+  const choices=symbol==="STEP_INDEX"?[
+    v8Variant("pullback",{fast:5,slow:21,regime:"TREND",maxBars:8,trail:1.25,breakeven:1}),
+    v8Variant("structure",{lookback:12,stop:1.25,target:2,maxBars:8}),
+    v8Variant("momentum",{threshold:1.25,regime:"TREND",maxBars:4})
+  ]:symbol==="US30"?[
+    v8Variant("structure",{lookback:15,stop:1.5,target:2,maxBars:6}),
+    v8Variant("momentum",{threshold:1.25,stop:1.5,target:2,maxBars:5}),
+    v8Variant("breakout",{lookback:30,stop:1.25,target:2,maxBars:8,trail:1.5})
+  ]:[
+    v8Variant("momentum",{threshold:1,stop:1.25,target:2,maxBars:tf===900?8:4}),
+    v8Variant("pullback",{fast:5,slow:21,regime:"TREND",maxBars:8,breakeven:1}),
+    v8Variant("band",{threshold:2,regime:"RANGE",maxBars:6,stop:1.5,target:1.25})
+  ];
+  return [...base,choices[((Math.trunc(cycle)%choices.length)+choices.length)%choices.length]];
+}
+export function v8Signal(rows,i,v){
+  if(i<Math.max(30,v.slow-1,v.lookback+2))return null;
+  if(v.regime!=="ANY"&&regimeAt(rows,i)!==v.regime)return null;
+  if(FAMILIES.includes(v.family))return variantSignal(rows,i,v);
+  const b=rows[i],p=rows[i-1],atr=atrAt(rows,i);if(!(atr>0))return null;
+  const fast=avg(rows.slice(i-v.fast+1,i+1).map(x=>x.close)),slow=avg(rows.slice(i-v.slow+1,i+1).map(x=>x.close));
+  let side=0;
+  if(v.family==="momentum"){const delta=(b.close-rows[i-5].close)/atr;side=delta>v.threshold?1:delta< -v.threshold?-1:0;}
+  if(v.family==="pullback"){side=fast>slow&&p.close<fast&&b.close>fast?1:fast<slow&&p.close>fast&&b.close<fast?-1:0;}
+  if(v.family==="structure"){const prior=rows.slice(i-v.lookback,i);side=b.close>Math.max(...prior.map(r=>r.high))?1:b.close<Math.min(...prior.map(r=>r.low))?-1:0;}
+  if(v.family==="band"){const values=rows.slice(i-v.slow+1,i+1).map(x=>x.close),sd=Math.sqrt(avg(values.map(x=>(x-slow)**2)));if(sd>0)side=b.close<slow-v.threshold*sd?1:b.close>slow+v.threshold*sd?-1:0;}
+  return side?{side,atr}:null;
+}
+// Independent normalized accounts. One position at a time; stop first,
+// adverse gap fills, costs charged on exit, updates to stops only after close.
+export function simulateV8(rows,start,end,v,stress=false){
+  let equity=100,peak=100,dd=0,streak=0,halt=false,day=null,dayStart=100,position=null,dayLocked=false;
+  const trades=[];
+  for(let i=start;i<end;i++){
+    const b=rows[i],d=Math.floor(b.epoch/86400);
+    if(d!==day){day=d;dayStart=equity;dayLocked=false;}
+    if(!position&&!halt&&!dayLocked&&equity>dayStart*.97){
+      const sig=v8Signal(rows,i-1,v);
+      if(sig){
+        const risk=sig.atr*v.stop,cost=sig.atr*(stress?.25:.10),slip=stress?.05*sig.atr:0,entry=b.open+sig.side*slip;
+        const size=Math.min(.01*equity/(risk+cost+slip),Math.max(0,equity-.97*dayStart)/(risk+cost+slip),equity/entry);
+        if(size>0&&entry-sig.side*risk>0&&entry+sig.side*risk*v.target>0)position={side:sig.side,entry,stop:entry-sig.side*risk,target:entry+sig.side*risk*v.target,risk,cost,slip,size,opened:b.epoch,index:i};
+      }
+    }
+    if(!position)continue;
+    const p=position,long=p.side===1;
+    let exit=null,reason="";
+    if(long?b.open<=p.stop:b.open>=p.stop){exit=b.open;reason="GAP_STOP";}
+    else if(long?b.low<=p.stop:b.high>=p.stop){exit=p.stop;reason="STOP";}
+    else if(long?b.high>=p.target:b.low<=p.target){exit=p.target;reason="TARGET";}
+    else if(i-p.index+1>=v.maxBars||i===end-1){exit=b.close;reason=i===end-1?"WINDOW_END":"TIME_EXIT";}
+    const adverse=long?b.low:b.high;
+    const worst=exit!==null&&reason!=="TARGET"?(long?Math.max(adverse,Math.min(p.stop,b.open)):Math.min(adverse,Math.max(p.stop,b.open))):adverse;
+    const marked=equity+p.size*(p.side*(worst-p.entry)-p.cost-p.slip);
+    dd=Math.max(dd,1-marked/peak);
+    if(marked<=dayStart*.97)dayLocked=true;
+    if(exit===null&&(dayLocked||dd>=.10)){exit=b.close;reason="RISK_GATE";halt=true;}
+    if(exit!==null){
+      exit-=p.side*p.slip;
+      const netR=(p.side*(exit-p.entry)-p.cost)/p.risk,pnl=p.size*netR*p.risk;
+      equity+=pnl;peak=Math.max(peak,equity);dd=Math.max(dd,1-equity/peak);streak=pnl<0?streak+1:0;
+      if(equity<=dayStart*.97)dayLocked=true;
+      if(dd>=.10||streak>=4||equity<=0)halt=true;
+      trades.push({epoch:b.epoch,opened:p.opened,side:p.side,entry:p.entry,exit,netR,pnl,equity,reason});position=null;
+    }else{
+      const favorable=p.side*(b.close-p.entry);
+      if(v.breakeven&&favorable>=v.breakeven*p.risk)p.stop=long?Math.max(p.stop,p.entry):Math.min(p.stop,p.entry);
+      if(v.trail){const next=b.close-p.side*v.trail*atrAt(rows,i);p.stop=long?Math.max(p.stop,next):Math.min(p.stop,next);}
+    }
+  }
+  const wins=trades.filter(x=>x.netR>0),losses=trades.filter(x=>x.netR<0),grossLoss=-losses.reduce((n,x)=>n+x.netR,0);
+  const netR=trades.reduce((n,x)=>n+x.netR,0);
+  return {family:v.family,closed:trades.length,netR,returnPct:equity-100,equity,drawdown:dd,halt,expectancy:trades.length?netR/trades.length:null,profitFactor:grossLoss?wins.reduce((n,x)=>n+x.netR,0)/grossLoss:null,trades};
+}
+function v8Score(rows,v){
+  const start=V8WARM,split=start+V8TRAIN/2,end=start+V8TRAIN;
+  const first=metrics(simulateV8(rows,start,split,v)),second=metrics(simulateV8(rows,split,end,v)),stress=metrics(simulateV8(rows,start,end,v,true));
+  return {variant:v,first,second,stress,eligible:first.closed>=3&&second.closed>=3&&first.netR>0&&second.netR>0&&stress.netR>0&&!first.halt&&!second.halt&&!stress.halt};
+}
+function v8Hold(rows,x){
+  if(!x)return null;
+  const start=V8WARM+V8TRAIN,holdout=metrics(simulateV8(rows,start,V8SPAN,x.variant)),stressHold=metrics(simulateV8(rows,start,V8SPAN,x.variant,true));
+  const training={closed:x.first.closed+x.second.closed,netR:x.first.netR+x.second.netR,halt:x.first.halt||x.second.halt};
+  return {family:x.variant.family,variant:x.variant,training,holdout,stressHold,qualified:holdout.closed>=4&&holdout.netR>0&&stressHold.netR>0&&!holdout.halt&&!stressHold.halt};
+}
+export function researchQuality(rows,tf){
+  if(!rows.length)return {bars:0,contiguous:0,gaps:0,missing:0};
+  let contiguous=1,gaps=0,missing=0;
+  for(let i=1;i<rows.length;i++){const d=rows[i].epoch-rows[i-1].epoch;if(d===tf)contiguous++;else{contiguous=1;gaps++;missing+=Math.max(0,Math.round(d/tf)-1);}}
+  return {bars:rows.length,contiguous,gaps,missing};
+}
+async function v8Rows(db,key,from,to,limit){
+  return (await db.prepare("SELECT epoch,open,high,low,close FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? AND epoch>=? AND epoch<=? ORDER BY epoch ASC LIMIT ?").bind(...key,from,to,limit).all()).results;
+}
+export async function v8Cycle(db,key,now){
+  const tf=key[2],pending=await db.prepare("SELECT * FROM quorum_cloud_trials WHERE symbol=? AND provider=? AND timeframe_seconds=? AND policy=? AND state='FROZEN' ORDER BY cutoff LIMIT 1").bind(...key,V8).first();
+  if(pending){
+    const end=pending.forward_start+(V8FORWARD-1)*tf;
+    if(now<end+tf)return "AWAITING_FORWARD_BARS";
+    const rows=await v8Rows(db,key,pending.forward_start-V8WARM*tf,end,V8WARM+V8FORWARD);
+    if(rows.length!==V8WARM+V8FORWARD||rows[0]?.epoch!==pending.forward_start-V8WARM*tf||!validWindow(rows,tf)){
+      // Allow a bounded repair grace interval before rejecting the window.
+      if(now<end+tf+3600)return "AWAITING_GAP_RECOVERY";
+      await db.batch([db.prepare("UPDATE quorum_cloud_trials SET state='GAP_REJECTED',completed_at=? WHERE id=? AND state='FROZEN'").bind(now,pending.id),discoveryEvent(db,pending.id+":gap",key,"GAP_REJECTED","V8 forward window failed continuity after recovery grace.",now)]);return "GAP_REJECTED";
+    }
+    const plan=JSON.parse(pending.plan_json),run=(a,stress=false)=>a?.qualified?simulateV8(rows,V8WARM,rows.length,a.variant,stress):null;
+    const a=run(plan.adaptive),c=run(plan.control),as=run(plan.adaptive,true),cs=run(plan.control,true);
+    const matched=!!a&&!!c&&a.closed>=5&&c.closed>=5;
+    const positive=!!a&&a.closed>=5&&a.netR>0&&as.netR>0&&!a.halt&&!as.halt;
+    const result={prospective:true,first:pending.forward_start,last:end,adaptive:a?metrics(a):null,control:c?metrics(c):null,adaptiveStress:as?metrics(as):null,controlStress:cs?metrics(cs):null,outcome:!matched?"INSUFFICIENT_EVIDENCE":a.netR>c.netR&&a.drawdown<=c.drawdown&&!a.halt?"ADAPTIVE_BETTER_WINDOW":"NO_ADAPTIVE_EDGE",candidateResult:positive?"POSITIVE_FORWARD_WINDOW":"NOT_QUALIFIED_OR_NEGATIVE",costModel:"V8_HYPOTHETICAL_0.10_ATR_STRESS_0.25_ATR_PLUS_SLIPPAGE",notBrokerCertified:true};
+    const writes=[];
+    for(const [arm,r] of [["adaptive",a],["control",c]])if(r)for(let j=0;j<r.trades.length;j+=8){const group=r.trades.slice(j,j+8);writes.push(db.prepare("INSERT OR IGNORE INTO quorum_cloud_paper(trial_id,arm,epoch,evidence_json) VALUES "+group.map(()=>"(?,?,?,?)").join(",")).bind(...group.flatMap(t=>[pending.id,arm,t.epoch,JSON.stringify(t)])));}
+    writes.push(db.prepare("UPDATE quorum_cloud_trials SET state='COMPLETED',result_json=?,completed_at=? WHERE id=? AND state='FROZEN'").bind(JSON.stringify(result),now,pending.id),discoveryEvent(db,pending.id+":completed",key,positive?"POSITIVE_FORWARD_WINDOW":"FORWARD_COMPLETED",result.outcome+" | "+result.candidateResult+" | stress comparison; not certification",now));
+    await db.batch(writes);return "FORWARD_WINDOW_COMPLETED";
+  }
+  const job=await db.prepare("SELECT * FROM quorum_v8_jobs WHERE symbol=? AND provider=? AND timeframe_seconds=? AND state='RUNNING' ORDER BY cutoff LIMIT 1").bind(...key).first();
+  if(job){
+    const rows=await v8Rows(db,key,job.cutoff-(V8SPAN-1)*tf,job.cutoff,V8SPAN);
+    if(rows.length!==V8SPAN||!validWindow(rows,tf)){await db.prepare("UPDATE quorum_v8_jobs SET state='DATA_REJECTED',updated_at=? WHERE id=?").bind(now,job.id).run();return "JOB_DATA_REJECTED";}
+    // Frozen training snapshot: revision conflicts cannot silently change candidate results.
+    if(JSON.stringify(rows)!==job.snapshot_json){await db.prepare("UPDATE quorum_v8_jobs SET state='DATA_REJECTED',updated_at=? WHERE id=?").bind(now,job.id).run();return "JOB_SNAPSHOT_CHANGED";}
+    const variants=JSON.parse(job.variants_json),scores=JSON.parse(job.scores_json);
+    if(scores.length<variants.length){
+      const score=v8Score(rows,variants[scores.length]);scores.push(score);
+      await db.prepare("UPDATE quorum_v8_jobs SET scores_json=?,updated_at=? WHERE id=? AND scores_json=?").bind(JSON.stringify(scores),now,job.id,job.scores_json).run();return "DISCOVERY_BATCH_"+scores.length+"_OF_"+variants.length;
+    }
+    const history=(await db.prepare("SELECT plan_json,result_json FROM quorum_cloud_trials WHERE symbol=? AND provider=? AND timeframe_seconds=? AND policy=? AND state='COMPLETED' AND completed_at<? ORDER BY cutoff DESC LIMIT 12").bind(...key,V8,rows[V8WARM].epoch).all()).results;
+    const priors=history.flatMap(x=>{const p=JSON.parse(x.plan_json),r=JSON.parse(x.result_json);return p.adaptive?.variant?.id&&r.adaptive?.closed>=5?[{id:p.adaptive.variant.id,score:r.adaptive.netR/r.adaptive.closed}]:[]});
+    const rank=(a,adaptive)=>a.filter(x=>x.eligible).sort((x,y)=>{const points=z=>z.first.netR+z.second.netR+(adaptive?priors.filter(p=>p.id===z.variant.id).reduce((n,p)=>n+Math.max(-1,Math.min(1,p.score)),0)/(4+priors.length):0);return points(y)-points(x)||x.variant.id.localeCompare(y.variant.id)});
+    const adaptive=v8Hold(rows,rank(scores.slice(),true)[0]),control=v8Hold(rows,rank(scores.slice(0,3),false)[0]);
+    const plan={policy:V8,adaptive,control,adaptiveQualified:!!adaptive?.qualified,controlQualified:!!control?.qualified,tested:scores.map(x=>({variant:x.variant,training:{closed:x.first.closed+x.second.closed,netR:x.first.netR+x.second.netR,drawdown:Math.max(x.first.drawdown,x.second.drawdown),halt:x.first.halt||x.second.halt},walkForward:[x.first,x.second],stress:x.stress})),forwardBars:V8FORWARD,regime:regimeAt(rows,rows.length-1)};
+    const state=plan.adaptiveQualified||plan.controlQualified?"FROZEN":"HISTORICAL_REJECTED",forward=Math.max(job.cutoff+tf,Math.ceil(now/tf)*tf);
+    const writes=variants.map(v=>db.prepare("INSERT OR IGNORE INTO quorum_strategy_registry(symbol,provider,timeframe_seconds,strategy_id,definition_json,created_at) VALUES (?,?,?,?,?,?)").bind(...key,v.id,JSON.stringify(v),now));
+    writes.push(db.prepare("INSERT OR IGNORE INTO quorum_cloud_trials(id,symbol,provider,timeframe_seconds,policy,cutoff,created_at,forward_start,state,plan_json,completed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)").bind(job.id,...key,V8,job.cutoff,now,forward,state,JSON.stringify(plan),state==="HISTORICAL_REJECTED"?now:null),db.prepare("UPDATE quorum_v8_jobs SET state='FINISHED',updated_at=? WHERE id=?").bind(now,job.id),discoveryEvent(db,job.id+":decision",key,state==="FROZEN"?"CANDIDATE_FROZEN":"HISTORICAL_REJECTED","V8 two chronological training slices, separate holdout and cost stress; "+state,now));
+    if(plan.adaptiveQualified&&allowedProvider(key[0],key[2],key[1])){const prev=await db.prepare("SELECT account_json FROM quorum_shadow_accounts WHERE symbol=? AND timeframe_seconds=? AND state='COMPLETED' ORDER BY updated_at DESC,id DESC LIMIT 1").bind(key[0],tf).first();const equity=prev?JSON.parse(prev.account_json).equity:25;if(equity>0)writes.push(db.prepare("INSERT OR IGNORE INTO quorum_shadow_accounts(id,symbol,provider,timeframe_seconds,strategy_json,forward_start,next_epoch,state,account_json,created_at,updated_at) SELECT ?,?,?,?,?,?,?,'ACTIVE',?,?,? WHERE NOT EXISTS (SELECT 1 FROM quorum_shadow_accounts WHERE symbol=? AND timeframe_seconds=? AND state IN ('ACTIVE','GAP_SUSPENDED'))").bind(job.id,...key,JSON.stringify(plan.adaptive.variant),forward,forward,JSON.stringify({...initialShadow(),equity,peak:equity,dayStart:equity}),now,now,key[0],key[2]));}
+    await db.batch(writes);return state==="FROZEN"?"TRIAL_FROZEN":"HISTORICAL_REJECTED";
+  }
+  const all=(await db.prepare("SELECT epoch,open,high,low,close FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? AND epoch<=? ORDER BY epoch DESC LIMIT 136").bind(...key,now-tf).all()).results.reverse();
+  if(all.length!==V8SPAN||!validWindow(all,tf))return "AWAITING_V8_HISTORY";
+  const cutoff=all.at(-1).epoch;
+  const previous=await db.prepare("SELECT cutoff,forward_start,state,policy FROM quorum_cloud_trials WHERE symbol=? AND provider=? AND timeframe_seconds=? ORDER BY cutoff DESC LIMIT 1").bind(...key).first();
+  if(previous&&cutoff<Math.max(previous.cutoff+V8FORWARD*tf,previous.state==="HISTORICAL_REJECTED"?0:previous.forward_start+((previous.policy===V8?V8FORWARD:24)-1)*tf))return "AWAITING_NEXT_WINDOW";
+  const id=[...key,V8,cutoff].join(":"),variants=v8Variants(key[0],tf,Math.floor(cutoff/(V8FORWARD*tf)));
+  await db.prepare("INSERT OR IGNORE INTO quorum_v8_jobs(id,symbol,provider,timeframe_seconds,cutoff,state,variants_json,snapshot_json,scores_json,created_at,updated_at) VALUES (?,?,?,?,?,'RUNNING',?,?, '[]',?,?)").bind(id,...key,cutoff,JSON.stringify(variants),JSON.stringify(all),now,now).run();return "DISCOVERY_JOB_STARTED";
+}
+
+
+export function v8Leaderboard(trials){
+  const records=new Map();
+  const ordered=trials.slice().sort((a,b)=>a.forward_start-b.forward_start);
+  for(const t of ordered){
+    if(t.state!=="COMPLETED"||t.policy!==V8)continue;
+    let p,r;try{p=JSON.parse(t.plan_json);r=JSON.parse(t.result_json)}catch{continue;}
+    const seen=new Set();
+    for(const arm of ["adaptive","control"]){
+      const id=p[arm]?.variant?.id,a=r[arm],stress=r[arm+"Stress"];
+      if(!id||!a||!stress||seen.has(id)||!r.prospective||!Number.isSafeInteger(r.first)||!Number.isSafeInteger(r.last)||r.first!==t.forward_start||r.last<r.first||!Number.isFinite(a.netR)||!Number.isFinite(stress.netR)||!Number.isFinite(a.drawdown)||!Number.isFinite(stress.drawdown)||!Number.isInteger(a.closed)||a.closed<0)continue;
+      seen.add(id);
+      const x=records.get(id)||{id,family:p[arm].variant.family,windows:0,trades:0,positiveWindows:0,netR:0,stressNetR:0,maxDrawdown:0,maxStressDrawdown:0,lastEnd:0,consecutiveFailures:0};
+      if(r.first<=x.lastEnd)continue;
+      x.windows++;x.trades+=a.closed;x.netR+=a.netR;x.stressNetR+=stress.netR;x.maxDrawdown=Math.max(x.maxDrawdown,a.drawdown);x.maxStressDrawdown=Math.max(x.maxStressDrawdown,stress.drawdown);x.lastEnd=r.last;
+      const positive=a.closed>=5&&a.netR>0&&stress.netR>0&&!a.halt&&!stress.halt;
+      x.positiveWindows+=positive?1:0;x.consecutiveFailures=positive?0:x.consecutiveFailures+1;
+      records.set(id,x);
+    }
+  }
+  return [...records.values()].map(x=>({...x,status:x.consecutiveFailures>=3?"REVIEW_REQUIRED":x.windows>=5&&x.trades>=50&&x.positiveWindows/x.windows>=.6&&x.netR>0&&x.stressNetR>0&&x.maxStressDrawdown<.10?"RESEARCH_REVIEW_ELIGIBLE":"INSUFFICIENT_EVIDENCE",expectancy:x.trades?x.netR/x.trades:null})).sort((a,b)=>b.windows-a.windows||b.stressNetR-a.stressNetR||a.id.localeCompare(b.id));
+}
+export function compareTimeframes(m5,m15){
+  const map=new Map(m5.map(b=>[b.epoch,b]));
+  let matched=0,mismatch=0,unmatched=0;
+  for(const b of m15){const rows=[map.get(b.epoch),map.get(b.epoch+300),map.get(b.epoch+600)];if(rows.some(r=>!r)){unmatched++;continue;}
+    matched++;
+    const aggregate=[rows[0].open,Math.max(...rows.map(r=>r.high)),Math.min(...rows.map(r=>r.low)),rows[2].close];
+    if([b.open,b.high,b.low,b.close].some((v,i)=>Math.abs(v-aggregate[i])>Math.max(1e-8,Math.abs(v)*1e-8)))mismatch++;
+  }
+  return {matched,mismatch,unmatched,status:matched===0?"INSUFFICIENT_OVERLAP":mismatch?"DIFFERENCES_RECORDED":"MATCHED_SAMPLE"};
+}
+
+
+/* V9: provider calendar evidence, prospective shadow book and research audit.
+ * Existing research-v3 cohorts retain their frozen simulator and result schema.
+ */
+export function parseCalendar(payload,date){
+  if(payload?.error||payload?.msg_type!=="trading_times"||payload.req_id!==1||payload.echo_req?.trading_times!==date||!Array.isArray(payload.trading_times?.markets))throw Error("CALENDAR_RESPONSE_INVALID");
+  const result=[];
+  for(const market of payload.trading_times.markets)for(const sub of market.submarkets||[])for(const entry of sub.symbols||[]){
+    const symbol=Object.keys(DERIV).find(k=>DERIV[k]===(entry.underlying_symbol??entry.symbol));
+    if(!symbol)continue;
+    const opens=entry.times?.open,closes=entry.times?.close;
+    if(!Array.isArray(opens)||!Array.isArray(closes)||opens.length!==closes.length||opens.length>12||!opens.every(x=>typeof x==="string"&&/^(?:[01]\d|2[0-4]):[0-5]\d(?::[0-5]\d)?$/.test(x))||!closes.every(x=>typeof x==="string"&&/^(?:[01]\d|2[0-4]):[0-5]\d(?::[0-5]\d)?$/.test(x)))continue;
+    result.push({symbol,date,opens,closes,tradingDays:Array.isArray(entry.trading_days)?entry.trading_days:[],events:Array.isArray(entry.events)?entry.events.slice(0,12):[]});
+  }
+  if(!result.length)throw Error("CALENDAR_NO_FOCUS_SYMBOLS");
+  return result;
+}
+async function collectCalendar(env,now){
+  const db=env.RESEARCH_DB,date=new Date(now*1000).toISOString().slice(0,10),worker="cloud-session-calendar";
+  const save=status=>db.prepare("INSERT INTO quorum_workers(worker_id,worker_type,status,heartbeat_at) VALUES (?,'SESSION_CALENDAR',?,?) ON CONFLICT(worker_id) DO UPDATE SET status=excluded.status,heartbeat_at=excluded.heartbeat_at").bind(worker,status,now);
+  await save("RUNNING").run();
+  try{
+    const p=await gatewayRequest(null,300,"latest",date),rows=parseCalendar(p,date);
+    const writes=rows.map(r=>db.prepare("INSERT INTO quorum_session_calendar(symbol,provider,utc_date,evidence_json,observed_at) VALUES (?,'DERIV_PUBLIC',?,?,?) ON CONFLICT(symbol,provider,utc_date) DO UPDATE SET evidence_json=excluded.evidence_json,observed_at=excluded.observed_at").bind(r.symbol,date,JSON.stringify(r),now));
+    writes.push(save("CALENDAR_OBSERVED"));await db.batch(writes);return "CALENDAR_OBSERVED";
+  }catch(err){const msg=String(err?.message??"");const status=/^DERIV_[A-Za-z0-9_]{1,64}$/.test(msg)?msg:"CALENDAR_UNVERIFIED";await save(status).run();return {status,retryAfter:err?.retryAfter};}
+}
+// Fixed shadow slots reserve 25 units of a 100-unit book per focus stream.
+// Each slot risks <=0.5% of its own capital per entry; total modeled
+// initial-stop risk <=0.5% book if all four slots are active. Gap risk may exceed.
+export function initialShadow(){return {equity:25,peak:25,dd:0,position:null,streak:0,halt:false,day:null,dayStart:25,dayLocked:false,closed:0,netR:0};}
+export function shadowStep(state,rows,i,v,final=false){
+  const x=JSON.parse(JSON.stringify(state)),b=rows[i],day=Math.floor(b.epoch/86400),events=[];
+  if(day!==x.day){x.day=day;x.dayStart=x.equity;x.dayLocked=false;}
+  if(!x.position&&!x.halt&&!x.dayLocked){
+    const sig=v8Signal(rows,i-1,v);
+    if(sig){
+      const risk=sig.atr*v.stop,cost=.10*sig.atr,entry=b.open,stop=entry-sig.side*risk,target=entry+sig.side*risk*v.target;
+      const size=Math.min(.125/(risk+cost),.005*x.equity/(risk+cost),Math.max(0,x.equity-.97*x.dayStart)/(risk+cost),x.equity/entry);
+      if(size>0&&stop>0&&target>0){x.position={side:sig.side,entry,stop,target,risk,cost,size,remaining:size,opened:b.epoch,age:0,partial:false,realized:0,netR:0};events.push({type:"OPEN",price:entry,size});}
+    }
+  }
+  const p=x.position;
+  if(p){
+    p.age++;const long=p.side===1;
+    const close=(amount,price,type)=>{
+      const pnl=amount*(p.side*(price-p.entry)-p.cost);
+      x.equity+=pnl;p.realized+=pnl;p.netR+=pnl/(p.size*p.risk);p.remaining-=amount;events.push({type,price,size:amount,pnl});
+    };
+    const adverse=long?b.low:b.high;
+    const stopHit=long?b.low<=p.stop:b.high>=p.stop;
+    const worst=stopHit?(long?Math.min(b.open,p.stop):Math.max(b.open,p.stop)):adverse;
+    const marked=x.equity+p.remaining*(p.side*(worst-p.entry)-p.cost);
+    x.dd=Math.max(x.dd,1-marked/x.peak);
+    if(marked<=.97*x.dayStart)x.dayLocked=true;
+    if(stopHit)close(p.remaining,long?Math.min(b.open,p.stop):Math.max(b.open,p.stop),"STOP");
+    else{
+      const first=p.entry+p.side*p.risk;
+      if(!p.partial&&v.target>1&&(long?b.high>=first:b.low<=first)){close(p.size*.5,first,"PARTIAL_1R");p.partial=true;}
+      if(p.remaining>0&&(long?b.high>=p.target:b.low<=p.target))close(p.remaining,p.target,"TARGET");
+      else if(p.remaining>0&&(final||p.age>=v.maxBars||x.dayLocked||x.dd>=.10))close(p.remaining,b.close,final?"WINDOW_END":x.dayLocked||x.dd>=.10?"RISK_EXIT":"TIME_EXIT");
+    }
+    if(p.remaining<=1e-12){x.closed++;x.netR+=p.netR;x.streak=p.realized<0?x.streak+1:0;x.position=null;}
+    else{
+      if(p.partial)p.stop=long?Math.max(p.stop,p.entry):Math.min(p.stop,p.entry);
+      if(v.trail){const next=b.close-p.side*v.trail*atrAt(rows,i);p.stop=long?Math.max(p.stop,next):Math.min(p.stop,next);}
+    }
+    x.peak=Math.max(x.peak,x.equity);x.dd=Math.max(x.dd,1-x.equity/x.peak);
+    if(x.equity<=.97*x.dayStart)x.dayLocked=true;
+    if(x.dd>=.10||x.streak>=4||x.equity<=0)x.halt=true;
+  }
+  return {state:x,events,epoch:b.epoch};
+}
+// Separate prospective experiment: starts only after registration. No retroactive
+// paper trades on already known candles. One atomic bar per scheduled step.
+export async function shadowCycle(db,key,now){
+  const tf=key[2],row=await db.prepare("SELECT * FROM quorum_shadow_accounts WHERE symbol=? AND provider=? AND timeframe_seconds=? AND state IN ('ACTIVE','GAP_SUSPENDED') ORDER BY created_at LIMIT 1").bind(...key).first();
+  if(!row)return "SHADOW_AWAITING_FUTURE_TRIAL";
+  if(now<row.next_epoch+tf)return "SHADOW_AWAITING_BAR";
+  const strategy=JSON.parse(row.strategy_json),isV12=strategy.policy===V12.V12_POLICY,warm=isV12?V12.WARM:V8WARM;
+  const bars=await v8Rows(db,key,row.next_epoch-warm*tf,row.next_epoch,warm+1);
+  if(bars.length!==warm+1||bars[0]?.epoch!==row.next_epoch-warm*tf||!validWindow(bars,tf)){
+    if(now<row.next_epoch+tf+3600)return "SHADOW_AWAITING_REPAIR";
+    await db.prepare("UPDATE quorum_shadow_accounts SET state='GAP_SUSPENDED',updated_at=? WHERE id=? AND next_epoch=?").bind(now,row.id,row.next_epoch).run();return "SHADOW_GAP_SUSPENDED";
+  }
+  const final=row.next_epoch>=row.forward_start+((isV12?V12.FORWARD:V8FORWARD)-1)*tf,step=isV12?Accept.bookStep(JSON.parse(row.account_json),bars,warm,strategy,tf,final):shadowStep(JSON.parse(row.account_json),bars,warm,strategy,final);
+  await db.batch([db.prepare("INSERT OR IGNORE INTO quorum_shadow_bars(account_id,epoch,evidence_json) VALUES (?,?,?)").bind(row.id,row.next_epoch,JSON.stringify(step)),db.prepare("UPDATE quorum_shadow_accounts SET next_epoch=?,state=?,account_json=?,updated_at=? WHERE id=? AND next_epoch=?").bind(row.next_epoch+tf,final?"COMPLETED":"ACTIVE",JSON.stringify(step.state),now,row.id,row.next_epoch)]);
+  return final?"SHADOW_COMPLETED":"SHADOW_BAR_STORED";
+}
+// Descriptive uncertainty over non-overlapping cohort returns (not an IID trade
+// sample). Bonferroni screen uses number of tested variants, not winners alone.
+// No significance or certification claim for tiny or serially dependent samples.
+async function persistLifecycle(db,key,trialId,now){
+  const evidence=(await db.prepare("SELECT policy,state,forward_start,plan_json,result_json FROM quorum_cloud_trials WHERE symbol=? AND provider=? AND timeframe_seconds=? AND policy=? AND state='COMPLETED' ORDER BY cutoff DESC LIMIT 100").bind(...key,V8).all()).results;
+  const changes=v8Leaderboard(evidence),writes=[];
+  for(const x of changes){
+    const prev=await db.prepare("SELECT status FROM quorum_strategy_lifecycle WHERE symbol=? AND provider=? AND timeframe_seconds=? AND strategy_id=?").bind(...key,x.id).first();
+    writes.push(db.prepare("INSERT INTO quorum_strategy_lifecycle(symbol,provider,timeframe_seconds,strategy_id,status,evidence_json,updated_at) VALUES (?,?,?,?,?,?,?) ON CONFLICT(symbol,provider,timeframe_seconds,strategy_id) DO UPDATE SET status=excluded.status,evidence_json=excluded.evidence_json,updated_at=excluded.updated_at").bind(...key,x.id,x.status,JSON.stringify(x),now));
+    if(prev?.status!==x.status)writes.push(discoveryEvent(db,trialId+":"+x.id+":"+x.status,key,"STRATEGY_"+x.status,x.id+" | "+x.windows+" independent windows | review only",now));
+  }
+  writes.push(db.prepare("INSERT OR IGNORE INTO quorum_lifecycle_checkpoints(trial_id,processed_at) VALUES (?,?)").bind(trialId,now));
+  await db.batch(writes);return "STRATEGY_LIFECYCLE_UPDATED";
+}
+export function statisticalAudit(returns,tested){
+  const xs=returns.filter(Number.isFinite),n=xs.length,m=Math.max(1,tested|0);
+  if(n<20)return {n,tested:m,status:"INSUFFICIENT_WINDOWS"};
+  const mean=avg(xs),sd=Math.sqrt(xs.reduce((a,b)=>a+(b-mean)**2,0)/(n-1)),se=sd/Math.sqrt(n);
+  // Hoeffding on bounded sign outcomes: conservative under independent windows,
+  // independence itself is not established by this calculation.
+  const positive=xs.filter(v=>v>0).length/n,bound=Math.max(0,positive-Math.sqrt(Math.log(m/.05)/(2*n)));
+  return {n,tested:m,mean,descriptiveSE:se,positiveFraction:positive,adjustedSignLower:bound,status:"DESCRIPTIVE_ONLY_DEPENDENCE_UNVERIFIED"};
+}
+async function dashboardData(db,url){
+  const symbol=url.searchParams.get("symbol")||"STEP_INDEX",tf=Number(url.searchParams.get("tf")||300),provider=url.searchParams.get("provider")||"DERIV_PUBLIC";
+  if(!allowedProvider(symbol,tf,provider))throw Error("INVALID_STREAM");
+  const key=[symbol,provider,tf];
+  const [streams,workers,candles,trials,paper,events,registry,discoveries,jobs,evidence,cross,calendar,shadow,gateway,comparison,v12jobs,coverage,history,book]=await Promise.all([
+    db.prepare(`SELECT m.symbol,m.provider,m.timeframe_seconds,m.enabled,c.status,c.last_candle_epoch,c.last_attempt_at,c.last_success_at,c.failure_count,
+      (SELECT COUNT(*) FROM quorum_candles b WHERE b.symbol=m.symbol AND b.provider=m.provider AND b.timeframe_seconds=m.timeframe_seconds) AS candle_count,
+      (SELECT close FROM quorum_candles b WHERE b.symbol=m.symbol AND b.provider=m.provider AND b.timeframe_seconds=m.timeframe_seconds ORDER BY epoch DESC LIMIT 1) AS last_close,
+      (SELECT close FROM quorum_candles b WHERE b.symbol=m.symbol AND b.provider=m.provider AND b.timeframe_seconds=m.timeframe_seconds ORDER BY epoch DESC LIMIT 1 OFFSET 1) AS previous_close
+      FROM quorum_markets m LEFT JOIN quorum_collectors c ON c.symbol=m.symbol AND c.provider=m.provider AND c.timeframe_seconds=m.timeframe_seconds WHERE m.provider IN ('DERIV_PUBLIC','BIQUOTE_AGGREGATE','DERIV_CTRADER_DEMO') AND m.enabled=1 AND ((m.symbol IN ('STEP_INDEX','US30') AND m.timeframe_seconds=300) OR (m.symbol='XAUUSD' AND m.timeframe_seconds IN (300,900))) ORDER BY m.provider,m.symbol,m.timeframe_seconds`).all(),
+    db.prepare("SELECT worker_id,status,heartbeat_at FROM quorum_workers LIMIT 32").all(),
+    db.prepare("SELECT epoch,open,high,low,close FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? ORDER BY epoch DESC LIMIT 180").bind(...key).all(),
+    db.prepare("SELECT id,state,cutoff,created_at,forward_start,completed_at,plan_json,result_json FROM quorum_cloud_trials WHERE symbol=? AND provider=? AND timeframe_seconds=? ORDER BY cutoff DESC LIMIT 12").bind(...key).all(),
+    db.prepare("SELECT p.trial_id,p.arm,p.epoch,p.evidence_json FROM quorum_cloud_paper p JOIN quorum_cloud_trials t ON t.id=p.trial_id WHERE t.symbol=? AND t.provider=? AND t.timeframe_seconds=? ORDER BY p.epoch DESC LIMIT 48").bind(...key).all(),
+    db.prepare("SELECT event_type,component,severity,message,created_at FROM quorum_system_events ORDER BY id DESC LIMIT 20").all(),
+    db.prepare("SELECT strategy_id,definition_json,created_at FROM quorum_strategy_registry WHERE symbol=? AND provider=? AND timeframe_seconds=? ORDER BY created_at DESC,strategy_id LIMIT 24").bind(...key).all(),
+    db.prepare("SELECT event_type,message,created_at FROM quorum_discovery_events WHERE symbol=? AND provider=? AND timeframe_seconds=? ORDER BY created_at DESC LIMIT 30").bind(...key).all(),
+    db.prepare("SELECT id,state,cutoff,created_at,updated_at,variants_json,scores_json FROM quorum_v8_jobs WHERE symbol=? AND provider=? AND timeframe_seconds=? ORDER BY cutoff DESC LIMIT 12").bind(...key).all(),
+    db.prepare("SELECT policy,state,forward_start,plan_json,result_json FROM quorum_cloud_trials WHERE symbol=? AND provider=? AND timeframe_seconds=? AND policy=? AND state='COMPLETED' ORDER BY cutoff DESC LIMIT 100").bind(...key,V8).all(),
+    db.prepare("SELECT epoch,open,high,low,close FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? ORDER BY epoch DESC LIMIT 180").bind(symbol,provider,tf===300?900:300).all(),
+    db.prepare("SELECT utc_date,evidence_json,observed_at FROM quorum_session_calendar WHERE symbol=? AND provider=? ORDER BY utc_date DESC LIMIT 3").bind(symbol,provider).all(),
+    db.prepare("SELECT id,state,forward_start,next_epoch,account_json,updated_at FROM quorum_shadow_accounts WHERE symbol=? AND provider=? AND timeframe_seconds=? ORDER BY created_at DESC LIMIT 12").bind(...key).all(),
+    db.prepare("SELECT provider,status,reason,failures,next_probe_at,updated_at FROM quorum_provider_gateway WHERE provider=?").bind(provider).all(),
+    db.prepare("SELECT epoch,open,high,low,close FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? ORDER BY epoch DESC LIMIT 180").bind(symbol,provider==="DERIV_PUBLIC"?ALT:"DERIV_PUBLIC",tf).all(),
+    db.prepare("SELECT id,state,cutoff,forward_start,updated_at,scores_json,decision_json,hypotheses_json FROM quorum_v12_jobs WHERE symbol=? AND provider=? AND timeframe_seconds=? ORDER BY cutoff DESC LIMIT 100").bind(...key).all(),
+    db.prepare("SELECT COUNT(*) n,MIN(epoch) first,MAX(epoch) last FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=?").bind(...key).all(),
+    db.prepare("SELECT next_end,status,updated_at,pages FROM quorum_v12_history WHERE symbol=? AND provider=? AND timeframe_seconds=?").bind(...key).all(),
+    db.prepare("SELECT symbol,provider,timeframe_seconds,state,account_json FROM (SELECT symbol,provider,timeframe_seconds,state,account_json,ROW_NUMBER() OVER(PARTITION BY symbol,timeframe_seconds ORDER BY CASE WHEN state IN ('ACTIVE','GAP_SUSPENDED') THEN 0 ELSE 1 END,updated_at DESC,id DESC) rn FROM quorum_shadow_accounts) WHERE rn=1 LIMIT 4").all()
+  ]);
+  const rows=candles.results.reverse();
+  let rules={state:[],signals:[],available:false};
+  try{
+    const [rs,sg]=await Promise.all([
+      db.prepare("SELECT symbol,provider,timeframe_seconds,rule,bars,gap_count,last_epoch,status,last_signal_epoch,evaluated_at FROM quorum_rule_state ORDER BY symbol,provider,timeframe_seconds").all(),
+      db.prepare("SELECT symbol,provider,timeframe_seconds,rule,epoch,side,source,entry,stop,tp1,tp1_share,trail_mult FROM quorum_rule_signals ORDER BY epoch DESC LIMIT 20").all()]);
+    rules={state:rs.results,signals:sg.results,available:true};
+  }catch{rules.available=false;}
+  return {rules,streams:streams.results,workers:workers.results,candles:rows,trials:trials.results,paper:paper.results,events:events.results,registry:registry.results,discoveries:discoveries.results,jobs:jobs.results,provider,v12:{policy:V12.V12_POLICY,review:Accept.reviewEvidence(v12jobs.results,tf),jobs:v12jobs.results.slice(0,6).map(j=>({...j,scores_json:undefined,hypotheses_json:undefined,progress:JSON.parse(j.scores_json).done.length,phase:JSON.parse(j.scores_json).parts.length,decision_json:j.decision_json?JSON.stringify(Object.fromEntries(Object.entries(JSON.parse(j.decision_json)).filter(([k])=>k!=="forwardSnapshot"))):null})),coverage:V12.coverageStats(coverage.results[0],tf,Math.floor(Date.now()/1000)),history:history.results[0]??null,portfolio:Accept.portfolioSummary(book.results),regime:rows.length>=66&&V12.validSample(rows.slice(-66),tf)?V12.features(rows,rows.length-1):null,m15:symbol==="XAUUSD"&&tf===300?V12.confirmedM15(rows,rows.length-1):null,book:book.results.map(x=>({symbol:x.symbol,provider:x.provider,tf:x.timeframe_seconds,state:x.state,riskReserve:.125,open:!!JSON.parse(x.account_json).position,equity:JSON.parse(x.account_json).equity}))},quality:researchQuality(rows,tf),providerComparison:compareProviders(rows,comparison.results,tf),gateway:gateway.results[0]??null,calendar:calendar.results,shadow:shadow.results,statistics:statisticalAudit(evidence.results.flatMap(t=>{try{const r=JSON.parse(t.result_json);return r.adaptive?.netR!==undefined?[r.adaptive.netR]:[]}catch{return[]}}),registry.results.length),leaderboard:v8Leaderboard(evidence.results),crossTimeframe:symbol==="XAUUSD"?compareTimeframes(tf===300?rows:cross.results,tf===900?rows:cross.results):null,analysis:marketAnalysis(rows,tf),asOf:Math.floor(Date.now()/1000),policy:V8,costModel:"V8_HYPOTHETICAL_0.10_ATR_STRESS_0.25_ATR_PLUS_SLIPPAGE",trading_enabled:false};
+}
+
+export function marketAnalysis(rows,tf){
+  if(!rows.length)return {status:"NO_DATA",contiguous:0};
+  let start=rows.length-1;
+  while(start>0&&rows[start].epoch-rows[start-1].epoch===tf)start--;
+  const bars=rows.slice(start);
+  if(bars.length<21||!validWindow(bars,tf))return {status:"INSUFFICIENT_CONTIGUOUS_HISTORY",contiguous:bars.length};
+  const i=bars.length-1,close=bars[i].close,ma8=avg(bars.slice(-8).map(x=>x.close)),ma21=avg(bars.slice(-21).map(x=>x.close));
+  const prior=bars.slice(-21,-1);
+  return {status:"MEASURED_CLOSED_BARS",contiguous:bars.length,close,ma8,ma21,atr14:atrAt(bars,i),support:Math.min(...prior.map(x=>x.low)),resistance:Math.max(...prior.map(x=>x.high)),regime:regimeAt(bars,i),alignment:ma8>ma21?"BULLISH":ma8<ma21?"BEARISH":"MIXED",families:FAMILIES.map(f=>({family:f,observation:signalAt(bars,i,f)?.side===1?"LONG_CONDITION":signalAt(bars,i,f)?.side===-1?"SHORT_CONDITION":"NO_CONDITION"}))};
+}
+
+const DASHBOARD = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Quorum AI | Research Cloud</title><style>\n:root{color-scheme:dark;--bg:#0b1220;--panel:#131f31;--border:#283a52;--muted:#a8b9cf;--teal:#55dfc4;--gold:#f4c77b;--red:#ff8d93}*{box-sizing:border-box}body{margin:0;color:#edf4ff;background:var(--bg);font:14px system-ui,sans-serif}button,select,input{font:inherit;color:inherit;background:#182a40;border:1px solid var(--border);border-radius:8px;padding:9px 12px}button{cursor:pointer}button:hover,button[aria-current=true]{border-color:var(--teal);color:var(--teal)}button:focus-visible,select:focus-visible,input:focus-visible,a:focus-visible{outline:2px solid var(--teal)}button:disabled{opacity:.5;cursor:default}a{color:var(--teal)}.shell{display:grid;grid-template-columns:226px minmax(0,1fr);min-height:100vh}aside{padding:26px 18px;border-right:1px solid var(--border);background:#0e1828}aside .brand{font-weight:850;font-size:24px;letter-spacing:.11em}.brand b{color:var(--teal)}small,.muted{color:var(--muted)}nav{display:grid;gap:8px;margin:34px 0}nav button{text-align:left;border-color:transparent;background:transparent;color:var(--muted)}nav button[aria-current=true]{background:#17343c;border-color:#2a5660}main{width:100%;max-width:1580px;margin:0 auto;padding:26px}header,.toolbar,.sectionhead{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}h1{font-size:clamp(25px,3vw,34px);margin:4px 0}h2{font-size:19px;margin:0 0 14px}h3{font-size:16px;margin:0 0 9px}.eyebrow{color:var(--teal);font-size:11px;letter-spacing:.13em;text-transform:uppercase}.chip{font-size:12px;color:var(--teal);border:1px solid #36535b;border-radius:30px;padding:7px 12px}.cards,.metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:20px 0}.market,.panel{background:var(--panel);border:1px solid var(--border);border-radius:14px;padding:18px;min-width:0}.market{text-align:left;width:100%}.market.selected{border-color:var(--teal)}.value{font-size:24px;font-weight:750;font-variant-numeric:tabular-nums;margin:7px 0;overflow-wrap:anywhere}.market small{display:block}.good{color:var(--teal)}.warn{color:var(--gold)}.bad{color:var(--red)}.grid{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:14px}.duo{display:grid;grid-template-columns:1fr 1fr;gap:14px}.stack{display:grid;gap:14px}.page[hidden]{display:none!important}.toolbar{margin:16px 0}.chart{min-height:200px;background:#0d1727;border:1px solid var(--border);border-radius:10px;overflow:hidden;position:relative}.chart svg{display:block;width:100%;height:auto;min-height:180px}.legend{display:flex;gap:14px;flex-wrap:wrap;margin:10px 0}.legend span{font-size:12px;color:var(--muted)}.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--teal);margin-right:5px}.statusline{font-size:12px;margin:8px 0;overflow-wrap:anywhere}.tablewrap{overflow:auto}table{border-collapse:collapse;width:100%;font-size:13px;text-align:left}th,td{border-bottom:1px solid var(--border);padding:10px 9px;vertical-align:top;overflow-wrap:anywhere}th{color:var(--muted);font-size:11px;letter-spacing:.04em;white-space:nowrap}td.num{font-variant-numeric:tabular-nums;text-align:right}.row{display:flex;justify-content:space-between;gap:12px;border-bottom:1px solid var(--border);padding:10px 0}.row:last-child{border:0}.row strong{text-align:right;overflow-wrap:anywhere}.notice{padding:13px;border:1px solid #475236;background:#24291e;border-radius:10px;color:#f2d69c}.empty{padding:24px;text-align:center;color:var(--muted)}.range{width:140px;padding:0}.controls{display:flex;align-items:center;gap:10px;flex-wrap:wrap}footer{margin-top:22px;color:var(--muted);font-size:12px}.sectionhead{margin-bottom:16px}progress{width:100%;accent-color:var(--teal)}@media(max-width:1100px){.shell{grid-template-columns:180px minmax(0,1fr)}main{padding:20px}.cards,.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.grid{grid-template-columns:1fr}}@media(max-width:680px){.shell{display:block}aside{padding:14px}nav{display:flex;overflow:auto;margin:12px 0 0;white-space:nowrap}nav button{padding:8px}main{padding:14px}.duo{grid-template-columns:1fr}.panel,.market{padding:13px}.value{font-size:21px}th,td{padding:8px}}\n</style></head><body><div class=\"shell\"><aside><div class=\"brand\">QUORUM <b>AI</b></div><small>Autonomous market research</small><nav id=\"nav\" aria-label=\"Workspace\"></nav><small>Private owner workspace<br>Research only · no real orders</small></aside><main><header><div><div class=\"eyebrow\">Independent cloud research</div><h1 id=\"heading\">Research overview</h1><div class=\"muted\" id=\"subheading\">Three instruments · source-separated market research</div></div><span class=\"chip\">REAL ORDERS DISABLED</span></header><div class=\"toolbar\"><div class=\"controls\"><label for=\"stream\">Research stream</label><select id=\"stream\"><option value=\"STEP_INDEX:300\">Step Index M5 · Deriv</option><option value=\"XAUUSD:300\">XAUUSD M5 · Deriv</option><option value=\"XAUUSD:900\">XAUUSD M15 · Deriv</option><option value=\"US30:300\">US30 M5 · Deriv</option><option value=\"XAUUSD:300:BIQUOTE_AGGREGATE\">XAUUSD M5 · biquote</option><option value=\"XAUUSD:900:BIQUOTE_AGGREGATE\">XAUUSD M15 · biquote</option><option value=\"US30:300:BIQUOTE_AGGREGATE\">US30 M5 · biquote</option><option value=\"STEP_INDEX:300:DERIV_CTRADER_DEMO\">Step Index M5 · cTrader (setup)</option></select></div><div class=\"controls\"><span id=\"sync\" class=\"muted\" role=\"status\">Connecting securely…</span><button id=\"refresh\">Refresh</button><a href=\"/cdn-cgi/access/logout\">Sign out</a></div></div><div id=\"error\" role=\"alert\" class=\"notice\" hidden></div><section class=\"cards\" id=\"marketCards\" aria-label=\"Market streams\"></section>\n<section id=\"page-overview\" class=\"page stack\"><div class=\"metrics\" id=\"overviewMetrics\"></div><div class=\"grid\"><article class=\"panel\"><div class=\"eyebrow\">Market workspace</div><h2>Closed candle chart</h2><div id=\"chartOverview\" class=\"chart\"></div><div id=\"ohlcOverview\" class=\"statusline muted\"></div><div class=\"legend\"><span><i class=\"dot\"></i>Up candle</span><span>Red · down candle</span><span>PHT · sequential stored bars</span></div></article><article class=\"panel\"><h2>Research readiness</h2><div id=\"readiness\"></div></article></div><article class=\"panel\"><h2>Stream health</h2><div id=\"overviewStreams\"></div></article></section>\n<section id=\"page-markets\" class=\"page stack\" hidden><article class=\"panel\"><div class=\"sectionhead\"><h2>Price action</h2><div class=\"controls\"><label for=\"bars\">Visible bars</label><select id=\"bars\"><option>30</option><option>60</option><option selected>120</option></select><label for=\"offset\">Scroll back</label><input id=\"offset\" class=\"range\" type=\"range\" min=\"0\" max=\"0\" value=\"0\"></div></div><div id=\"chartMarket\" class=\"chart\"></div><p id=\"ohlcMarket\" class=\"statusline muted\"></p><small>Hover or select a candle for OHLC. Time axis in Manila; gaps are not filled with invented candles.</small></article><article class=\"panel\"><h2>V12 historical coverage</h2><div id=\"v12Coverage\"></div><small>Observed calendar span is not proof of continuous coverage. Targets: 30, 90 and 365 days.</small></article><article class=\"panel\"><h2>V12 closed-bar regime intelligence</h2><div id=\"v12Regime\"></div><small>Same-source, completed M15 aggregation; no future candles used.</small></article><article class=\"panel\"><h2>Data quality · latest stored sample</h2><div id=\"quality\"></div><small>Gap counts include session closures; no exchange calendar is certified.</small></article><article class=\"panel\"><h2>Cross-timeframe data consistency · Gold</h2><div id=\"crossQuality\"></div><small>Comparison of available closed M15 bars with the three corresponding stored M5 bars; differences are diagnostic, not automatic revisions.</small></article><article class=\"panel\"><h2>Provider session calendar evidence</h2><div id=\"calendar\"></div><small>Provider observations only. Missing calendar does not imply a closure.</small></article><article class=\"panel\"><h2>Cross-provider comparison</h2><div id=\"providerCompare\"></div><small>Matched closed-bar returns only. biquote may aggregate different upstream sources. This is not proof of independent broker validation or interchangeable execution prices.</small></article><article class=\"panel\"><h2>Technical observations</h2><div id=\"analysis\"></div></article><article class=\"panel\"><h2>Latest closed candles</h2><div id=\"candlesTable\"></div></article></section>\n<section id=\"page-agents\" class=\"page stack\" hidden><article class=\"panel\"><h2>Cloud worker heartbeats</h2><div id=\"agents\"></div></article><article class=\"panel\"><h2>Deterministic research modules</h2><div id=\"modules\"></div><p class=\"muted\">These are logical modules inside the bounded Cloud Worker, not thirteen separate deployed AI agents.</p></article></section>\n<section id=\"page-strategy\" class=\"page stack\" hidden><article class=\"panel\"><h2>Real rules · XAUUSD Premium Fusion</h2><div id=\"ruleState\"></div><div id=\"ruleSignals\"></div><small>Your TradingView rules, ported and checked against the Python engine. Signals are research evidence, not trade instructions. The engine found no profitable edge for this rule on your Exness history, so treat every signal as unproven.</small></article><article class=\"panel\"><h2>Strategy family observations</h2><div id=\"families\"></div><small>Conditions are informational, not buy/sell instructions.</small></article><article class=\"panel\"><h2>Historical training and holdout</h2><div id=\"candidate\"></div></article><article class=\"panel\"><h2>Strategy registry · generated rule variants</h2><div id=\"registry\"></div><p class=\"muted\">Registered means generated and tested, not approved. Each rule ID is immutable.</p></article><article class=\"panel\"><h2>Research supervisor · resumable jobs</h2><div id=\"jobs\"></div></article><article class=\"panel\"><h2>Latest research candidates</h2><div id=\"variantTests\"></div></article><article class=\"panel\"><h2>Frozen research lineage</h2><div id=\"trialTable\"></div></article><article class=\"panel\"><h2>Discovery notifications</h2><div id=\"discoveries\"></div></article></section>\n<section id=\"page-learning\" class=\"page stack\" hidden><article class=\"panel\"><h2>Prospective learning evidence</h2><div id=\"learningSummary\"></div></article><article class=\"panel\"><h2>Statistical research audit</h2><div id=\"statistics\"></div><small>Descriptive uncertainty only; independence of returns is not established.</small></article><article class=\"panel\"><h2>V12 exploratory experiments</h2><div id=\"v12Jobs\"></div><small>Training only selects candidates. Separate holdout and future data required. No strategy is certified.</small><div id=\"v12Decision\"></div><div id=\"v12Review\"></div><div id=\"v12Curve\"></div></article><article class=\"panel\"><h2>Strategy evidence leaderboard</h2><div id=\"leaderboard\"></div><p class=\"muted\">Up to 100 recent completed V8 trials for the selected stream. Same strategy on both arms counted once per non-overlapping window. Review eligibility is a screening threshold, not certification or execution approval.</p></article><article class=\"panel\"><h2>Matched adaptive vs. static control</h2><div id=\"learningTable\"></div><p class=\"muted\">A single comparison cannot establish a learning edge. Rejected and insufficient-evidence windows are retained. No automatic strategy promotion.</p></article></section>\n<section id=\"page-portfolio\" class=\"page stack\" hidden><article class=\"panel\"><h2>Independent virtual accounts</h2><div class=\"notice\">Normalized hypothetical units, not actual USD, broker lots or live positions. Each trial/arm starts at 100. No combined portfolio return.</div><div id=\"accounts\"></div></article><article class=\"panel\"><h2>Source-aware risk reservation book</h2><div id=\"v12Portfolio\"></div><div id=\"v12Book\"></div><small>Maximum four market/timeframe slots, one source per slot, 0.125 modeled initial loss each. Gap-suspended accounts retain their slot. Price gaps may exceed reserve.</small></article><article class=\"panel\"><h2>Persistent shadow accounts · partial exits</h2><div id=\"shadow\"></div><small>Separate experiment, 25 normalized units per market/timeframe slot. Sources compete for the same slot; V12 experiments remain independent simulations. Gap suspensions retain the last known position without inventing an exit.</small></article><article class=\"panel\"><h2>Latest simulated trade evidence</h2><div id=\"paperTable\"></div></article></section>\n<section id=\"page-risk\" class=\"page stack\" hidden><article class=\"panel\"><h2>Research-only risk controls</h2><div id=\"risk\"></div></article><article class=\"panel\"><h2>Evidence limitations</h2><p>V8 base costs are 0.10 ATR per round trip; stress costs 0.25 ATR plus adverse entry/exit slippage. Stop-first OHLC simulation with multi-bar positions. Legacy trials retain one-bar rules. Costs are not broker verified. Market gaps reject forward windows. No real execution, credential intake or account connection.</p><p>Loss and drawdown gates apply to normalized accounts; they are not guarantees against real market loss.</p></article></section>\n<section id=\"page-health\" class=\"page stack\" hidden><article class=\"panel\"><h2>Cloud infrastructure</h2><div id=\"health\"></div></article><article class=\"panel\"><h2>Provider connection gateway</h2><p><a href=\"/api/ctrader/status\">cTrader authorization status (owner only)</a></p><small>cTrader collection is disabled until application approval, secure configuration and live acceptance.</small><div id=\"gateway\"></div><small>One shared connection budget; no immediate retries during a provider-wide circuit cooldown.</small></article><article class=\"panel\"><h2>Collector diagnostics</h2><div id=\"healthStreams\"></div></article><article class=\"panel\"><h2>Recent system events</h2><div id=\"events\"></div></article></section>\n<footer>Quorum AI · Private research workspace · All figures derived from stored closed candles and research evidence · No real orders</footer></main></div><script>\n'use strict';\nconst $=id=>document.getElementById(id),text=(id,v)=>$(id).textContent=v;\nconst PAGES=[['overview','Overview'],['markets','Market Data'],['agents','Research Agents'],['strategy','Strategy Lab'],['learning','Learning Evidence'],['portfolio','Virtual Portfolio'],['risk','Risk & Safety'],['health','System Health']];\nconst FOCUS=[['STEP_INDEX',300,'Step Index','DERIV_PUBLIC'],['XAUUSD',300,'XAUUSD','DERIV_PUBLIC'],['XAUUSD',900,'XAUUSD','DERIV_PUBLIC'],['US30',300,'US30','DERIV_PUBLIC'],['XAUUSD',300,'XAUUSD','BIQUOTE_AGGREGATE'],['XAUUSD',900,'XAUUSD','BIQUOTE_AGGREGATE'],['US30',300,'US30','BIQUOTE_AGGREGATE']];const sourceKey=(s,t,p)=>s+':'+t+(p&&p!=='DERIV_PUBLIC'?':'+p:'');const providerLabel=p=>p==='BIQUOTE_AGGREGATE'?'BIQUOTE · AGGREGATED':p==='DERIV_CTRADER_DEMO'?'DERIV · cTRADER DEMO':'DERIV';\nlet data=null,health=null,page='overview',generation=0,busy=false;\nconst fmt=(v,n=2)=>typeof v==='number'&&Number.isFinite(v)?v.toLocaleString('en-US',{minimumFractionDigits:n,maximumFractionDigits:n}):'—';\nconst when=e=>Number.isFinite(e)&&e>0?new Date(e*1000).toLocaleString('en-PH',{timeZone:'Asia/Manila',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}):'—';\nconst time=e=>new Date(e*1000).toLocaleTimeString('en-PH',{timeZone:'Asia/Manila',hour:'2-digit',minute:'2-digit',hour12:false});\nconst status=s=>s==='ONLINE'||s==='CONNECTED'?'good':!s?'muted':'warn';\nconst clean=s=>String(s??'—').replaceAll('_',' ');\nfunction node(tag,value,cls){const el=document.createElement(tag);if(value!==undefined)el.textContent=value;if(cls)el.className=cls;return el}\nfunction empty(id,message){$(id).replaceChildren(node('div',message,'empty'))}\nfunction table(id,cols,rows,emptyMessage='No evidence recorded yet.'){if(!rows.length){empty(id,emptyMessage);return;}const wrap=node('div',undefined,'tablewrap'),t=node('table'),thead=node('thead'),head=node('tr');cols.forEach(c=>head.append(node('th',c)));thead.append(head);t.append(thead);const body=node('tbody');rows.forEach(row=>{const tr=node('tr');row.forEach(v=>tr.append(node('td',v??'—')));body.append(tr)});t.append(body);wrap.append(t);$(id).replaceChildren(wrap)}\nfunction pairs(id,items){const wrap=node('div');items.forEach(([k,v])=>{const r=node('div',undefined,'row');r.append(node('span',k,'muted'),node('strong',v));wrap.append(r)});$(id).replaceChildren(wrap)}\nfunction metric(label,value,detail){const p=node('article',undefined,'panel');p.append(node('small',label),node('div',value,'value'),node('small',detail||''));return p}\nfunction selectStream(key){$('stream').value=key;$('offset').value=0;load()}\nfunction showPage(p){if(!PAGES.some(x=>x[0]===p))p='overview';page=p;PAGES.forEach(([id,title])=>{$('page-'+id).hidden=id!==p;const b=$('nav-'+id);b.setAttribute('aria-current',String(id===p));if(id===p)text('heading',title==='Overview'?'Research overview':title)});if(location.hash!=='#'+p)history.replaceState(null,'','#'+p);if(data)renderCharts()}\nPAGES.forEach(([id,label])=>{const b=node('button',label);b.id='nav-'+id;b.addEventListener('click',()=>showPage(id));$('nav').append(b)});\nfunction cards(){const wrap=$('marketCards');wrap.replaceChildren();FOCUS.forEach(([symbol,tf,label,provider])=>{const x=data?.streams.find(s=>s.symbol===symbol&&s.timeframe_seconds===tf&&s.provider===provider),key=sourceKey(symbol,tf,provider),b=node('button',undefined,'market'+($('stream').value===key?' selected':''));b.append(node('small',providerLabel(provider)+' · M'+tf/60),node('h3',label),node('div',fmt(x?.last_close),'value'));const change=Number.isFinite(x?.last_close)&&Number.isFinite(x?.previous_close)&&x.previous_close>0?(x.last_close/x.previous_close-1)*100:null;b.append(node('small',change===null?'No price change available':(change>=0?'+':'')+fmt(change,3)+'% vs prior stored bar',change===null?'muted':change>=0?'good':'bad'),node('small',clean(x?.status||'AWAITING DATA'),status(x?.status)),node('small',when(x?.last_candle_epoch)+' PHT · '+(x?.candle_count??'—')+' bars'));b.addEventListener('click',()=>selectStream(key));wrap.append(b)})}\nfunction chart(id,ohlc,rows,limit,offset){const host=$(id);host.replaceChildren();const end=Math.max(0,rows.length-offset),slice=rows.slice(Math.max(0,end-limit),end);if(!slice.length){host.append(node('div','No stored closed candles for this stream.','empty'));text(ohlc,'');return}\nconst ns='http://www.w3.org/2000/svg',make=(tag,attrs,label)=>{const el=document.createElementNS(ns,tag);Object.entries(attrs).forEach(([k,v])=>el.setAttribute(k,v));if(label!==undefined)el.textContent=label;return el},svg=make('svg',{viewBox:'0 0 850 340',role:'img','aria-label':'Stored closed OHLC candles, with Manila time and price axes'});const lo0=Math.min(...slice.map(r=>r.low)),hi0=Math.max(...slice.map(r=>r.high)),pad=Math.max((hi0-lo0)*.08,Math.abs(hi0)*.00001),lo=lo0-pad,hi=hi0+pad,L=14,R=765,T=16,B=300,w=(R-L)/slice.length,y=v=>T+(B-T)*(hi-v)/(hi-lo);\nfor(let j=0;j<=5;j++){const yy=T+(B-T)*j/5;svg.append(make('line',{x1:L,y1:yy,x2:R,y2:yy,stroke:'#293950'}),make('text',{x:R+8,y:yy+4,fill:'#a8b9cf','font-size':11},fmt(hi-(hi-lo)*j/5)))}\nconst tf=Number($('stream').value.split(':')[1]);slice.forEach((r,i)=>{const x=L+w*(i+.5),color=r.close>=r.open?'#55dfc4':'#ff8d93';if(i&&r.epoch-slice[i-1].epoch!==tf)svg.append(make('line',{x1:x-w/2,x2:x-w/2,y1:T,y2:B,stroke:'#f4c77b','stroke-dasharray':'3 4'}));svg.append(make('line',{x1:x,x2:x,y1:y(r.high),y2:y(r.low),stroke:color}),make('rect',{x:x-Math.max(1,w*.3),y:Math.min(y(r.open),y(r.close)),width:Math.max(1,w*.6),height:Math.max(1,Math.abs(y(r.open)-y(r.close))),fill:color}));if(i===0||i===slice.length-1||i%Math.max(1,Math.ceil(slice.length/5))===0){svg.append(make('text',{x:x,y:B+20,fill:'#a8b9cf','font-size':10,'text-anchor':i===0?'start':i===slice.length-1?'end':'middle'},time(r.epoch)))}});\nconst cross=make('line',{y1:T,y2:B,stroke:'#d6e1ee','stroke-dasharray':'3 3',visibility:'hidden'});svg.append(cross);const show=r=>text(ohlc,when(r.epoch)+' PHT  ·  O '+fmt(r.open)+'  H '+fmt(r.high)+'  L '+fmt(r.low)+'  C '+fmt(r.close));show(slice.at(-1));function pointer(ev){const rect=svg.getBoundingClientRect(),px=(ev.clientX-rect.left)/rect.width*850,i=Math.max(0,Math.min(slice.length-1,Math.floor((px-L)/w))),x=L+w*(i+.5);cross.setAttribute('x1',x);cross.setAttribute('x2',x);cross.setAttribute('visibility','visible');show(slice[i])}svg.addEventListener('pointermove',pointer);svg.addEventListener('pointerdown',pointer);svg.addEventListener('pointerleave',()=>{cross.setAttribute('visibility','hidden');show(slice.at(-1))});host.append(svg)}\nfunction renderCharts(){if(!data)return;const rows=data.candles,limit=Number($('bars').value);$('offset').max=Math.max(0,rows.length-limit);const offset=Math.min(Number($('offset').value),Number($('offset').max));$('offset').value=offset;if(page==='overview')chart('chartOverview','ohlcOverview',rows,60,0);if(page==='markets')chart('chartMarket','ohlcMarket',rows,limit,offset)}\nfunction parsed(raw){try{return raw?JSON.parse(raw):null}catch{return null}}\nfunction renderRules(){const r=data.rules||{};if(!r.available){empty('ruleState','Real-rule tables are not installed yet. Apply rules-schema.sql.');empty('ruleSignals','');return}table('ruleState',['Stream','Rule','Bars','Gaps','Status','Last candle PHT','Last signal PHT'],(r.state||[]).map(x=>[x.symbol+' M'+x.timeframe_seconds/60+' · '+providerLabel(x.provider),x.rule,String(x.bars),String(x.gap_count),clean(x.status),when(x.last_epoch),when(x.last_signal_epoch)]),'Not evaluated yet.');table('ruleSignals',['Candle PHT','Stream','Side','Source','Entry','Stop','First target','Share'],(r.signals||[]).map(x=>[when(x.epoch),x.symbol+' M'+x.timeframe_seconds/60+' · '+providerLabel(x.provider),x.side>0?'BUY':'SELL',clean(x.source),fmt(x.entry),fmt(x.stop),fmt(x.tp1),fmt(x.tp1_share*100,0)+'%']),'No signal recorded yet.')}\nfunction render(){cards();renderRules();const streams=data.streams,workers=data.workers,trials=data.trials,complete=trials.filter(t=>t.state==='COMPLETED'),frozen=trials.filter(t=>t.state==='FROZEN'),now=data.asOf;const sr=streams.map(s=>[s.symbol+' M'+s.timeframe_seconds/60+' · '+providerLabel(s.provider),clean(s.status),String(s.candle_count??0),when(s.last_success_at),String(s.failure_count??0)]);for(const id of ['overviewStreams','healthStreams'])table(id,['Stream','Collector','Bars','Last success PHT','Failures'],sr);const selected=streams.find(x=>sourceKey(x.symbol,x.timeframe_seconds,x.provider)===$('stream').value);$('overviewMetrics').replaceChildren(metric('Stored candles',String(streams.reduce((n,x)=>n+(x.candle_count||0),0)),'All configured streams'),metric('Online streams',streams.filter(x=>x.status==='ONLINE').length+'/'+streams.length,'Latest attempts'),metric('Selected frozen trials',String(frozen.length),'Prospective windows'),metric('Selected completed trials',String(complete.length),'Not a profitability claim'));pairs('readiness',[['Selected source',providerLabel(data.provider)],['Selected collector',clean(selected?.status)],['Latest close',fmt(selected?.last_close)],['Contiguous history',String(data.analysis?.contiguous??0)+' bars'],['Research',clean(workers.find(w=>w.worker_id==='research:'+$('stream').value.split(':')[0]+':'+(data.provider||'DERIV_PUBLIC')+':'+$('stream').value.split(':')[1])?.status)],['Execution','DISABLED']]);const a=data.analysis||{};const v12=data.v12||{},cv=v12.coverage||{},rg=v12.regime||{},ctx=v12.m15,v12Latest=v12.jobs?.[0],vd=v12Latest?.decision_json?parsed(v12Latest.decision_json):null;pairs('v12Coverage',[['Stored source candles',String(cv.n??0)],['Observed span days',fmt(cv.observedSpanDays)],['Earliest stored PHT',when(cv.first)],['Latest stored PHT',when(cv.last)],['History checkpoint',clean(v12.history?.status)],...((cv.targets||[]).map(t=>[t.days+' days span',t.spanReached?'SPAN REACHED · coverage unverified':'NOT REACHED']))]);pairs('v12Regime',[['Regime',clean(rg.regime)],['Volatility',clean(rg.volatility)],['EMA20 / EMA50',fmt(rg.ema20)+' / '+fmt(rg.ema50)],['Hull 21',fmt(rg.hma)],['RSI14 (simple)',fmt(rg.rsi)],['MACD histogram (bounded)',fmt(rg.hist,4)],['Confirmed M15 direction',ctx?ctx.direction===1?'UP':ctx.direction===-1?'DOWN':'FLAT':'Unavailable'],['M15 close PHT',when(ctx?.end)]]);table('v12Jobs',['Cutoff PHT','State','Scored hypotheses','Phase','Forward start PHT'],(v12.jobs||[]).map(j=>[when(j.cutoff),clean(j.state),String(j.progress),String(j.phase),when(j.forward_start)]),'Waiting for 210 contiguous closed bars.');pairs('v12Decision',[['Latest candidate',vd?.variant?.id??'—'],['Historical qualification',vd?.qualified===true?'Qualified for research only':vd?.qualified===false?'Rejected':'Pending'],['Holdout net R',fmt(vd?.holdBase?.netR)],['Stressed holdout net R',fmt(vd?.holdStress?.netR)],['Prospective net R',fmt(vd?.forwardBase?.netR)],['Prospective stress net R',fmt(vd?.forwardStress?.netR)],['Block-resample status',clean(vd?.bootstrap?.status)],['Exploratory mean R interval',fmt(vd?.bootstrap?.lower)+' / '+fmt(vd?.bootstrap?.upper)]]);table('v12Curve',['Closed trade PHT','Normalized equity'],(vd?.equityCurve||[]).map(p=>[when(p.epoch),fmt(p.equity)]),'No V12 prospective closed-trade equity evidence.');pairs('v12Portfolio',[['Realized normalized equity',fmt(v12.portfolio?.realizedEquity)],['Mark-to-market (unavailable if suspended)',fmt(v12.portfolio?.markToMarket)],['Reserved modeled initial loss',fmt(v12.portfolio?.reserved,3)],['Open virtual positions',String(v12.portfolio?.open??0)]]);table('v12Review',['Strategy','Windows','Trades','Review status'],(v12.review||[]).map(x=>[x.id,String(x.windows),String(x.trades),clean(x.status)]),'No completed prospective V12 evidence.');table('v12Book',['Market','Source','State','Open position','Reserve','Equity'],(v12.book||[]).map(x=>[x.symbol+' M'+x.tf/60,providerLabel(x.provider),clean(x.state),x.open?'YES':'NO',fmt(x.riskReserve,3),fmt(x.equity)]),'No active shared-book slot; reserved risk 0.');const pc=data.providerComparison||{};pairs('providerCompare',[['Status',clean(pc.status)],['Matched bars',String(pc.overlap??0)],['Matched adjacent return pairs',String(pc.pairs??0)],['Direction agreement',pc.directionAgreement==null?'—':fmt(pc.directionAgreement*100)+'%'],['Mean absolute return difference (bps)',fmt(pc.meanAbsoluteReturnDifferenceBps)]]);const gw=data.gateway;pairs('gateway',[['Provider',providerLabel(data.provider)],['Neutral HTTPS control',clean(workers.find(w=>w.worker_id==='cloud-egress-control')?.status)],['Control observed PHT',when(workers.find(w=>w.worker_id==='cloud-egress-control')?.heartbeat_at)],['Circuit',clean(gw?.status)],['Last result',clean(gw?.reason)],['Consecutive provider failures',String(gw?.failures??0)],['Next permitted probe PHT',when(gw?.next_probe_at)],['Updated PHT',when(gw?.updated_at)]]);const q=data.quality||{};const st=data.statistics||{};pairs('statistics',[['Status',clean(st.status)],['Completed windows',String(st.n??0)],['Registered variants in sample',String(st.tested??0)],['Mean net R',fmt(st.mean)],['Descriptive standard error',fmt(st.descriptiveSE)],['Adjusted positive-window lower bound (conditional)',fmt(st.adjustedSignLower)]]);table('calendar',['UTC date','Provider opening times','Provider closing times','Observed PHT'],(data.calendar||[]).map(x=>{const p=parsed(x.evidence_json);return [x.utc_date,(p?.opens||[]).join(', '),(p?.closes||[]).join(', '),when(x.observed_at)]}),'No verified provider schedule received.');table('shadow',['Account','State','Equity units','Closed positions','Open position','Next bar PHT'],(data.shadow||[]).map(x=>{const a=parsed(x.account_json);return [x.id,clean(x.state),fmt(a?.equity),String(a?.closed??0),a?.position?'OPEN · '+fmt(a.position.remaining,4):'NONE',when(x.next_epoch)]}),'Awaiting a genuinely future qualifying V8 trial.');const cross=data.crossTimeframe;table('crossQuality',['Comparable M15','Differences','Missing M5 coverage','Status'],cross?[[String(cross.matched),String(cross.mismatch),String(cross.unmatched),clean(cross.status)]]:[],'Available for XAUUSD only.');table('leaderboard',['Versioned strategy','Windows','Trades','Positive windows','Net R','Stress R','Max stress DD','Research status'],(data.leaderboard||[]).map(x=>[x.id,String(x.windows),String(x.trades),String(x.positiveWindows),fmt(x.netR),fmt(x.stressNetR),fmt(x.maxStressDrawdown*100)+'%',clean(x.status)]),'No completed V8 evidence yet.');pairs('quality',[['Sample bars',String(q.bars??0)],['Contiguous suffix',String(q.contiguous??0)],['Observed gaps',String(q.gaps??0)],['Missing grid intervals (includes sessions)',String(q.missing??0)]]);table('jobs',['Cutoff PHT','State','Tested / total','Updated PHT'],(data.jobs||[]).map(j=>[when(j.cutoff),clean(j.state),(parsed(j.scores_json)||[]).length+' / '+(parsed(j.variants_json)||[]).length,when(j.updated_at)]),'Waiting for 136 contiguous bars.');pairs('analysis',[['Evidence',clean(a.status)],['Contiguous bars',String(a.contiguous??0)],['SMA 8 / 21',fmt(a.ma8)+' / '+fmt(a.ma21)],['ATR 14',fmt(a.atr14)],['20-bar support / resistance',fmt(a.support)+' / '+fmt(a.resistance)],['Alignment',clean(a.alignment)],['Market regime',clean(a.regime)]]);table('candlesTable',['Closed bar PHT','Open','High','Low','Close'],data.candles.slice(-15).reverse().map(r=>[when(r.epoch),fmt(r.open),fmt(r.high),fmt(r.low),fmt(r.close)]));table('agents',['Worker','Status','Heartbeat PHT','Age'],workers.map(w=>[w.worker_id,clean(w.status),when(w.heartbeat_at),w.heartbeat_at?Math.max(0,now-w.heartbeat_at)+' s':'—']));pairs('modules',[['Market collector','Deriv public closed-bar ingestion'],['Quality gate','Aligned timestamps, OHLC and contiguous windows'],['Strategy analyst','Trend / breakout / reversion'],['Research lab','Training + historical holdout'],['Forward evaluator','Frozen later-window evaluation'],['Risk simulator','Cost-adjusted normalized accounts'],['Adaptive prioritization','Completed prior evidence only']]);table('families',['Family','Current measured condition'],(a.families||[]).map(f=>[f.family,clean(f.observation)]),'Waiting for contiguous data.');const latest=trials[0],plan=parsed(latest?.plan_json);table('registry',['Strategy ID','Family','Fast / slow','Lookback','Threshold ATR','Stop ATR / target R','Regime','Registered PHT'],(data.registry||[]).map(x=>{const v=parsed(x.definition_json);return [x.strategy_id,v?.family,fmt(v?.fast,0)+' / '+fmt(v?.slow,0),fmt(v?.lookback,0),fmt(v?.threshold),fmt(v?.stop)+' / '+fmt(v?.target),v?.regime,when(x.created_at)]}),'No variants registered yet.');table('variantTests',['Variant','Training trades','Training net R','Drawdown','Halted'],(plan?.tested||[]).map(x=>[x.variant.id,String(x.training.closed),fmt(x.training.netR),fmt(x.training.drawdown*100)+'%',x.training.halt?'YES':'NO']),'No discovery-v2 cohort yet.');table('discoveries',['Time PHT','Event','Evidence'],(data.discoveries||[]).map(x=>[when(x.created_at),clean(x.event_type),x.message]),'No discovery events yet.');const arms=['adaptive','control'].map(k=>[k,plan?.[k]]);table('candidate',['Arm','Family','Train trades','Train net R','Holdout trades','Holdout net R'],arms.map(([k,v])=>[k,v?.variant?.id||v?.family||'No qualifying candidate',fmt(v?.training?.closed,0),fmt(v?.training?.netR),fmt(v?.holdout?.closed,0),fmt(v?.holdout?.netR)]));table('trialTable',['Frozen PHT','Forward start PHT','State','Adaptive','Static control'],trials.map(t=>{const p=parsed(t.plan_json);return [when(t.created_at),when(t.forward_start),clean(t.state),p?.adaptive?.variant?.id||p?.adaptive?.family||'None',p?.control?.variant?.id||p?.control?.family||'None']}));const trial=frozen[0];const forwardBars=parsed(trial?.plan_json)?.forwardBars||24;const progress=trial?Math.min(forwardBars,data.candles.filter(b=>b.epoch>=trial.forward_start).length):0;pairs('learningSummary',[['Frozen trials',String(frozen.length)],['Completed trials',String(complete.length)],['Historical rejections',String(trials.filter(t=>t.state==='HISTORICAL_REJECTED').length)],['Rejected gaps',String(trials.filter(t=>t.state==='GAP_REJECTED').length)],['Latest frozen window',trial?progress+' / '+forwardBars+' later stored bars (continuity checked at evaluation)':'No active window'],['Learning edge','Not established']]);table('learningTable',['Completed PHT','Outcome','Adaptive net R','Control net R','Adaptive DD','Control DD'],complete.map(t=>{const r=parsed(t.result_json);return [when(t.completed_at),clean(r?.outcome),fmt(r?.adaptive?.netR),fmt(r?.control?.netR),r?.adaptive?fmt(r.adaptive.drawdown*100)+'%':'—',r?.control?fmt(r.control.drawdown*100)+'%':'—']}));const acc=complete.flatMap(t=>{const r=parsed(t.result_json);return ['adaptive','control'].filter(k=>r?.[k]).map(k=>[when(t.completed_at),k,r[k].family,fmt(r[k].equity),fmt(r[k].returnPct)+'%',fmt(r[k].drawdown*100)+'%',String(r[k].closed),r[k].halt?'HALTED':'WINDOW ENDED'])});table('accounts',['Completed PHT','Arm','Family','Equity units','Return','Drawdown','Trades','State'],acc,'No completed virtual accounts with simulated trades yet.');table('paperTable',['Bar PHT','Arm','Direction','Entry','Exit','Net R','Equity units','Exit reason'],data.paper.map(p=>{const t=parsed(p.evidence_json);return [when(p.epoch),p.arm,t?.side===1?'LONG':t?.side===-1?'SHORT':'—',fmt(t?.entry),fmt(t?.exit),fmt(t?.netR),fmt(t?.equity),clean(t?.reason)]}),'No prospective simulated trades recorded.');pairs('risk',[['Real orders','DISABLED'],['Automatic promotion','DISABLED'],['Risk budget','1% per simulated trade'],['Daily loss gate','3% (UTC day)'],['Drawdown halt','10%'],['Loss streak halt','4'],['Round trip cost','0.10 ATR (hypothetical)'],['Model','V8 multi-bar; legacy one-bar cohorts preserved']]);pairs('health',[['Worker',health?.worker_status||'UNVERIFIED'],['Database',health?.database_status||'UNVERIFIED'],['Application version',health?.version||'—'],['Authenticated snapshot',when(data.asOf)+' PHT'],['Collector heartbeat',when(workers.find(w=>w.worker_id==='cloud-market-collector')?.heartbeat_at)+' PHT'],['Research policy',data.policy],['Continuous learning','Evidence collection, not proven improvement']]);table('events',['Time PHT','Component','Severity','Event','Details'],data.events.map(e=>[when(e.created_at),e.component,e.severity,clean(e.event_type),e.message]));renderCharts()}\nfunction clearPrivate(message){data=null;health=null;cards();for(const id of ['overviewMetrics','readiness','overviewStreams','analysis','candlesTable','agents','modules','families','candidate','registry','variantTests','discoveries','jobs','quality','leaderboard','crossQuality','calendar','statistics','shadow','gateway','providerCompare','v12Coverage','v12Regime','v12Jobs','v12Decision','v12Curve','v12Book','v12Portfolio','v12Review','trialTable','learningSummary','learningTable','accounts','paperTable','risk','health','healthStreams','events','chartOverview','chartMarket','ohlcOverview','ohlcMarket'])empty(id,message)}\nasync function load(){const g=++generation,stream=$('stream').value;busy=true;$('refresh').disabled=true;text('sync','Refreshing…');try{const [symbol,tf,provider='DERIV_PUBLIC']=stream.split(':');const [r,h]=await Promise.all([fetch('/api/research?symbol='+encodeURIComponent(symbol)+'&tf='+tf+'&provider='+encodeURIComponent(provider),{cache:'no-store'}),fetch('/api/health',{cache:'no-store'})]);if(g!==generation)return;if(!r.ok){clearPrivate(r.status===403?'Owner login required.':'Research unavailable.');throw Error(r.status===403?'Owner authentication required. Sign out and sign in again.':'Research API unavailable ('+r.status+').')}const next=await r.json(),nextHealth=await h.json();if(g!==generation)return;data=next;health=nextHealth;$('error').hidden=true;text('sync','Owner verified · '+when(data.asOf)+' PHT');render()}catch(e){if(g!==generation)return;clearPrivate('Snapshot unavailable.');text('sync','Not verified');text('error',e.message||'Unable to load data');$('error').hidden=false}finally{if(g===generation){busy=false;$('refresh').disabled=false}}}\n$('stream').addEventListener('change',()=>{$('offset').value=0;load()});$('refresh').addEventListener('click',load);$('bars').addEventListener('change',()=>{$('offset').value=0;renderCharts()});$('offset').addEventListener('input',renderCharts);window.addEventListener('hashchange',()=>showPage(location.hash.slice(1)));showPage(location.hash.slice(1));cards();load();setInterval(()=>{if(!document.hidden&&!busy)load()},60000);\n</script></body></html>";
