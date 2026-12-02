@@ -47,3 +47,8 @@ Cloud direction: read cloud/README.md, apply research-schema.sql only to Quorum 
 - GitHub collector for Step Index is written and tested but dormant: needs merge to main + 3 secrets. Then run it once
   with workflow_dispatch and check `github-deriv-collector` in quorum_workers and Step Index freshness.
 - No keyless public broker feed for XAUUSD/US30 was found; staying on Biquote for live data.
+
+## 2026-12-03 news collector
+Add GitHub secrets already exist (CF_*). After the first scheduled run check `SELECT COUNT(*) FROM quorum_news_events` and the `github-news-collector` heartbeat in `quorum_workers`.
+Research rule: only use rows where `actual_text` is set; forecast is frozen at `release_at`, so surprise = actual_num - forecast_num is lookahead-safe.
+Open: FOMC rate and other non-BLS actuals have no source yet.

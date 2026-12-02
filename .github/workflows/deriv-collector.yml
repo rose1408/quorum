@@ -3,7 +3,7 @@ name: Step Index collector (Deriv public data)
 # Needs three repository secrets: CF_ACCOUNT_ID, CF_D1_DATABASE_ID, CF_API_TOKEN (token limited to editing this D1 database).
 on:
   schedule:
-    - cron: '*/5 * * * *'
+    - cron: '2-57/5 * * * *'
   workflow_dispatch:
 permissions:
   contents: read

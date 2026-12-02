@@ -121,3 +121,10 @@ research/offline-study-2026-12: 10 pre-registered ideas per market on XAUUSD and
 splits, costs and stress costs. No variant earns a net profit in both DEV and VAL; none survives a 20-test correction.
 RSI(2) pullback loses significantly after costs. One gross effect on gold (long at the New York rollover hour) is positive
 every year but is probably a spread artifact; unverified without bid/ask tick data. Costs are assumptions, not broker data.
+
+## 2026-12-03 Economic calendar collector
+- New table `quorum_news_events` (cloud/news-schema.sql, applied to the live D1): release time, consensus (forecast, frozen at release), previous, official actual.
+- `cloud/collector/news-collector.mjs` runs on GitHub Actions every 15 minutes (`news-collector.yml`). Consensus and release time come from the public weekly calendar feed (no actuals in it).
+  Actuals come from the BLS public API for NFP, unemployment, average hourly earnings, CPI and core CPI (m/m and y/y). Other releases keep a NULL actual (unsourced, not guessed); FOMC and PCE are not covered yet.
+- The Step Index workflow cron moved to off-peak minutes because GitHub had run no scheduled workflow in this repo for 6+ hours.
+- Cloud tests: 141 passing; Python 256 passing.
