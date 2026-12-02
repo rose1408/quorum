@@ -633,8 +633,8 @@ async function collectMarket(env,market,now){
     if(repair.conflicts>0) statements.push(db.prepare("INSERT INTO quorum_system_events(event_type,component,severity,message) VALUES ('CANDLE_REVISION_CONFLICT',?,'WARNING',?)").bind(symbol+":"+tf,repair.conflicts+" provider revisions differ from stored evidence; original values preserved"));
     if(gap) statements.push(db.prepare(`
       INSERT INTO quorum_system_events(event_type,component,severity,message)
-      VALUES ('CANDLE_GAP',?,'WARNING','Session-market gap requires calendar validation')
-    `).bind(symbol+":"+tf));
+      VALUES ('CANDLE_GAP',?,'WARNING',?)
+    `).bind(symbol+":"+tf,symbol==="STEP_INDEX"?"Missing candles in a 24/7 market; no session closure explains this gap":"Session-market gap requires calendar validation"));
     statements.push(db.prepare(`
       UPDATE quorum_collectors
       SET last_candle_epoch=MAX(COALESCE(last_candle_epoch,0),?),
