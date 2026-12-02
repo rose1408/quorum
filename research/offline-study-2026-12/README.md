@@ -33,3 +33,11 @@ CPI not included (release dates not sourced); no consensus/surprise data, so thi
 1 ATR stop, exit after 4 or 8 bars, 1 oz, 0.40 USD base / 1.50 stress cost.
 Result: no profitable, consistent variant. Continuing NFP is significantly negative in DEV and VAL (t -2.8 to -3.6 at 4 bars), fading is
 about flat to negative, FOMC samples are tiny (8 / 16 / 23 events) and flip sign by period. Verdict: no tradable edge without surprise data.
+
+## Gold scalping, M5 and M15 (study_scalp.py, results_scalp.json)
+9 pre-registered variants (12-bar breakout, trend-filtered breakout, EMA20 pullback, RSI(2) revert with and without trend filter,
+impulse-bar continue and fade, London and NY opening-range breakout), 1 oz, stops 1 to 1.5 ATR, targets 0.8 to 1.5 ATR, 6 to 12 bar time exit.
+M5 file 2024-02..2026-11, M15 2018-06..2026-11. Costs are assumed (0.30 base, 0.60 stress) because the spread column in the exports is a constant.
+Result: gross (zero-cost) means are about zero on both timeframes (best pooled t 2.5, RSI(2) with trend on M5, one of 18 tests);
+after 0.30 per trade every variant is negative in every split. No candidate met the rule (positive in all splits and pooled t > 2.5 net).
+Scalps trade thousands of times, so the per-trade cost dominates a tiny gross edge. News surprise data is still missing for a news scalp.
