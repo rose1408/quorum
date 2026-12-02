@@ -115,3 +115,9 @@ with CF_ACCOUNT_ID and CF_D1_DATABASE_ID. dev/cloud-rules-m4 fast-forwarded into
 deployed. First manual run succeeded: Deriv accepted the GitHub runner, collector heartbeat ONLINE, the 12:50 to 14:50 UTC
 hole filled, Step Index 748 contiguous bars. Scheduled runs every 5 minutes from main; Cloudflare poller is the fallback.
 Open: GitHub scheduled runs can be delayed; Biquote remains the XAUUSD/US30 feed.
+
+## 2026-12-02 (night): offline strategy study on MT5 history
+research/offline-study-2026-12: 10 pre-registered ideas per market on XAUUSD and US30 M15 (2018 to Nov 2026), three time
+splits, costs and stress costs. No variant earns a net profit in both DEV and VAL; none survives a 20-test correction.
+RSI(2) pullback loses significantly after costs. One gross effect on gold (long at the New York rollover hour) is positive
+every year but is probably a spread artifact; unverified without bid/ask tick data. Costs are assumptions, not broker data.
