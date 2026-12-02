@@ -41,3 +41,9 @@ M5 file 2024-02..2026-11, M15 2018-06..2026-11. Costs are assumed (0.30 base, 0.
 Result: gross (zero-cost) means are about zero on both timeframes (best pooled t 2.5, RSI(2) with trend on M5, one of 18 tests);
 after 0.30 per trade every variant is negative in every split. No candidate met the rule (positive in all splits and pooled t > 2.5 net).
 Scalps trade thousands of times, so the per-trade cost dominates a tiny gross edge. News surprise data is still missing for a news scalp.
+
+## Market profiles and two follow-ups (profile.py, market_profiles.json, study_horizon.py, study_us30_rules.py)
+Profiles: hourly/weekday/yearly behaviour, variance ratios (overlapping estimator inside session chains; a first non-overlapping version was biased and discarded),
+volatility clustering. Gold 12h variance ratio above 1 in 8 of 9 years, US30 below 1 in 7 of 9, Step Index a pure random walk.
+study_horizon.py (8 variants, continue/fade over 6 hours): gross averages about zero, reversed controls mirror them, nothing survives costs.
+study_us30_rules.py: owner's Monday dip +0.36% per trade net (n=154, t 2.6, permutation p 0.015, flat in 2022-23); all-day-long no edge.

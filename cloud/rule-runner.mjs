@@ -15,8 +15,8 @@ export const RULES = Object.freeze([
     run:c=>{const s=fusionSignals(c);return {s,plan:k=>fusionPlan(c,s,k)};}},
   {rule:"step_q",symbol:"STEP_INDEX",tf:300,warmup:250,minBars:300,window:1500,
     run:c=>{const s=stepQSignals(c);return {s,plan:k=>stepQPlan(c,s,k)};}},
-  {rule:"us30_weekly_dip",symbol:"US30",tf:300,sources:["BIQUOTE_AGGREGATE"],warmup:0,minBars:3,window:9000,gate:dipWindow,
-    run:c=>{const s=weeklyDipSignals(c);return {s,plan:k=>weeklyDipPlan(c,s,k),warming:s.dailyCloses<25};}},
+  {rule:"us30_weekly_dip",symbol:"US30",tf:300,sources:["BIQUOTE_AGGREGATE"],warmup:0,minBars:3,window:9000,gate:dipWindow,seed:true,
+    run:(c,seed)=>{const s=weeklyDipSignals(c,{},undefined,seed);return {s,plan:k=>weeklyDipPlan(c,s,k),warming:s.dailyCloses<25};}},
   {rule:"us30_all_day_long",symbol:"US30",tf:300,sources:["BIQUOTE_AGGREGATE"],warmup:1,minBars:3,window:60,gate:dayWindow,
     run:c=>{const s=allDayLongSignals(c);return {s,plan:k=>allDayLongPlan(c,s,k)};}},
 ]);
@@ -38,7 +38,9 @@ async function evaluateOne(db,now,r,provider){
   let gaps=0;for(let i=1;i<candles.length;i++)if(candles[i].ts-candles[i-1].ts!==r.tf)gaps++;
   let status=candles.length<r.minBars?"WARMING_UP":"EVALUATED",lastSignal=null;const statements=[];
   if(status==="EVALUATED"){
-    const res=r.run(candles);
+    let seed=[];
+    if(r.seed){try{seed=((await db.prepare("SELECT day_index AS day,close FROM quorum_daily_seed WHERE symbol=? ORDER BY day_index").bind(r.symbol).all()).results??[]);}catch{seed=[];}}
+    const res=r.run(candles,seed);
     if(res.warming)status="WARMING_UP";
     else for(let k=r.warmup;k<candles.length;k++){
       const p=res.s[k]&&res.plan(k);if(!p)continue;lastSignal=candles[k].ts;

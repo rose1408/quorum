@@ -52,3 +52,7 @@ Cloud direction: read cloud/README.md, apply research-schema.sql only to Quorum 
 Add GitHub secrets already exist (CF_*). After the first scheduled run check `SELECT COUNT(*) FROM quorum_news_events` and the `github-news-collector` heartbeat in `quorum_workers`.
 Research rule: only use rows where `actual_text` is set; forecast is frozen at `release_at`, so surprise = actual_num - forecast_num is lookahead-safe.
 Open: FOMC rate and other non-BLS actuals have no source yet.
+
+## 2026-12-03 late
+Check: `SELECT worker_id,status,datetime(heartbeat_at,'unixepoch') FROM quorum_workers WHERE worker_id LIKE 'github-%'` every few hours; a stale github-deriv-collector means the loop chain broke (re-dispatch the workflow; the Worker poller covers Step Index meanwhile).
+First live Monday dip check: Sunday 23:04 UTC. Verify the `us30_weekly_dip` row leaves OUT_OF_WINDOW and signals appear with source weekly_dip_seeded.

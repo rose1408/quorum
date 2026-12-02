@@ -34,12 +34,15 @@ export const WEEKLY_DIP_DEFAULTS = Object.freeze({maDays:25,stopPct:0.05,entryWe
 export const ALL_DAY_LONG_DEFAULTS = Object.freeze({stopPct:0.05,entryMinute:7*60+5,windowMinutes:5,exitMinute:5*60+50});
 
 // Monday dip below the daily average: the first candle of the window that closes under it, once per week.
-export function weeklyDipSignals(candles,over={},clock=US30_CLOCK){
+export function weeklyDipSignals(candles,over={},clock=US30_CLOCK,seed=[]){
   const p={...WEEKLY_DIP_DEFAULTS,...over},h=clock.tzOffsetHours,dayStartMin=Math.trunc(clock.dayStartHour*60);
   const inWindow=now=>{const wd=weekdayOf(now,h),m=minuteOfDay(now,h);
     return (wd===p.entryWeekday&&m>=p.startMinute)||(wd===(p.entryWeekday+1)%7&&m<dayStartMin);};
   const daily=new DailyIndex(h,clock.dayStartHour),out=new Array(candles.length).fill(null);
   out.dailyCloses=0;
+  // Earlier daily closes (from long broker history) fill only the days before the first stored candle; stored closes always win.
+  if(seed.length&&candles.length){const first=daily.dayOf(candles[0].ts);daily.closes=seed.filter(s=>s.day<first&&Number.isFinite(s.close)).sort((a,b)=>a.day-b.day).map(s=>s.close);}
+  const seeded=daily.closes.length;
   for(let k=0;k<candles.length;k++){
     daily.push(candles[k]);
     const n=k+1,tf=inferTimeframe(candles,n);
@@ -53,7 +56,7 @@ export function weeklyDipSignals(candles,over={},clock=US30_CLOCK){
     if(again)continue;
     const ahead=((p.exitWeekday-weekdayOf(now,h))%7+7)%7;
     let exitTs=localMidnight(now,h)+ahead*86400+p.exitMinute*60;if(exitTs<=now)exitTs+=7*86400;
-    out[k]={side:1,source:"weekly_dip",ma,exitTs,now};
+    out[k]={side:1,source:daily.closes.length-seeded<p.maDays?"weekly_dip_seeded":"weekly_dip",ma,exitTs,now};
   }
   out.dailyCloses=daily.closes.length;
   return out;

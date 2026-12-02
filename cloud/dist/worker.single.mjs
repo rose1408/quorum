@@ -243,12 +243,15 @@ const WEEKLY_DIP_DEFAULTS = Object.freeze({maDays:25,stopPct:0.05,entryWeekday:0
 const ALL_DAY_LONG_DEFAULTS = Object.freeze({stopPct:0.05,entryMinute:7*60+5,windowMinutes:5,exitMinute:5*60+50});
 
 // Monday dip below the daily average: the first candle of the window that closes under it, once per week.
-function weeklyDipSignals(candles,over={},clock=US30_CLOCK){
+function weeklyDipSignals(candles,over={},clock=US30_CLOCK,seed=[]){
   const p={...WEEKLY_DIP_DEFAULTS,...over},h=clock.tzOffsetHours,dayStartMin=Math.trunc(clock.dayStartHour*60);
   const inWindow=now=>{const wd=weekdayOf(now,h),m=minuteOfDay(now,h);
     return (wd===p.entryWeekday&&m>=p.startMinute)||(wd===(p.entryWeekday+1)%7&&m<dayStartMin);};
   const daily=new DailyIndex(h,clock.dayStartHour),out=new Array(candles.length).fill(null);
   out.dailyCloses=0;
+  // Earlier daily closes (from long broker history) fill only the days before the first stored candle; stored closes always win.
+  if(seed.length&&candles.length){const first=daily.dayOf(candles[0].ts);daily.closes=seed.filter(s=>s.day<first&&Number.isFinite(s.close)).sort((a,b)=>a.day-b.day).map(s=>s.close);}
+  const seeded=daily.closes.length;
   for(let k=0;k<candles.length;k++){
     daily.push(candles[k]);
     const n=k+1,tf=inferTimeframe(candles,n);
@@ -262,7 +265,7 @@ function weeklyDipSignals(candles,over={},clock=US30_CLOCK){
     if(again)continue;
     const ahead=((p.exitWeekday-weekdayOf(now,h))%7+7)%7;
     let exitTs=localMidnight(now,h)+ahead*86400+p.exitMinute*60;if(exitTs<=now)exitTs+=7*86400;
-    out[k]={side:1,source:"weekly_dip",ma,exitTs,now};
+    out[k]={side:1,source:daily.closes.length-seeded<p.maDays?"weekly_dip_seeded":"weekly_dip",ma,exitTs,now};
   }
   out.dailyCloses=daily.closes.length;
   return out;
@@ -308,8 +311,8 @@ const RULES = Object.freeze([
     run:c=>{const s=fusionSignals(c);return {s,plan:k=>fusionPlan(c,s,k)};}},
   {rule:"step_q",symbol:"STEP_INDEX",tf:300,warmup:250,minBars:300,window:1500,
     run:c=>{const s=stepQSignals(c);return {s,plan:k=>stepQPlan(c,s,k)};}},
-  {rule:"us30_weekly_dip",symbol:"US30",tf:300,sources:["BIQUOTE_AGGREGATE"],warmup:0,minBars:3,window:9000,gate:dipWindow,
-    run:c=>{const s=weeklyDipSignals(c);return {s,plan:k=>weeklyDipPlan(c,s,k),warming:s.dailyCloses<25};}},
+  {rule:"us30_weekly_dip",symbol:"US30",tf:300,sources:["BIQUOTE_AGGREGATE"],warmup:0,minBars:3,window:9000,gate:dipWindow,seed:true,
+    run:(c,seed)=>{const s=weeklyDipSignals(c,{},undefined,seed);return {s,plan:k=>weeklyDipPlan(c,s,k),warming:s.dailyCloses<25};}},
   {rule:"us30_all_day_long",symbol:"US30",tf:300,sources:["BIQUOTE_AGGREGATE"],warmup:1,minBars:3,window:60,gate:dayWindow,
     run:c=>{const s=allDayLongSignals(c);return {s,plan:k=>allDayLongPlan(c,s,k)};}},
 ]);
@@ -331,7 +334,9 @@ async function evaluateOne(db,now,r,provider){
   let gaps=0;for(let i=1;i<candles.length;i++)if(candles[i].ts-candles[i-1].ts!==r.tf)gaps++;
   let status=candles.length<r.minBars?"WARMING_UP":"EVALUATED",lastSignal=null;const statements=[];
   if(status==="EVALUATED"){
-    const res=r.run(candles);
+    let seed=[];
+    if(r.seed){try{seed=((await db.prepare("SELECT day_index AS day,close FROM quorum_daily_seed WHERE symbol=? ORDER BY day_index").bind(r.symbol).all()).results??[]);}catch{seed=[];}}
+    const res=r.run(candles,seed);
     if(res.warming)status="WARMING_UP";
     else for(let k=r.warmup;k<candles.length;k++){
       const p=res.s[k]&&res.plan(k);if(!p)continue;lastSignal=candles[k].ts;
@@ -1206,6 +1211,31 @@ async function offlineResearch(db,now){
   }
   await db.prepare("INSERT INTO quorum_workers(worker_id,worker_type,status,heartbeat_at) VALUES (?,'RESEARCH',?,?) ON CONFLICT(worker_id) DO UPDATE SET status=excluded.status,heartbeat_at=excluded.heartbeat_at").bind("research:"+key.join(":"),status,now).run();
 }
+// Feed watchdog: a stalled live feed becomes a visible FEED_STALE event instead of a silent gap. Checked every 5 minutes.
+export const WATCHED=[["STEP_INDEX","DERIV_PUBLIC",300,"24/7"],["XAUUSD","BIQUOTE_AGGREGATE",300,"session"],["XAUUSD","BIQUOTE_AGGREGATE",900,"session"],["US30","BIQUOTE_AGGREGATE",300,"session"]];
+export function marketClosed(kind,now){
+  if(kind==="24/7")return false;
+  const d=new Date(now*1000),dow=d.getUTCDay(),h=d.getUTCHours();
+  return dow===6||(dow===5&&h>=21)||(dow===0&&h<22)||h===21||h===22; // weekend and the daily break (approximate, errs towards silence)
+}
+export async function feedWatchdog(db,now){
+  if(now%300>=60)return 0;
+  let raised=0;
+  for(const [symbol,provider,tf,kind] of WATCHED){
+    if(marketClosed(kind,now))continue;
+    const row=await db.prepare("SELECT MAX(epoch) AS last FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=?").bind(symbol,provider,tf).first();
+    const limit=tf===300?1800:3600;
+    if(row?.last&&now-(row.last+tf)<=limit)continue;
+    const component=`${symbol}:${provider}:${tf}`;
+    const recent=await db.prepare("SELECT 1 AS x FROM quorum_system_events WHERE event_type='FEED_STALE' AND component=? AND created_at>?").bind(component,now-1800).first();
+    if(recent)continue;
+    const mins=row?.last?Math.round((now-(row.last+tf))/60):null;
+    await db.prepare("INSERT INTO quorum_system_events(event_type,component,severity,message,created_at) VALUES ('FEED_STALE',?,'WARNING',?,?)").bind(component,mins===null?"No candles stored for this feed":`Latest closed candle is ${mins} minutes old`,now).run();
+    raised++;
+  }
+  return raised;
+}
+
 // Economic calendar fallback: one slot every 15 minutes, only while the GitHub Actions news collector has gone quiet.
 export async function newsCycle(db,now,runner=runNews){
   if(now%900>=60)return "NOT_DUE";
@@ -1258,6 +1288,7 @@ export default {
     const db=env.RESEARCH_DB;
     const started=Math.floor(Date.now()/1000);
     try{await newsCycle(db,started);}catch{console.warn("Quorum news collection deferred");}
+    try{await feedWatchdog(db,started);}catch{console.warn("Quorum feed watchdog deferred");}
     try{await evaluateRules(db,started);}catch{console.warn("Quorum rule evaluation deferred: schema or data not ready");}
     await db.prepare(`INSERT INTO quorum_workers(worker_id,worker_type,status,heartbeat_at)
       VALUES ('cloud-market-collector','MARKET_COLLECTOR','RUNNING',?)

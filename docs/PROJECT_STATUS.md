@@ -130,3 +130,9 @@ every year but is probably a spread artifact; unverified without bid/ask tick da
 - Cloud tests: 141 passing; Python 256 passing.
 - 2026-12-03 22:00 UTC: GitHub had still run no scheduled workflow (only manual dispatches) after moving the cron. The Worker now also runs the news collector
   (`newsCycle`, every 15 minutes, only while the GitHub heartbeat is stale); first Worker run `worker-news-collector` ONLINE at 22:00:31 UTC. Cloud tests 143 passing. Worker deployed from main eb8c404.
+
+## 2026-12-03 scheduler, watchdog, market profiles, Monday dip seed
+- GitHub's cron never fired for this repo. `deriv-collector.yml` is now a self-restarting loop (about 5 hours, 5-minute cadence, news every 15 minutes, then `gh workflow run` for the next job; cron every 4 hours as a restart net). Candle and news heartbeats confirmed advancing; the self-restart step itself is unverified until the first loop ends.
+- Feed watchdog in the Worker raises `FEED_STALE` events (market-hours aware, once per 30 minutes per feed).
+- `quorum_market_profile` (3 rows) holds derived behaviour statistics; `quorum_daily_seed` holds 40 US30 daily closes so the Monday dip no longer waits for 25 Biquote days. Stored closes always override the seed; signals made on seed days carry source `weekly_dip_seeded`.
+- Offline: US30 Monday dip +0.36% per trade (t 2.6, p 0.015); gold and Step Index multi-hour/scalp ideas have no edge. See docs/STRATEGY_ADVISORY.md.

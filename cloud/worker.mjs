@@ -710,6 +710,31 @@ async function offlineResearch(db,now){
   }
   await db.prepare("INSERT INTO quorum_workers(worker_id,worker_type,status,heartbeat_at) VALUES (?,'RESEARCH',?,?) ON CONFLICT(worker_id) DO UPDATE SET status=excluded.status,heartbeat_at=excluded.heartbeat_at").bind("research:"+key.join(":"),status,now).run();
 }
+// Feed watchdog: a stalled live feed becomes a visible FEED_STALE event instead of a silent gap. Checked every 5 minutes.
+export const WATCHED=[["STEP_INDEX","DERIV_PUBLIC",300,"24/7"],["XAUUSD","BIQUOTE_AGGREGATE",300,"session"],["XAUUSD","BIQUOTE_AGGREGATE",900,"session"],["US30","BIQUOTE_AGGREGATE",300,"session"]];
+export function marketClosed(kind,now){
+  if(kind==="24/7")return false;
+  const d=new Date(now*1000),dow=d.getUTCDay(),h=d.getUTCHours();
+  return dow===6||(dow===5&&h>=21)||(dow===0&&h<22)||h===21||h===22; // weekend and the daily break (approximate, errs towards silence)
+}
+export async function feedWatchdog(db,now){
+  if(now%300>=60)return 0;
+  let raised=0;
+  for(const [symbol,provider,tf,kind] of WATCHED){
+    if(marketClosed(kind,now))continue;
+    const row=await db.prepare("SELECT MAX(epoch) AS last FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=?").bind(symbol,provider,tf).first();
+    const limit=tf===300?1800:3600;
+    if(row?.last&&now-(row.last+tf)<=limit)continue;
+    const component=`${symbol}:${provider}:${tf}`;
+    const recent=await db.prepare("SELECT 1 AS x FROM quorum_system_events WHERE event_type='FEED_STALE' AND component=? AND created_at>?").bind(component,now-1800).first();
+    if(recent)continue;
+    const mins=row?.last?Math.round((now-(row.last+tf))/60):null;
+    await db.prepare("INSERT INTO quorum_system_events(event_type,component,severity,message,created_at) VALUES ('FEED_STALE',?,'WARNING',?,?)").bind(component,mins===null?"No candles stored for this feed":`Latest closed candle is ${mins} minutes old`,now).run();
+    raised++;
+  }
+  return raised;
+}
+
 // Economic calendar fallback: one slot every 15 minutes, only while the GitHub Actions news collector has gone quiet.
 export async function newsCycle(db,now,runner=runNews){
   if(now%900>=60)return "NOT_DUE";
@@ -762,6 +787,7 @@ export default {
     const db=env.RESEARCH_DB;
     const started=Math.floor(Date.now()/1000);
     try{await newsCycle(db,started);}catch{console.warn("Quorum news collection deferred");}
+    try{await feedWatchdog(db,started);}catch{console.warn("Quorum feed watchdog deferred");}
     try{await evaluateRules(db,started);}catch{console.warn("Quorum rule evaluation deferred: schema or data not ready");}
     await db.prepare(`INSERT INTO quorum_workers(worker_id,worker_type,status,heartbeat_at)
       VALUES ('cloud-market-collector','MARKET_COLLECTOR','RUNNING',?)
