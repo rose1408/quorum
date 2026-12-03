@@ -24,7 +24,9 @@ test("M15 validates its own granularity and candle boundaries",()=>{
   assert.equal(allowedFocus("XAUUSD",900),true);
   assert.equal(allowedFocus("US30",900),false);
   assert.equal(allowedFocus("STEP_INDEX",900),false);
-  assert.equal(allowedFocus("BTCUSD",300),false);
+  assert.equal(allowedFocus("BTCUSD",300),true);
+  assert.equal(allowedFocus("BTCUSD",900),false);
+  assert.equal(allowedFocus("ETHUSD",300),false);
 });
 
 test("session market leading off-grid history fragment is discarded, never rounded",()=>{

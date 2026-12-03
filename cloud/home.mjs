@@ -1,7 +1,7 @@
 // Home dashboard: what Quorum has, per market, and where to find the researched strategies. No imports (the Worker inlines it).
 // Built from stored evidence only. Advisory research and paper trading only; nothing here places an order.
 
-const MARKETS=[["STEP_INDEX","Step Index","DERIV_PUBLIC",300],["XAUUSD","XAUUSD (gold)","BIQUOTE_AGGREGATE",300],["US30","US30","BIQUOTE_AGGREGATE",300]];
+const MARKETS=[["US30","US30","BIQUOTE_AGGREGATE",300],["USTEC","USTEC (Nasdaq 100)","BIQUOTE_AGGREGATE",300],["DE30","DE30 (DAX)","BIQUOTE_AGGREGATE",300],["XAUUSD","XAUUSD (gold)","BIQUOTE_AGGREGATE",300],["BTCUSD","BTCUSD (Bitcoin)","BIQUOTE_AGGREGATE",300],["STEP_INDEX","Step Index (paused)","DERIV_PUBLIC",300]];
 const pick=(o,k)=>o?.[k]??null;
 
 // strategies: the library; advisory: result of advisoryData (suggestions, live conditions, news, evidence).
@@ -25,7 +25,7 @@ export async function homeData(db,now,strategies,advisory){
     pine:s.pine?`/api/strategy/${s.pine}.pine`:null,
     evidence:s.evidence.map(id=>evById[id]).filter(Boolean).map(e=>({id:e.id,title:e.title,verdict:e.verdict,summary:e.summary})),
     live:s.ruleId?{state:ruleState.find(r=>r.rule===s.ruleId)??null,lastSignal:signals.find(x=>x.rule===s.ruleId)??null,signals:signals.filter(x=>x.rule===s.ruleId).length}:null}));
-  const workers=(await q("SELECT worker_id,status,heartbeat_at FROM quorum_workers ORDER BY heartbeat_at DESC LIMIT 14")).map(w=>{const age=now-w.heartbeat_at;return {id:w.worker_id,status:w.status,age,group:age<2700?"active":age<21600?"idle":"retired"};});
+  const workers=(await q("SELECT worker_id,status,heartbeat_at FROM quorum_workers ORDER BY heartbeat_at DESC LIMIT 30")).map(w=>{const age=now-w.heartbeat_at;return {id:w.worker_id,status:w.status,age,group:age<2700?"active":age<21600?"idle":"retired"};});
   const events=(await q("SELECT event_type,component,severity,created_at FROM quorum_system_events WHERE created_at>? ORDER BY created_at DESC LIMIT 200",now-86400));
   const evCounts={};for(const e of events)evCounts[e.event_type]=(evCounts[e.event_type]||0)+1;
   const warn=events.filter(e=>e.severity==="WARNING"||e.severity==="ERROR").length;
@@ -44,8 +44,8 @@ function pageMain(){
   const when=e=>e?new Date(e*1000).toLocaleString("en-PH",{timeZone:"Asia/Manila",weekday:"short",month:"short",day:"numeric",hour:"2-digit",minute:"2-digit",hour12:false}):"—";
   const ago=s=>s<90?Math.round(s)+"s ago":s<5400?Math.round(s/60)+" min ago":Math.round(s/3600)+" h ago";
   const STATUS={CANDIDATE:["Candidate","cand"],NO_EDGE:["Tested: no edge","none"],WATCH:["To watch","watch"]};
-  const MKT={STEP_INDEX:"Step Index",XAUUSD:"XAUUSD (gold)",US30:"US30"};
-  let DATA=null,cur="STEP_INDEX";
+  const MKT={STEP_INDEX:"Step Index (paused)",XAUUSD:"XAUUSD (gold)",US30:"US30",USTEC:"USTEC (Nasdaq 100)",DE30:"DE30 (DAX)",BTCUSD:"BTCUSD (Bitcoin)"};
+  let DATA=null,cur="US30";
   function badge(st){const b=STATUS[st]||[st,"watch"];return el("span",b[0],"badge "+b[1]);}
   function row(k,v){const r=el("div",undefined,"row");r.append(el("span",k,"muted"),el("strong",v));return r;}
   function copy(text,btn){const done=()=>{btn.textContent="Copied";setTimeout(()=>{btn.textContent=btn.dataset.label},1500)};

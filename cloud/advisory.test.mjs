@@ -5,8 +5,8 @@ import worker from "./worker.mjs";
 import {buildSuggestions,explain,answerQuestion,advisoryData,nextMondayDipEntry,ADVISORY_PAGE} from "./advisory.mjs";
 
 const ev=(id,market,verdict,extra={})=>({id,market,topic:id,title:"T "+id,verdict,summary:"S "+id,stats_json:'{"n":1}',caveats_json:'["caveat '+id+'"]',source:"src",...extra});
-const EVIDENCE=["step_null","step_profile","gold_scalp","gold_news","gold_simple10","gold_horizon","gold_profile","us30_dip","us30_allday","us30_horizon","us30_profile","data_limits","news_pipeline"]
-  .map(id=>ev(id,id.startsWith("step")?"STEP_INDEX":id.startsWith("gold")?"XAUUSD":id.startsWith("us30")?"US30":"ALL",id==="us30_dip"?"CANDIDATE":"NO_EDGE"));
+const EVIDENCE=["step_null","step_profile","gold_scalp","gold_news","gold_simple10","gold_horizon","gold_profile","us30_dip","us30_allday","us30_horizon","us30_profile","data_limits","news_pipeline","ustec_wed","de30_wed","indices_allday","btc_zone"]
+  .map(id=>ev(id,id.startsWith("step")?"STEP_INDEX":id.startsWith("gold")?"XAUUSD":id.startsWith("us30")?"US30":id.startsWith("ustec")||id==="indices_allday"?"USTEC":id.startsWith("de30")?"DE30":id.startsWith("btc")?"BTCUSD":"ALL",["us30_dip","ustec_wed","de30_wed"].includes(id)?"CANDIDATE":"NO_EDGE"));
 const ctx=(over={})=>({now:Date.UTC(2026,11,3,0,0,0)/1000,evidence:EVIDENCE,
   profiles:{XAUUSD:{median_bar_range_bps:10.56,year_range_bps:{2022:13,2023:10.7,2024:12.3,2025:16,2026:24}}},
   live:{XAUUSD:{last_close:4500},us30DipState:{status:"OUT_OF_WINDOW",bars:0,last_signal_epoch:null},seedDays:40},news:{total:40,withActual:0},...over});
@@ -17,9 +17,9 @@ test("the next Monday-dip entry is always a future Sunday 23:04 UTC (Monday 07:0
   const exact=Date.UTC(2026,11,6,23,4,0)/1000;assert.ok(nextMondayDipEntry(exact)>exact,"never returns a time that already passed");
 });
 
-test("every suggestion links only to stored evidence and the Monday dip is the only paper-trade candidate",()=>{
+test("every suggestion links only to stored evidence and the Monday dip rules on US30, USTEC and DE30 are the only paper-trade candidates",()=>{
   const s=buildSuggestions(ctx());
-  assert.deepEqual(s.filter(x=>x.action==="PAPER_TRADE").map(x=>x.market),["US30"]);
+  assert.deepEqual(s.filter(x=>x.action==="PAPER_TRADE").map(x=>x.market),["US30","USTEC","DE30"]);
   for(const x of s)for(const id of x.evidenceIds)assert.ok(EVIDENCE.some(e=>e.id===id),id);
   const vol=s.find(x=>x.id==="gold-size-by-volatility");assert.equal(vol.live.volRatio,1.8);assert.match(vol.summary,/\$/);
   assert.equal(s.find(x=>x.id==="us30-paper-dip").live.seeded,true);
@@ -44,12 +44,12 @@ test("the explainer answers from stored evidence only, filters by market, and ad
 });
 
 function fakeDb(rows){return {prepare:sql=>({bind:()=>({all:async()=>{for(const [re,res] of rows)if(re.test(sql))return {results:res};return {results:[]};}})})};}
-test("advisoryData assembles three markets from the database and tolerates empty tables",async()=>{
+test("advisoryData assembles six markets from the database and tolerates empty tables",async()=>{
   const full=await advisoryData(fakeDb([[/quorum_advisory_evidence/,EVIDENCE],[/quorum_market_profile/,[{symbol:"XAUUSD",timeframe_seconds:900,source:"MT5_EXPORT",period_start:"2018",period_end:"2026",profile_json:'{"median_bar_range_bps":10,"year_range_bps":{"2025":10,"2026":20},"hour_share_pct":{"13":8}}'}]],[/COUNT\(\*\) AS total/,[{total:40,withActual:2}]],[/COUNT\(\*\) AS n/,[{n:40}]]]),1796300000);
-  assert.deepEqual(full.markets.map(m=>m.symbol),["STEP_INDEX","XAUUSD","US30"]);
+  assert.deepEqual(full.markets.map(m=>m.symbol),["STEP_INDEX","XAUUSD","US30","USTEC","DE30","BTCUSD"]);
   assert.equal(full.news.withActual,2);assert.ok(full.markets[1].profile);assert.equal(full.markets[0].profile,null);
   assert.ok(full.markets.every(m=>m.suggestions.length>=2&&m.suggestions.every(s=>s.explain)));
-  const empty=await advisoryData(fakeDb([]),1796300000);assert.equal(empty.markets.length,3);assert.equal(empty.news.total,0);
+  const empty=await advisoryData(fakeDb([]),1796300000);assert.equal(empty.markets.length,6);assert.equal(empty.news.total,0);
 });
 
 test("advisory routes: page is served, data requires the owner, only GET",async()=>{
@@ -76,7 +76,7 @@ test("the page script runs: renders every market, explanations, the live Monday-
   vm.runInNewContext(ADVISORY_PAGE.match(/<script>([\s\S]*)<\/script>/)[1],sandbox);
   await new Promise(r=>setTimeout(r,20));
   assert.equal(byId.error.textContent,"","no page error: "+byId.error.textContent);
-  assert.equal(byId.tabs.children.length,3);
+  assert.equal(byId.tabs.children.length,6);
   const view=byId.view.textContent;assert.ok(view.includes("Paper-trade the Monday dip"));assert.ok(view.includes("Live state"));assert.ok(view.includes("Daily closes seeded from MT5 history: 0")||view.includes("seeded"));assert.ok(view.includes("How US30 behaves"));assert.ok(view.includes("What would change this"));
   byId.q.value="is the monday dip worth it?";await byId.askform.listeners.submit({preventDefault(){}});
   assert.ok(calls.some(u=>u.includes("/api/advisory/explain?q=is%20the%20monday")));assert.ok(byId.answer.textContent.includes("us30_dip"));
@@ -96,6 +96,6 @@ test("live refresh runs at most once an hour and stores statistics only",async()
   const writes=[];
   const mk=last=>({prepare:sql=>({bind:(...p)=>({first:async()=>({t:last}),all:async()=>({results:[]}),run:async()=>{writes.push(sql.slice(0,24));}}),first:async()=>({t:last}),all:async()=>({results:[]})})});
   assert.equal(await refreshLive(mk(1_800_000_000-600),1_800_000_000),0);
-  assert.equal(await refreshLive(mk(null),1_800_000_000),4);
-  assert.equal(writes.length,4);
+  assert.equal(await refreshLive(mk(null),1_800_000_000),7);
+  assert.equal(writes.length,7);
 });

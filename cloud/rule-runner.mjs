@@ -6,6 +6,8 @@ import {weeklyDipSignals,weeklyDipPlan,allDayLongSignals,allDayLongPlan,weekdayO
 const PH=US30_CLOCK.tzOffsetHours;
 // Monday 07:04 Philippine time until the next trading day starts (Tuesday 07:00): the weekly dip's entry window.
 const dipWindow=now=>{const wd=weekdayOf(now,PH),m=minuteOfDay(now,PH);return (wd===0&&m>=7*60+4)||(wd===1&&m<7*60);};
+// DE30 follows the German open: Monday 15:04 Philippine time until the next trading day starts (Tuesday 07:00).
+const dipWindowDE=now=>{const wd=weekdayOf(now,PH),m=minuteOfDay(now,PH);return (wd===0&&m>=15*60+4)||(wd===1&&m<7*60);};
 // The all-day-long candle closes 07:05 to 07:10; stay awake until noon so a slow collector still gets recorded.
 const dayWindow=now=>{const m=minuteOfDay(now,PH);return m>=7*60&&m<12*60;};
 
@@ -17,6 +19,10 @@ export const RULES = Object.freeze([
     run:c=>{const s=stepQSignals(c);return {s,plan:k=>stepQPlan(c,s,k)};}},
   {rule:"us30_weekly_dip",symbol:"US30",tf:300,sources:["BIQUOTE_AGGREGATE"],warmup:0,minBars:3,window:9000,gate:dipWindow,seed:true,
     run:(c,seed)=>{const s=weeklyDipSignals(c,{},undefined,seed);return {s,plan:k=>weeklyDipPlan(c,s,k),warming:s.dailyCloses<25};}},
+  {rule:"ustec_weekly_dip",symbol:"USTEC",tf:300,sources:["BIQUOTE_AGGREGATE"],warmup:0,minBars:3,window:9000,gate:dipWindow,seed:true,
+    run:(c,seed)=>{const s=weeklyDipSignals(c,{maDays:9},undefined,seed);return {s,plan:k=>weeklyDipPlan(c,s,k),warming:s.dailyCloses<9};}},
+  {rule:"de30_weekly_dip",symbol:"DE30",tf:300,sources:["BIQUOTE_AGGREGATE"],warmup:0,minBars:3,window:9000,gate:dipWindowDE,seed:true,
+    run:(c,seed)=>{const s=weeklyDipSignals(c,{maDays:40,startMinute:15*60+4},undefined,seed);return {s,plan:k=>weeklyDipPlan(c,s,k),warming:s.dailyCloses<40};}},
   {rule:"us30_all_day_long",symbol:"US30",tf:300,sources:["BIQUOTE_AGGREGATE"],warmup:1,minBars:3,window:60,gate:dayWindow,
     run:c=>{const s=allDayLongSignals(c);return {s,plan:k=>allDayLongPlan(c,s,k)};}},
 ]);

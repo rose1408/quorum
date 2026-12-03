@@ -7,13 +7,16 @@ const MARKETS=[
   {symbol:"STEP_INDEX",label:"Step Index",stance:"NO_EDGE",headline:"A synthetic random walk: no directional rule can be expected to beat its costs. Quorum does not suggest trading it for profit; use a demo only to practise execution."},
   {symbol:"XAUUSD",label:"XAUUSD (gold)",stance:"NO_EDGE",headline:"No scalping, news-reaction or multi-hour rule survives costs. One overnight pattern is worth a forward demo test. Volatility and session timing are the useful knowledge."},
   {symbol:"US30",label:"US30",stance:"ONE_CANDIDATE",headline:"One candidate: your Monday dip rule, under live paper test. The all-day-long rule has no evidence."},
+  {symbol:"USTEC",label:"USTEC (Nasdaq 100)",stance:"ONE_CANDIDATE",headline:"One candidate: your Monday-to-Wednesday dip rule, now under live paper test. The all-day-long rule loses."},
+  {symbol:"DE30",label:"DE30 (DAX)",stance:"ONE_CANDIDATE",headline:"One candidate: your Monday-to-Wednesday dip rule, now under live paper test. The all-day-long rule shows nothing."},
+  {symbol:"BTCUSD",label:"BTCUSD (Bitcoin)",stance:"NO_EDGE",headline:"Newly added as the 24/7 market. Your Zone Break rule shows nothing; Quorum is collecting and researching it and reports after a week."},
 ];
 const parse=s=>{try{return s?JSON.parse(s):null}catch{return null}};
 const median=a=>{const s=a.filter(Number.isFinite).sort((x,y)=>x-y);return s.length?s[Math.floor(s.length/2)]:null};
 const r1=x=>Number.isFinite(x)?Math.round(x*10)/10:null;
 
 // ---- Live conditions: recomputed every hour from the stored closed candles ----
-export const LIVE_STREAMS=[["STEP_INDEX","DERIV_PUBLIC",300],["XAUUSD","BIQUOTE_AGGREGATE",900],["XAUUSD","BIQUOTE_AGGREGATE",300],["US30","BIQUOTE_AGGREGATE",300]];
+export const LIVE_STREAMS=[["STEP_INDEX","DERIV_PUBLIC",300],["XAUUSD","BIQUOTE_AGGREGATE",900],["XAUUSD","BIQUOTE_AGGREGATE",300],["US30","BIQUOTE_AGGREGATE",300],["USTEC","BIQUOTE_AGGREGATE",300],["DE30","BIQUOTE_AGGREGATE",300],["BTCUSD","BIQUOTE_AGGREGATE",300]];
 const bps=r=>r.close>0?(r.high-r.low)/r.close*1e4:null;
 // rows: closed candles in time order. baseline: typical bar range in bps over the long history, when the timeframe matches.
 export function computeLive(rows,now,tf,baseline=null){
@@ -89,6 +92,30 @@ export function buildSuggestions(ctx){
     title:"Paper-trade the Monday dip and judge it on the live record",
     summary:"On 8 years of history your rule averaged +0.36% per trade net of costs (154 trades, t 2.6, permutation p 0.015), positive in two of three periods and flat in 2022-23. That is the only candidate with evidence beyond drift, but many tests were run overall, so it needs a live paper record before anyone trusts it.",
     evidenceIds:["us30_dip","us30_profile","data_limits"].filter(has),live:dipLive});
+  out.push({id:"ustec-paper-dip",market:"USTEC",action:"PAPER_TRADE",confidence:"LOW",
+    title:"Paper-trade the Nasdaq Monday-to-Wednesday dip",
+    summary:"On 8 years your rule averaged +0.57% per trade net of costs (172 trades, t 2.5), positive in all three periods. Buying every Monday with no filter also did well, so the window matters more than the dip. It needs a live record.",
+    evidenceIds:["ustec_wed","indices_allday"].filter(has),live:{}});
+  out.push({id:"de30-paper-dip",market:"DE30",action:"PAPER_TRADE",confidence:"LOW",
+    title:"Paper-trade the DAX Monday-to-Wednesday dip",
+    summary:"On 8 years your rule averaged +0.63% per trade net of costs (153 trades, t 3.0), positive in all three periods but not significant in 2018-2021. It needs a live record.",
+    evidenceIds:["de30_wed","indices_allday"].filter(has),live:{}});
+  out.push({id:"ustec-drop-allday",market:"USTEC",action:"DEPRIORITISE",confidence:"MEDIUM",
+    title:"Deprioritise the all-day-long rule on Nasdaq",
+    summary:"559 trades averaged about -0.12% per trade net of costs and lost in every period.",
+    evidenceIds:["indices_allday"].filter(has),live:{}});
+  out.push({id:"de30-drop-allday",market:"DE30",action:"DEPRIORITISE",confidence:"MEDIUM",
+    title:"Deprioritise the all-day-long rule on the DAX",
+    summary:"1,707 trades averaged about +0.04% per trade net of costs, which is indistinguishable from zero.",
+    evidenceIds:["indices_allday"].filter(has),live:{}});
+  out.push({id:"btc-collect",market:"BTCUSD",action:"WAIT_FOR_DATA",confidence:"LOW",
+    title:"Let Quorum collect and research Bitcoin for a week",
+    summary:"BTCUSD was added as the 24/7 market. Your Zone Break rule shows no edge on 5 years of history. Quorum is now collecting candles and running its research continuously; review after one week before deciding to keep it.",
+    evidenceIds:["btc_zone"].filter(has),live:{}});
+  out.push({id:"btc-no-zone",market:"BTCUSD",action:"DO_NOT_TRADE_RULE",confidence:"MEDIUM",
+    title:"Do not expect an edge from Zone Break on Bitcoin",
+    summary:"1,486 trades since 2021 averaged about 0.01% net, negative in 2022-23 and negative at a higher cost. Weekend spreads on crypto are wider than the assumed cost, which would make it worse.",
+    evidenceIds:["btc_zone"].filter(has),live:{}});
   out.push({id:"us30-drop-allday",market:"US30",action:"DEPRIORITISE",confidence:"MEDIUM",
     title:"Deprioritise the all-day-long rule",
     summary:"690 trades averaged about -9 points net with no consistent period, and a multi-hour fade did not work either.",
@@ -147,7 +174,7 @@ const TOPICS=[
   [/gold|xau/i,["gold_scalp","gold_news","gold_overnight","gold_profile"]],
   [/us30|dow|index/i,["us30_dip","us30_allday","us30_profile"]],
 ];
-const NAMED={XAUUSD:/gold|xau/i,US30:/us30|dow\b|monday|all.?day/i,STEP_INDEX:/step|synthetic/i};
+const NAMED={XAUUSD:/gold|xau/i,US30:/us30|dow\b|monday|all.?day/i,STEP_INDEX:/step|synthetic/i,USTEC:/ustec|nasdaq|nas100|us100/i,DE30:/de30|dax\b|german/i,BTCUSD:/btc|bitcoin|crypto/i};
 export function answerQuestion(question,market,evidence){
   const text=String(question||"").slice(0,300);
   let ids=[];for(const [re,list] of TOPICS)if(re.test(text))for(const id of list)if(!ids.includes(id))ids.push(id);
