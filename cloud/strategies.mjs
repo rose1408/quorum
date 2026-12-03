@@ -116,11 +116,11 @@ export const STRATEGIES=[
    evidence:["gold_news","news_pipeline"],pine:null,demo:["Nothing to run. Quorum keeps collecting consensus and actual figures so this can be retested when more releases are stored."],
    caveats:["FOMC samples are tiny and flip sign."]},
   {id:"step_q",market:"STEP_INDEX",name:"PF STEP Q (your rule)",ruleId:"step_q",status:"NO_EDGE",
-   verdict:"Step Index behaves like a random walk: 14 pre-registered ideas found nothing. Your Step Q rule is ported and runs live in Quorum for evidence only.",
+   verdict:"Step Index is a synthetic random walk, so by construction no directional rule can be expected to beat its costs. 14 pre-registered ideas found nothing, and your Step Q rule shows no edge either. Quorum does not suggest trading it for profit. It runs your rule live for evidence only.",
    rules:{entry:"As in your PF STEP Q script, ported to Quorum.",stop:"As defined in the rule.",exit:"As defined in the rule.",size:"Smallest allowed.",clock:"Evaluated on every closed M5 candle."},
    evidence:["step_null","step_profile"],pine:null,
    demo:["Run your own PF STEP Q script on a Deriv demo account; it is the same rule.","Quorum's Live state line shows what the cloud copy of the rule sees."],
-   caveats:["A random walk has no edge to find: costs, not skill, decide the result."]},
+   caveats:["There is no edge to find in a random walk: costs, not skill, decide the result.","The only real levers are keeping costs and size small, or not trading it. A demo is useful for practising execution, not for proving a strategy."]},
 ];
 
 export function strategyPine(id){return Object.hasOwn(PINE,id)?PINE[id]:null;}

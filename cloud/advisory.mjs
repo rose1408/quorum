@@ -4,7 +4,7 @@
 // Advisory research only. Nothing here places an order or changes a rule.
 
 const MARKETS=[
-  {symbol:"STEP_INDEX",label:"Step Index",stance:"NO_EDGE",headline:"No evidence of a tradable edge. A random walk: costs, not skill, decide the result."},
+  {symbol:"STEP_INDEX",label:"Step Index",stance:"NO_EDGE",headline:"A synthetic random walk: no directional rule can be expected to beat its costs. Quorum does not suggest trading it for profit; use a demo only to practise execution."},
   {symbol:"XAUUSD",label:"XAUUSD (gold)",stance:"NO_EDGE",headline:"No scalping, news-reaction or multi-hour rule survives costs. One overnight pattern is worth a forward demo test. Volatility and session timing are the useful knowledge."},
   {symbol:"US30",label:"US30",stance:"ONE_CANDIDATE",headline:"One candidate: your Monday dip rule, under live paper test. The all-day-long rule has no evidence."},
 ];
