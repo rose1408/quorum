@@ -846,7 +846,20 @@ export default {
       try{
         if(started%300<60&&!["PROVIDER_CIRCUIT_OPEN","PROVIDER_COOLDOWN","PROVIDER_GLOBAL_COOLDOWN"].includes(status)){
           const stale=await db.prepare("SELECT 1 AS x FROM quorum_workers WHERE worker_id='research:STEP_INDEX:DERIV_PUBLIC:300' AND heartbeat_at<?").bind(started-900).first();
-          if(stale)await offlineResearch(db,Math.floor(Date.now()/1000));
+          if(stale){
+            const key=["STEP_INDEX","DERIV_PUBLIC",300],n=Math.floor(Date.now()/1000);
+            const last=await db.prepare("SELECT MAX(epoch) AS e FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=?").bind(...key).first();
+            if(last?.e&&n-(last.e+300)<=900){
+              const shadow=await db.prepare("SELECT next_epoch FROM quorum_shadow_accounts WHERE symbol=? AND provider=? AND timeframe_seconds=? AND state IN ('ACTIVE','GAP_SUSPENDED') LIMIT 1").bind(...key).first();
+              let rs;
+              if(shadow&&shadow.next_epoch+300<=n)rs=await shadowCycle(db,key,n);
+              else{
+                const dirty=await db.prepare("SELECT id FROM quorum_cloud_trials WHERE symbol=? AND provider=? AND timeframe_seconds=? AND policy=? AND state='COMPLETED' AND NOT EXISTS (SELECT 1 FROM quorum_lifecycle_checkpoints c WHERE c.trial_id=quorum_cloud_trials.id) ORDER BY cutoff LIMIT 1").bind(...key,V8).first();
+                rs=dirty?await persistLifecycle(db,key,dirty.id,n):await nextResearchCycle(db,key,n);
+              }
+              await db.prepare("INSERT INTO quorum_workers(worker_id,worker_type,status,heartbeat_at) VALUES (?,'RESEARCH',?,?) ON CONFLICT(worker_id) DO UPDATE SET status=excluded.status,heartbeat_at=excluded.heartbeat_at").bind("research:"+key.join(":"),rs,Math.floor(Date.now()/1000)).run();
+            }
+          }
         }
       }catch{console.warn("Quorum Step Index research turn deferred");}
       if((status==="ONLINE"||result.researchReady===true) && result.key) {
