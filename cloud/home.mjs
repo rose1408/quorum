@@ -9,12 +9,12 @@ export async function homeData(db,now,strategies,advisory){
   const q=async(sql,...p)=>{try{return (await db.prepare(sql).bind(...p).all()).results??[];}catch{return [];}};
   const markets=[];
   for(const [symbol,label,provider,tf] of MARKETS){
-    const s=(await q("SELECT COUNT(*) AS n,MAX(epoch) AS last FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=?",symbol,provider,tf))[0]??{};
+    const s=(await q("SELECT MIN(epoch) AS first,MAX(epoch) AS last FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=?",symbol,provider,tf))[0]??{};
     const px=(await q("SELECT close FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? ORDER BY epoch DESC LIMIT 1",symbol,provider,tf))[0];
     const adv=(advisory?.markets??[]).find(m=>m.symbol===symbol);
     const live=(adv?.live??[]).find(l=>l.timeframe_seconds===tf&&l.status==="OK")??(adv?.live??[]).find(l=>l.status==="OK")??null;
     const lib=strategies.filter(x=>x.market===symbol);
-    markets.push({symbol,label,provider,timeframe_seconds:tf,bars:s.n??0,last_epoch:s.last??null,price:px?.close??null,
+    markets.push({symbol,label,provider,timeframe_seconds:tf,bars:s.last&&s.first?Math.round((s.last-s.first)/tf)+1:0,last_epoch:s.last??null,price:px?.close??null,
       fresh:s.last?now-s.last<1500:false,stance:adv?.stance??null,headline:adv?.headline??null,live,
       researched:lib.length,candidates:lib.filter(x=>x.status==="CANDIDATE").length,watch:lib.filter(x=>x.status==="WATCH").length,noEdge:lib.filter(x=>x.status==="NO_EDGE").length});
   }

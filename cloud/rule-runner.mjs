@@ -62,12 +62,13 @@ export async function evaluateRules(db,now,rules=RULES){
   const done=[];
   for(const r of rules){
     let providers;
-    try{providers=(await db.prepare("SELECT DISTINCT provider FROM quorum_candles WHERE symbol=? AND timeframe_seconds=?").bind(r.symbol,r.tf).all()).results;}
+    if(r.sources){providers=r.sources.map(provider=>({provider}));}
+    else try{providers=(await db.prepare("SELECT DISTINCT provider FROM quorum_candles WHERE symbol=? AND timeframe_seconds=?").bind(r.symbol,r.tf).all()).results;}
     catch{done.push([r.rule,"ERROR"]);continue;}
     for(const {provider} of providers){
       if(r.sources&&!r.sources.includes(provider))continue; // US30 is traded on Biquote only; Deriv US30 is retired
       // One rule failing (for example a table not migrated yet) must never stop the others.
-      try{done.push([provider,await evaluateOne(db,now,r,provider),r.rule]);}
+      try{const st=await evaluateOne(db,now,r,provider);if(st!=="NO_DATA"||!r.sources)done.push([provider,st,r.rule]);}
       catch(error){console.warn("Quorum rule "+r.rule+" failed: "+String(error?.message??error).slice(0,200));done.push([provider,"ERROR",r.rule]);}
     }
   }

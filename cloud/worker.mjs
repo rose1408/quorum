@@ -1501,7 +1501,7 @@ async function dashboardData(db,url){
     db.prepare("SELECT provider,status,reason,failures,next_probe_at,updated_at FROM quorum_provider_gateway WHERE provider=?").bind(provider).all(),
     db.prepare("SELECT epoch,open,high,low,close FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? ORDER BY epoch DESC LIMIT 180").bind(symbol,provider==="DERIV_PUBLIC"?ALT:"DERIV_PUBLIC",tf).all(),
     db.prepare("SELECT id,state,cutoff,forward_start,updated_at,scores_json,decision_json,hypotheses_json FROM quorum_v12_jobs WHERE symbol=? AND provider=? AND timeframe_seconds=? ORDER BY cutoff DESC LIMIT 100").bind(...key).all(),
-    db.prepare("SELECT COUNT(*) n,MIN(epoch) first,MAX(epoch) last FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=?").bind(...key).all(),
+    db.prepare("SELECT (MAX(epoch)-MIN(epoch))/? + 1 n,MIN(epoch) first,MAX(epoch) last FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=?").bind(tf,...key).all(),
     db.prepare("SELECT next_end,status,updated_at,pages FROM quorum_v12_history WHERE symbol=? AND provider=? AND timeframe_seconds=?").bind(...key).all(),
     db.prepare("SELECT symbol,provider,timeframe_seconds,state,account_json FROM (SELECT symbol,provider,timeframe_seconds,state,account_json,ROW_NUMBER() OVER(PARTITION BY symbol,timeframe_seconds ORDER BY CASE WHEN state IN ('ACTIVE','GAP_SUSPENDED') THEN 0 ELSE 1 END,updated_at DESC,id DESC) rn FROM quorum_shadow_accounts) WHERE rn=1 LIMIT 4").all()
   ]);

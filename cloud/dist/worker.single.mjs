@@ -358,12 +358,13 @@ async function evaluateRules(db,now,rules=RULES){
   const done=[];
   for(const r of rules){
     let providers;
-    try{providers=(await db.prepare("SELECT DISTINCT provider FROM quorum_candles WHERE symbol=? AND timeframe_seconds=?").bind(r.symbol,r.tf).all()).results;}
+    if(r.sources){providers=r.sources.map(provider=>({provider}));}
+    else try{providers=(await db.prepare("SELECT DISTINCT provider FROM quorum_candles WHERE symbol=? AND timeframe_seconds=?").bind(r.symbol,r.tf).all()).results;}
     catch{done.push([r.rule,"ERROR"]);continue;}
     for(const {provider} of providers){
       if(r.sources&&!r.sources.includes(provider))continue; // US30 is traded on Biquote only; Deriv US30 is retired
       // One rule failing (for example a table not migrated yet) must never stop the others.
-      try{done.push([provider,await evaluateOne(db,now,r,provider),r.rule]);}
+      try{const st=await evaluateOne(db,now,r,provider);if(st!=="NO_DATA"||!r.sources)done.push([provider,st,r.rule]);}
       catch(error){console.warn("Quorum rule "+r.rule+" failed: "+String(error?.message??error).slice(0,200));done.push([provider,"ERROR",r.rule]);}
     }
   }
@@ -979,12 +980,12 @@ async function homeData(db,now,strategies,advisory){
   const q=async(sql,...p)=>{try{return (await db.prepare(sql).bind(...p).all()).results??[];}catch{return [];}};
   const markets=[];
   for(const [symbol,label,provider,tf] of MARKETS){
-    const s=(await q("SELECT COUNT(*) AS n,MAX(epoch) AS last FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=?",symbol,provider,tf))[0]??{};
+    const s=(await q("SELECT MIN(epoch) AS first,MAX(epoch) AS last FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=?",symbol,provider,tf))[0]??{};
     const px=(await q("SELECT close FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? ORDER BY epoch DESC LIMIT 1",symbol,provider,tf))[0];
     const adv=(advisory?.markets??[]).find(m=>m.symbol===symbol);
     const live=(adv?.live??[]).find(l=>l.timeframe_seconds===tf&&l.status==="OK")??(adv?.live??[]).find(l=>l.status==="OK")??null;
     const lib=strategies.filter(x=>x.market===symbol);
-    markets.push({symbol,label,provider,timeframe_seconds:tf,bars:s.n??0,last_epoch:s.last??null,price:px?.close??null,
+    markets.push({symbol,label,provider,timeframe_seconds:tf,bars:s.last&&s.first?Math.round((s.last-s.first)/tf)+1:0,last_epoch:s.last??null,price:px?.close??null,
       fresh:s.last?now-s.last<1500:false,stance:adv?.stance??null,headline:adv?.headline??null,live,
       researched:lib.length,candidates:lib.filter(x=>x.status==="CANDIDATE").length,watch:lib.filter(x=>x.status==="WATCH").length,noEdge:lib.filter(x=>x.status==="NO_EDGE").length});
   }
@@ -2600,7 +2601,7 @@ async function dashboardData(db,url){
     db.prepare("SELECT provider,status,reason,failures,next_probe_at,updated_at FROM quorum_provider_gateway WHERE provider=?").bind(provider).all(),
     db.prepare("SELECT epoch,open,high,low,close FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? ORDER BY epoch DESC LIMIT 180").bind(symbol,provider==="DERIV_PUBLIC"?ALT:"DERIV_PUBLIC",tf).all(),
     db.prepare("SELECT id,state,cutoff,forward_start,updated_at,scores_json,decision_json,hypotheses_json FROM quorum_v12_jobs WHERE symbol=? AND provider=? AND timeframe_seconds=? ORDER BY cutoff DESC LIMIT 100").bind(...key).all(),
-    db.prepare("SELECT COUNT(*) n,MIN(epoch) first,MAX(epoch) last FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=?").bind(...key).all(),
+    db.prepare("SELECT (MAX(epoch)-MIN(epoch))/? + 1 n,MIN(epoch) first,MAX(epoch) last FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=?").bind(tf,...key).all(),
     db.prepare("SELECT next_end,status,updated_at,pages FROM quorum_v12_history WHERE symbol=? AND provider=? AND timeframe_seconds=?").bind(...key).all(),
     db.prepare("SELECT symbol,provider,timeframe_seconds,state,account_json FROM (SELECT symbol,provider,timeframe_seconds,state,account_json,ROW_NUMBER() OVER(PARTITION BY symbol,timeframe_seconds ORDER BY CASE WHEN state IN ('ACTIVE','GAP_SUSPENDED') THEN 0 ELSE 1 END,updated_at DESC,id DESC) rn FROM quorum_shadow_accounts) WHERE rn=1 LIMIT 4").all()
   ]);
