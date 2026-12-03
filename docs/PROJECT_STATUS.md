@@ -178,3 +178,9 @@ every year but is probably a spread artifact; unverified without bid/ask tick da
 - Rules: ustec_weekly_dip (9-day average, Mon 07:04 PH) and de30_weekly_dip (40-day average, Mon 15:04 PH), both exit Wed 04:55 PH, running live in the rule runner. Daily-close seeds (90 days each, from MT5 exports) were loaded into quorum_daily_seed in D1 directly (not committed).
 - Study: research/offline-study-2026-12/study_newmarkets.py. USTEC and DE30 Monday-to-Wednesday long are CANDIDATE (t 2.5 and 3.0, positive in all periods; unfiltered Monday buys are also positive, so the window matters more than the dip). AllLong USTEC/DE30, Zone Break on gold, silver and BTCUSD: no edge. Costs assumed; 9 tests run.
 - Deployed Worker version 0f4f3be... from commit 205ff08. Strategy cards and evidence rows added to the home dashboard.
+
+## 2026-12-03 D1 read-quota incident
+- D1 free tier (5M rows read/day) was exceeded (10M in 24 h) after adding USTEC/DE30/BTCUSD; writes/collection paused until 00:00 UTC.
+- Cause: per-minute `SELECT DISTINCT provider` scans in the rule runner (x6 rules) and `COUNT(*)` candle scans in the dashboard/home data.
+- Fix (commit 1210380, Worker 8a529539): rule runner uses each rule's declared `sources`; counts now use MIN/MAX(epoch) index lookups (bars approximate).
+- Follow-up: re-check read volume after the 08:00 Manila reset; Workers Paid only with owner approval.
