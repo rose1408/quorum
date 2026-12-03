@@ -61,3 +61,6 @@ First live Monday dip check: Sunday 23:04 UTC. Verify the `us30_weekly_dip` row 
 FRED actuals added (cloud/news-core.mjs FRED_MAP). Watchdog grace after the daily break. Pending: verify Claims actual on 2026-12-03, loop self-restart ~03:12 UTC, NFP actual on 2026-12-04, first Monday dip window 2026-12-06 23:04 UTC.
 
 Dashboard: /dashboard (home, strategy library) and /dashboard/classic. Add new research to STRATEGIES in cloud/strategies.mjs and its evidence in cloud/advisory-evidence.sql. Pine scripts unverified in TradingView.
+
+## Update 2026-12-03 (new markets)
+Added USTEC, DE30, BTCUSD to collection, research and the home dashboard; see PROJECT_STATUS.md. Open items: first live USTEC/DE30 signals Monday 2026-12-07; one-week review on 2026-12-10; Pine scripts for the two new rules are unverified in TradingView; seeds for the 40/9-day averages live only in D1.

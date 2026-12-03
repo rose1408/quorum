@@ -171,3 +171,10 @@ every year but is probably a spread artifact; unverified without bid/ask tick da
 ## 2026-12-03 Classic dashboard cleanup; gap-rule decision
 - /dashboard/classic: removed the cTrader stream option and authorisation link, removed the Deriv-vs-Biquote comparison panel (Deriv gold and US30 are no longer collected), updated the stale Strategy Lab note, renamed the gateway panel to "Deriv fallback connection" with an explanation, and added a Home link. Backend queries are unchanged.
 - Decision: the session-aware gap rule for V8/V12 was NOT made. Forward windows, shadow accounts and frozen trials all index bars by exact epoch arithmetic, so allowing gaps in only the job-start check would create trials that can never be evaluated forward. It would need a redesign of window indexing with its own tests. Cloud research stays gap-strict; long-history research is done offline on the MT5 exports.
+
+## 2026-12-03: new markets USTEC, DE30, BTCUSD
+- Owner chose BTCUSD as the 24/7 market for now (Step Index paused, data and Step Q kept); review after one week (2026-12-10), then decide whether to keep it or try another pair (XAGUSD is the next candidate).
+- Biquote (free feed) carries USTEC, DE30, BTCUSD, XAGUSD (verified with cloud-newmarkets-probe.yml). USTEC, DE30, BTCUSD M5 streams are enabled and collected; the Biquote collector now polls up to three due streams per visit and the V12 freshness guard is 420 s.
+- Rules: ustec_weekly_dip (9-day average, Mon 07:04 PH) and de30_weekly_dip (40-day average, Mon 15:04 PH), both exit Wed 04:55 PH, running live in the rule runner. Daily-close seeds (90 days each, from MT5 exports) were loaded into quorum_daily_seed in D1 directly (not committed).
+- Study: research/offline-study-2026-12/study_newmarkets.py. USTEC and DE30 Monday-to-Wednesday long are CANDIDATE (t 2.5 and 3.0, positive in all periods; unfiltered Monday buys are also positive, so the window matters more than the dip). AllLong USTEC/DE30, Zone Break on gold, silver and BTCUSD: no edge. Costs assumed; 9 tests run.
+- Deployed Worker version 0f4f3be... from commit 205ff08. Strategy cards and evidence rows added to the home dashboard.
