@@ -60,7 +60,7 @@ E_=[
  "Daily entry and next-morning exit as in your AllLong bot. USTEC: 559 trades, -0.12% per trade net, negative in every period. DE30: 1,707 trades, +0.04% per trade, indistinguishable from zero.",
  {"ustec_trades":559,"ustec_mean_pct":-0.122,"de30_trades":1707,"de30_mean_pct":0.041},["Costs are assumptions."],"study_newmarkets.py"),
 ("gold_zone","XAUUSD","zone_break","Gold Zone Break (owner's ZoneBreak rule)","NO_EDGE",
- "Zone 09:05-12:05 Manila, breakout orders at 12:05, 1% stop, close 00:55: 3,382 trades, +0.02% per trade net of 0.40 USD (t 1.4) and negative at a 1.00 USD stress cost. The same rule on silver (XAGUSD) loses 0.18% per trade because a 1% stop is too tight for silver.",
+ "Zone 09:05-12:05 Manila, breakout orders at 12:05, 1% stop, close 00:55: 3,382 trades, +0.02% per trade net of 0.40 USD (t 1.4) and negative at a 1.00 USD stress cost. The same rule on silver (XAGUSD) loses 0.18% per trade with gold's 1% stop, which may be too tight for silver.",
  {"gold_trades":3382,"gold_mean_bp_net":1.67,"gold_stress_mean_bp":-1.4,"silver_trades":3381,"silver_mean_bp_net":-18.2},["Intrabar order of stops and entries is assumed conservative.","Silver was tested with gold's settings only."],"study_newmarkets.py"),
 ("btc_zone","BTCUSD","zone_break","BTCUSD Zone Break (owner's ZoneBreak rule)","NO_EDGE",
  "Zone 11:00-15:00 Manila, one trade a day, stop at the other side of the zone, close 02:00: 1,486 trades since 2021, +0.01% per trade net of 25 USD, negative in 2022-23 and at the stress cost. BTCUSD is kept as a 24/7 market for Quorum to research; this particular rule shows nothing.",
