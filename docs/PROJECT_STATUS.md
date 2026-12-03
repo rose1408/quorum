@@ -152,3 +152,8 @@ every year but is probably a spread artifact; unverified without bid/ask tick da
 - New table quorum_live_profile (cloud/live-schema.sql, applied). The Worker recomputes hourly, per stream, from stored closed candles: 7-day and 24-hour median bar range, ratio to the long-history typical range, volatility regime (HIGH above 1.5x, LOW below 0.67x), 24h change, stored-bar coverage and range by UTC hour.
 - The advisory page shows a Live conditions panel per market. Statistics only; no raw prices stored.
 - Limit: with about a week of stored candles the weekly figures are thin; the reference is the long MT5 history where the timeframe matches.
+
+## 2026-12-03 Dashboard rebuilt around the strategy library
+- /dashboard is now a home page: per-pair cards, a matrix answering "has Quorum researched a strategy for this pair", and a strategy library per market (cloud/strategies.mjs, cloud/home.mjs). The previous eight-page dashboard moved to /dashboard/classic.
+- Each strategy card shows verdict, rules in plain words (copyable), how to test on a demo account, live rule state and evidence. TradingView Pine scripts are served for the two US30 rules at /api/strategy/<id>.pine (owner only). They were written from the rule definitions and have NOT been compiled or backtested by Quorum.
+- Only the US30 Monday dip is flagged CANDIDATE; every other researched idea is NO_EDGE. Update statuses in cloud/strategies.mjs when new research lands.

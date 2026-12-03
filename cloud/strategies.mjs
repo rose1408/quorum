@@ -1,0 +1,120 @@
+// Strategy library: every strategy Quorum has researched, per market, with its verdict, plain-language rules and how to
+// test it on a demo account. No imports (the Worker inlines it). Advisory research only; nothing here places an order.
+// Times are Philippine time (UTC+8), the clock the rules were written in.
+
+export const PINE_DIP=`//@version=5
+// Quorum US30 Monday dip, Philippine time. Written from the rule definition; paste into the Pine Editor and Add to chart (5 minute US30 chart).
+strategy("Quorum US30 Monday dip (PHT)", overlay=true, initial_capital=10000, default_qty_type=strategy.fixed, default_qty_value=1, process_orders_on_close=true)
+maDays   = input.int(25, "Average length (days)", minval=2)
+stopPct  = input.float(5.0, "Stop loss %", minval=0.1) / 100
+useDaily = input.bool(false, "Use TradingView daily bars for the average (if the chart holds less than 30 days of 5m history)")
+tz = "Asia/Manila"
+wd = dayofweek(time_close, tz)
+mn = hour(time_close, tz) * 60 + minute(time_close, tz)
+inWindow = (wd == dayofweek.monday and mn >= 7 * 60 + 4) or (wd == dayofweek.tuesday and mn < 7 * 60)
+// daily closes where a trading day starts at 07:00 Manila time
+dayId = math.floor((time / 1000 + 8 * 3600 - 7 * 3600) / 86400)
+var closes = array.new_float()
+var int curDay = na
+var float lastClose = na
+if na(curDay)
+    curDay := dayId
+else if dayId != curDay
+    array.push(closes, lastClose)
+    curDay := dayId
+lastClose := close
+n = array.size(closes)
+ownMa = n >= maDays ? array.avg(array.slice(closes, n - maDays, n)) : na
+dailyMa = request.security(syminfo.tickerid, "D", ta.sma(close, maDays)[1], lookahead = barmerge.lookahead_on)
+ma = useDaily ? dailyMa : ownMa
+plot(ma, "Average", color.orange)
+var bool fired = false
+if not inWindow
+    fired := false
+dip = inWindow and not na(ma) and close < ma and not fired
+if dip and strategy.position_size == 0
+    strategy.entry("Dip", strategy.long)
+    fired := true
+    alert("US30 Monday dip: BUY now. Stop " + str.tostring(close * (1 - stopPct), "#.##") + ". Close Wednesday 04:55 Manila time.", alert.freq_once_per_bar)
+if strategy.position_size > 0
+    strategy.exit("Stop", "Dip", stop = strategy.position_avg_price * (1 - stopPct))
+exitDue = wd >= dayofweek.thursday or (wd == dayofweek.wednesday and mn >= 4 * 60 + 55)
+if exitDue and strategy.position_size > 0
+    strategy.close("Dip", comment = "Wednesday 04:55 exit")
+    alert("US30 Monday dip: CLOSE the position now.", alert.freq_once_per_bar)
+`;
+
+export const PINE_ALLDAY=`//@version=5
+// Quorum US30 all-day-long, Philippine time. Written from the rule definition; paste into the Pine Editor and Add to chart (5 minute US30 chart).
+strategy("Quorum US30 all-day-long (PHT)", overlay=true, initial_capital=10000, default_qty_type=strategy.fixed, default_qty_value=1, process_orders_on_close=true)
+stopPct = input.float(5.0, "Stop loss %", minval=0.1) / 100
+tz = "Asia/Manila"
+mn = hour(time_close, tz) * 60 + minute(time_close, tz)
+dayKey = year(time_close, tz) * 10000 + month(time_close, tz) * 100 + dayofmonth(time_close, tz)
+inEntry = mn >= 7 * 60 + 5 and mn < 7 * 60 + 10
+var int entryDay = na
+if inEntry and strategy.position_size == 0
+    strategy.entry("Long", strategy.long)
+    entryDay := dayKey
+    alert("US30 all-day-long: BUY now. Stop " + str.tostring(close * (1 - stopPct), "#.##") + ". Close tomorrow 05:50 Manila time.", alert.freq_once_per_bar)
+if strategy.position_size > 0
+    strategy.exit("Stop", "Long", stop = strategy.position_avg_price * (1 - stopPct))
+exitDue = not na(entryDay) and dayKey > entryDay and mn >= 5 * 60 + 50
+if exitDue and strategy.position_size > 0
+    strategy.close("Long", comment = "05:50 exit")
+    alert("US30 all-day-long: CLOSE the position now.", alert.freq_once_per_bar)
+`;
+
+export const PINE={us30_weekly_dip:{file:"quorum-us30-monday-dip.pine",text:PINE_DIP},us30_all_day_long:{file:"quorum-us30-all-day-long.pine",text:PINE_ALLDAY}};
+
+const DEMO_STEPS=(sym,extra)=>[
+  `Open a demo account on Exness and find the symbol (usually "${sym}"). Use the smallest lot (0.01) while testing.`,
+  ...extra,
+  "Keep a note of every trade: time, entry, stop, exit. Compare after at least 10 trades with what Quorum recorded.",
+];
+
+// status: CANDIDATE (worth a live paper test), NO_EDGE (tested, not recommended), WATCH (researched, too little data)
+export const STRATEGIES=[
+  {id:"us30_weekly_dip",market:"US30",name:"Monday dip",ruleId:"us30_weekly_dip",status:"CANDIDATE",
+   verdict:"The one researched candidate. +0.36% per trade after assumed costs on 8 years of MT5 data (t 2.6, p 0.015). Flat in 2022-2023, positive in the other periods. Not yet proven live.",
+   rules:{entry:"From Monday 07:04 Manila time, buy US30 on the first 5-minute candle that closes below its 25-day average of daily closes. Once per week.",
+     stop:"5% below the entry price.",exit:"Close the trade on Wednesday at 04:55 Manila time.",size:"Smallest lot (0.01 on Exness) while testing.",
+     clock:"Entry window opens Sunday 23:04 UTC (Monday 07:04 Manila); exit Tuesday 20:55 UTC (Wednesday 04:55 Manila)."},
+   evidence:["us30_dip","us30_profile"],pine:"us30_weekly_dip",
+   demo:DEMO_STEPS("US30",[
+     "TradingView: open the US30 chart on 5 minutes, open the Pine Editor, paste the script below, press Add to chart. The Strategy Tester shows what the rule did on the history the chart holds.",
+     "For live alerts: right-click the chart, Add alert, pick this strategy and choose \"alert() function calls only\". You get a message at the entry candle with the stop level and again at the exit.",
+     "When the alert arrives, place the buy on the Exness demo at that price with the stop it gives. Close it by hand on Wednesday 04:55 Manila time if it has not been stopped out.",
+     "No alert? Quorum's own check is the Live state line on this card: it says whether the window is open and whether a signal fired."]),
+   caveats:["Only about 1 trade a week, so expect many weeks with nothing to do.","Costs on US30 are assumed, not read from Exness: confirm the real spread on your demo.","A 5% stop is wide; at 0.01 lot the money risk is small but it is still the rule that was researched."]},
+  {id:"us30_all_day_long",market:"US30",name:"All-day-long",ruleId:"us30_all_day_long",status:"NO_EDGE",
+   verdict:"Tested on 8 years of MT5 data: no edge after costs. Available to test on a demo if you want to see it yourself, but Quorum does not recommend it.",
+   rules:{entry:"Every day, buy US30 on the 5-minute candle that closes between 07:05 and 07:10 Manila time.",stop:"5% below the entry price.",exit:"Close on the next day at 05:50 Manila time.",size:"Smallest lot (0.01 on Exness) while testing.",clock:"Entry 23:05 UTC the day before; exit 21:50 UTC."},
+   evidence:["us30_allday"],pine:"us30_all_day_long",
+   demo:DEMO_STEPS("US30",["TradingView: paste the script below into the Pine Editor on a 5-minute US30 chart and press Add to chart.","Use alert() function calls only, the same way as for the Monday dip, and place the demo order by hand when it fires."]),
+   caveats:["One trade every day, so costs add up fast.","The research found no edge: treat any good-looking demo week as noise."]},
+  {id:"xau_fusion",market:"XAUUSD",name:"Premium Fusion (your rule)",ruleId:"xau_fusion",status:"NO_EDGE",
+   verdict:"Your Premium Fusion rule is ported and evaluated live by Quorum on gold M15. No edge was found on 8 years of history, and gold volatility doubled in 2026.",
+   rules:{entry:"As in your own TradingView script, ported to Quorum and checked against its Python engine.",stop:"As defined in the rule (ATR-based).",exit:"Partial take-profit then trailing stop, as in the rule.",size:"0.01 lot (1 ounce).",clock:"Evaluated on every closed M15 candle."},
+   evidence:["gold_simple10","gold_horizon","gold_profile"],pine:null,
+   demo:["Run your own Premium Fusion script on TradingView; it is the same rule, so no new script is needed.","Quorum's Live state line shows what the cloud copy of the rule sees. A signal there is research evidence, not an instruction."],
+   caveats:["Not proven profitable on history.","Gold is now twice as volatile as in earlier years: size and stop distance mean something different."]},
+  {id:"gold_scalp",market:"XAUUSD",name:"Quick trades on M5 and M15",ruleId:null,status:"NO_EDGE",
+   verdict:"Nine scalping variants tested (breakouts, EMA pullback, RSI(2), impulse continue and fade, London and New York opening ranges). Every one loses after 0.30 USD per ounce costs.",
+   rules:{entry:"Nine pre-registered variants; see the evidence for each.",stop:"Per variant.",exit:"Per variant.",size:"0.01 lot (1 ounce).",clock:"M5 and M15."},
+   evidence:["gold_scalp"],pine:null,demo:["Nothing to run: the research found no scalping rule worth testing on a demo account."],
+   caveats:["Scalps trade thousands of times, so cost dominates."]},
+  {id:"gold_news",market:"XAUUSD",name:"News reaction (NFP, FOMC)",ruleId:null,status:"NO_EDGE",
+   verdict:"Entering after the first 15-minute bar of a release, continuing or fading it, loses money. Continuing NFP is significantly negative in 2018-2023: the first move tends to overshoot.",
+   rules:{entry:"After the first 15-minute bar of NFP or FOMC, continue or fade it.",stop:"Per variant.",exit:"Per variant.",size:"0.01 lot (1 ounce).",clock:"Release times come from the economic calendar Quorum collects."},
+   evidence:["gold_news","news_pipeline"],pine:null,demo:["Nothing to run. Quorum keeps collecting consensus and actual figures so this can be retested when more releases are stored."],
+   caveats:["FOMC samples are tiny and flip sign."]},
+  {id:"step_q",market:"STEP_INDEX",name:"PF STEP Q (your rule)",ruleId:"step_q",status:"NO_EDGE",
+   verdict:"Step Index behaves like a random walk: 14 pre-registered ideas found nothing. Your Step Q rule is ported and runs live in Quorum for evidence only.",
+   rules:{entry:"As in your PF STEP Q script, ported to Quorum.",stop:"As defined in the rule.",exit:"As defined in the rule.",size:"Smallest allowed.",clock:"Evaluated on every closed M5 candle."},
+   evidence:["step_null","step_profile"],pine:null,
+   demo:["Run your own PF STEP Q script on a Deriv demo account; it is the same rule.","Quorum's Live state line shows what the cloud copy of the rule sees."],
+   caveats:["A random walk has no edge to find: costs, not skill, decide the result."]},
+];
+
+export function strategyPine(id){return Object.hasOwn(PINE,id)?PINE[id]:null;}

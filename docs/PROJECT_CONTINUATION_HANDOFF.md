@@ -59,3 +59,5 @@ First live Monday dip check: Sunday 23:04 UTC. Verify the `us30_weekly_dip` row 
 
 ## 2026-12-03
 FRED actuals added (cloud/news-core.mjs FRED_MAP). Watchdog grace after the daily break. Pending: verify Claims actual on 2026-12-03, loop self-restart ~03:12 UTC, NFP actual on 2026-12-04, first Monday dip window 2026-12-06 23:04 UTC.
+
+Dashboard: /dashboard (home, strategy library) and /dashboard/classic. Add new research to STRATEGIES in cloud/strategies.mjs and its evidence in cloud/advisory-evidence.sql. Pine scripts unverified in TradingView.

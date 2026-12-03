@@ -4,6 +4,8 @@ import * as Accept from "./v12-acceptance.mjs";
 import {evaluateRules} from "./rule-runner.mjs";
 import {run as runNews} from "./news-core.mjs";
 import {advisoryData,answerQuestion,ADVISORY_PAGE,refreshLive} from "./advisory.mjs";
+import {STRATEGIES,strategyPine} from "./strategies.mjs";
+import {homeData,HOME_PAGE} from "./home.mjs";
 // Quorum cloud V5: bounded research, frozen forward trials, private dashboard.
 const PAIRS = Object.freeze({
   BTCUSD: "BTC/USD", ETHUSD: "ETH/USD",
@@ -779,7 +781,24 @@ export default {
       "Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff",
       "Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
     }});
-    if (path==="/dashboard") return new Response(DASHBOARD,{headers:{
+    if (path==="/api/home"||path.startsWith("/api/strategy/")) {
+      const headers={"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"};
+      if (!await authorizeOwnerRequest(request,env,ctx)) return Response.json({error:"OWNER_AUTH_REQUIRED"},{status:403,headers});
+      if (path.startsWith("/api/strategy/")) {
+        const id=path.slice("/api/strategy/".length).replace(/\.pine$/,""),pine=strategyPine(id);
+        if(!pine)return new Response("Not found",{status:404,headers});
+        return new Response(pine.text,{headers:{...headers,"Content-Type":"text/plain; charset=utf-8","Content-Disposition":"attachment; filename=\""+pine.file+"\""}});
+      }
+      try {
+        const now=Math.floor(Date.now()/1000),adv=await advisoryData(env.RESEARCH_DB,now);
+        return Response.json(await homeData(env.RESEARCH_DB,now,STRATEGIES,adv),{headers});
+      } catch {return Response.json({error:"HOME_UNAVAILABLE"},{status:503,headers});}
+    }
+    if (path==="/dashboard") return new Response(HOME_PAGE,{headers:{
+      "Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff",
+      "Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+    }});
+    if (path==="/dashboard/classic") return new Response(DASHBOARD,{headers:{
       "Content-Type":"text/html; charset=utf-8",
       "Cache-Control":"no-store",
       "X-Content-Type-Options":"nosniff",
