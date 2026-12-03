@@ -44,8 +44,12 @@ E_=[
 ("data_limits","ALL","data","What the research can and cannot see","CONTEXT",
  "Live Biquote history for gold and US30 is days to weeks, which is why most automated research trials are rejected for short history. Step Index candles come from Deriv through GitHub Actions with a Worker fallback. Offline studies use your MT5 exports, whose prices differ from Biquote by about 0.1%. Exness tick history is not available.",
  {"cloud_trials":22,"completed":2,"rejected_short_history":17},["Costs everywhere are assumptions until measured on your broker."],"audit 2026-12-03"),
+("gold_overnight","XAUUSD","seasonality","Gold overnight reopening drift (23:00-02:00 UTC)","WATCH",
+ "A second pre-registered study (hour of day, weekday, daily momentum, sessions) found one persistent pattern: gold drifts up in the hours 23:00 and 01:00 UTC (07:00 and 09:00 Manila), before costs, in every period (t 3.6, 2.1 and 3.2). Held as one 23:00 to 02:00 UTC trade Monday to Thursday it makes money after the assumed 0.40 USD per ounce only from 2023 (2024: +0.28, 2025: +2.08, 2026: +4.27 per trade) and loses in 2018 to 2022. Not a candidate: it needs a forward demo test, and 23:00 UTC is when spreads are widest after the daily break.",
+ {"variants_tested":10,"dev_gross_t":1.59,"val_gross_t":2.56,"hold_gross_t":2.91,"hold_net_t_at_0.40":2.45,"dev_val_net_t_at_0.40":-0.44,"hold_stress_net_per_trade":1.55,"trades_hold":600},
+ ["The block variant was declared after the single hours had been seen in all three periods, so it is not fully out of sample.","Gold rose strongly in 2025-2026 and volatility doubled: the recent profit may be that, not a stable pattern.","Costs are assumed; the real spread at 23:00 UTC is probably higher than 0.40.","Weekday, daily momentum and session variants showed nothing."],"study_gold2.py, study_gold2b.py"),
 ("news_pipeline","ALL","news","Economic calendar collection","PENDING",
- "Release time, consensus and previous come from a public weekly calendar feed; actuals come from the BLS public API for NFP, unemployment, earnings and CPI. The first real actual arrives with Friday's NFP. FOMC and other releases have no actual source yet.",
+ "Release time, consensus and previous come from a public weekly calendar feed; actuals come from the BLS public API for NFP, unemployment, earnings and CPI, and from the public FRED download for the Fed funds rate, PCE, jobless claims and JOLTS. The first real actuals arrive with today's jobless claims and Friday's NFP. Other releases have no actual source.",
  {"table":"quorum_news_events"},["The surprise test needs months of rows."],"news-core.mjs"),
 ]
 def q(s): return "'"+str(s).replace("'","''")+"'"

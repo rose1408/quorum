@@ -5,7 +5,7 @@
 
 const MARKETS=[
   {symbol:"STEP_INDEX",label:"Step Index",stance:"NO_EDGE",headline:"No evidence of a tradable edge. A random walk: costs, not skill, decide the result."},
-  {symbol:"XAUUSD",label:"XAUUSD (gold)",stance:"NO_EDGE",headline:"No scalping, news-reaction or multi-hour rule survives costs. Volatility and session timing are the useful knowledge."},
+  {symbol:"XAUUSD",label:"XAUUSD (gold)",stance:"NO_EDGE",headline:"No scalping, news-reaction or multi-hour rule survives costs. One overnight pattern is worth a forward demo test. Volatility and session timing are the useful knowledge."},
   {symbol:"US30",label:"US30",stance:"ONE_CANDIDATE",headline:"One candidate: your Monday dip rule, under live paper test. The all-day-long rule has no evidence."},
 ];
 const parse=s=>{try{return s?JSON.parse(s):null}catch{return null}};
@@ -96,7 +96,7 @@ export function buildSuggestions(ctx){
   return out;
 }
 
-const VERDICT_TEXT={NO_EDGE:"No edge found",CANDIDATE:"Candidate (needs live evidence)",CONTEXT:"Background knowledge",PENDING:"Waiting for data"};
+const VERDICT_TEXT={NO_EDGE:"No edge found",CANDIDATE:"Candidate (needs live evidence)",WATCH:"Worth watching (needs a forward test)",CONTEXT:"Background knowledge",PENDING:"Waiting for data"};
 export function explain(s,ev){
   const rows=s.evidenceIds.map(id=>ev.find(e=>e.id===id)).filter(Boolean);
   const caveats=[...new Set(rows.flatMap(e=>parse(e.caveats_json)||[]))];
@@ -143,7 +143,8 @@ const TOPICS=[
   [/trend|horizon|hours? move|variance/i,["gold_horizon","us30_horizon"]],
   [/data|history|feed|collect|exness|biquote|mt5/i,["data_limits"]],
   [/cost|spread|fee/i,["gold_scalp","step_null"]],
-  [/gold|xau/i,["gold_scalp","gold_news","gold_profile"]],
+  [/overnight|season|reopen|23:00|07:00|drift/i,["gold_overnight"]],
+  [/gold|xau/i,["gold_scalp","gold_news","gold_overnight","gold_profile"]],
   [/us30|dow|index/i,["us30_dip","us30_allday","us30_profile"]],
 ];
 const NAMED={XAUUSD:/gold|xau/i,US30:/us30|dow\b|monday|all.?day/i,STEP_INDEX:/step|synthetic/i};

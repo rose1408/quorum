@@ -576,7 +576,7 @@ const AdvisoryCore=(()=>{
 
 const MARKETS=[
   {symbol:"STEP_INDEX",label:"Step Index",stance:"NO_EDGE",headline:"No evidence of a tradable edge. A random walk: costs, not skill, decide the result."},
-  {symbol:"XAUUSD",label:"XAUUSD (gold)",stance:"NO_EDGE",headline:"No scalping, news-reaction or multi-hour rule survives costs. Volatility and session timing are the useful knowledge."},
+  {symbol:"XAUUSD",label:"XAUUSD (gold)",stance:"NO_EDGE",headline:"No scalping, news-reaction or multi-hour rule survives costs. One overnight pattern is worth a forward demo test. Volatility and session timing are the useful knowledge."},
   {symbol:"US30",label:"US30",stance:"ONE_CANDIDATE",headline:"One candidate: your Monday dip rule, under live paper test. The all-day-long rule has no evidence."},
 ];
 const parse=s=>{try{return s?JSON.parse(s):null}catch{return null}};
@@ -667,7 +667,7 @@ function buildSuggestions(ctx){
   return out;
 }
 
-const VERDICT_TEXT={NO_EDGE:"No edge found",CANDIDATE:"Candidate (needs live evidence)",CONTEXT:"Background knowledge",PENDING:"Waiting for data"};
+const VERDICT_TEXT={NO_EDGE:"No edge found",CANDIDATE:"Candidate (needs live evidence)",WATCH:"Worth watching (needs a forward test)",CONTEXT:"Background knowledge",PENDING:"Waiting for data"};
 function explain(s,ev){
   const rows=s.evidenceIds.map(id=>ev.find(e=>e.id===id)).filter(Boolean);
   const caveats=[...new Set(rows.flatMap(e=>parse(e.caveats_json)||[]))];
@@ -714,7 +714,8 @@ const TOPICS=[
   [/trend|horizon|hours? move|variance/i,["gold_horizon","us30_horizon"]],
   [/data|history|feed|collect|exness|biquote|mt5/i,["data_limits"]],
   [/cost|spread|fee/i,["gold_scalp","step_null"]],
-  [/gold|xau/i,["gold_scalp","gold_news","gold_profile"]],
+  [/overnight|season|reopen|23:00|07:00|drift/i,["gold_overnight"]],
+  [/gold|xau/i,["gold_scalp","gold_news","gold_overnight","gold_profile"]],
   [/us30|dow|index/i,["us30_dip","us30_allday","us30_profile"]],
 ];
 const NAMED={XAUUSD:/gold|xau/i,US30:/us30|dow\b|monday|all.?day/i,STEP_INDEX:/step|synthetic/i};
@@ -886,6 +887,12 @@ const STRATEGIES=[
    rules:{entry:"Nine pre-registered variants; see the evidence for each.",stop:"Per variant.",exit:"Per variant.",size:"0.01 lot (1 ounce).",clock:"M5 and M15."},
    evidence:["gold_scalp"],pine:null,demo:["Nothing to run: the research found no scalping rule worth testing on a demo account."],
    caveats:["Scalps trade thousands of times, so cost dominates."]},
+  {id:"gold_overnight",market:"XAUUSD",name:"Overnight reopening drift",ruleId:null,status:"WATCH",
+   verdict:"Worth a forward demo test, not yet a candidate. Gold drifts up around 23:00 to 02:00 UTC (07:00 to 10:00 Manila) in every period before costs. After costs it only paid from 2023, as volatility rose, and lost in 2018 to 2022.",
+   rules:{entry:"Monday to Thursday nights: buy XAUUSD at 23:00 UTC (07:00 Manila the next morning), right after the daily break.",stop:"None was tested: the 3-hour hold was the risk limit. Any stop you add is untested.",exit:"Sell at 02:00 UTC (10:00 Manila). One trade a night, never over a weekend.",size:"0.01 lot (1 ounce).",clock:"Entry 23:00 UTC, exit 02:00 UTC, Monday to Thursday nights."},
+   evidence:["gold_overnight"],pine:null,
+   demo:DEMO_STEPS("XAUUSD",["Each trading night, write down the spread you see on the demo at 07:00 Manila time. Spreads right after the daily break are the main risk to this idea.","Buy 0.01 lot at 07:00 Manila (23:00 UTC), Monday to Thursday nights. Sell at 10:00 Manila (02:00 UTC).","Judge it only after at least 30 trades (about six weeks): the research average is a few dollars per ounce, so a handful of trades says nothing."]),
+   caveats:["Not fully out of sample: the 3-hour block was chosen after the single hours had been seen.","Gold rose strongly in 2025 and 2026; the recent profit may be the trend, not a stable pattern.","Costs are assumed; the real spread at 23:00 UTC is probably higher."]},
   {id:"gold_news",market:"XAUUSD",name:"News reaction (NFP, FOMC)",ruleId:null,status:"NO_EDGE",
    verdict:"Entering after the first 15-minute bar of a release, continuing or fading it, loses money. Continuing NFP is significantly negative in 2018-2023: the first move tends to overshoot.",
    rules:{entry:"After the first 15-minute bar of NFP or FOMC, continue or fade it.",stop:"Per variant.",exit:"Per variant.",size:"0.01 lot (1 ounce).",clock:"Release times come from the economic calendar Quorum collects."},
@@ -920,7 +927,7 @@ async function homeData(db,now,strategies,advisory){
     const lib=strategies.filter(x=>x.market===symbol);
     markets.push({symbol,label,provider,timeframe_seconds:tf,bars:s.n??0,last_epoch:s.last??null,price:px?.close??null,
       fresh:s.last?now-s.last<1500:false,stance:adv?.stance??null,headline:adv?.headline??null,live,
-      researched:lib.length,candidates:lib.filter(x=>x.status==="CANDIDATE").length,noEdge:lib.filter(x=>x.status==="NO_EDGE").length});
+      researched:lib.length,candidates:lib.filter(x=>x.status==="CANDIDATE").length,watch:lib.filter(x=>x.status==="WATCH").length,noEdge:lib.filter(x=>x.status==="NO_EDGE").length});
   }
   const ruleState=await q("SELECT rule,status,bars,last_epoch,last_signal_epoch FROM quorum_rule_state");
   const signals=await q("SELECT rule,epoch,side,entry,stop,exit_epoch FROM quorum_rule_signals ORDER BY epoch DESC LIMIT 40");
@@ -947,7 +954,7 @@ function pageMain(){
   const clean=s=>String(s??"—").replace(/_/g," ");
   const when=e=>e?new Date(e*1000).toLocaleString("en-PH",{timeZone:"Asia/Manila",weekday:"short",month:"short",day:"numeric",hour:"2-digit",minute:"2-digit",hour12:false}):"—";
   const ago=s=>s<90?Math.round(s)+"s ago":s<5400?Math.round(s/60)+" min ago":Math.round(s/3600)+" h ago";
-  const STATUS={CANDIDATE:["Candidate","cand"],NO_EDGE:["Tested: no edge","none"],WATCH:["Researched","watch"]};
+  const STATUS={CANDIDATE:["Candidate","cand"],NO_EDGE:["Tested: no edge","none"],WATCH:["To watch","watch"]};
   const MKT={STEP_INDEX:"Step Index",XAUUSD:"XAUUSD (gold)",US30:"US30"};
   let DATA=null,cur="STEP_INDEX";
   function badge(st){const b=STATUS[st]||[st,"watch"];return el("span",b[0],"badge "+b[1]);}
@@ -958,9 +965,9 @@ function pageMain(){
     const s=el("section",undefined,"panel");s.append(el("h2","Has Quorum researched a strategy for this pair?"));
     const t=el("table"),hd=el("tr");["Pair","Strategies researched","Result","Ready to test on a demo?",""].forEach(h=>hd.append(el("th",h)));t.append(hd);
     DATA.markets.forEach(m=>{const r=el("tr");
-      const res=m.candidates?m.candidates+" candidate"+(m.candidates>1?"s":"")+", "+m.noEdge+" with no edge":m.researched?"None found: all "+m.noEdge+" tested show no edge":"Nothing researched yet";
+      const res=m.candidates?m.candidates+" candidate"+(m.candidates>1?"s":"")+(m.watch?", "+m.watch+" to watch":"")+", "+m.noEdge+" with no edge":m.watch?"No proven edge. "+m.watch+" idea to watch, "+m.noEdge+" with no edge":m.researched?"None found: all "+m.noEdge+" tested show no edge":"Nothing researched yet";
       const strategies=DATA.strategies.filter(x=>x.market===m.symbol),ready=strategies.filter(x=>x.pine&&x.status==="CANDIDATE").length;
-      const demo=ready?"Yes: script and steps on the card":strategies.some(x=>x.pine)?"Only for curiosity (no edge)":"Nothing to run: no rule worth testing";
+      const demo=ready?"Yes: script and steps on the card":strategies.some(x=>x.status==="WATCH")?"Manual forward test only: steps on the card":strategies.some(x=>x.pine)?"Only for curiosity (no edge)":"Nothing to run: no rule worth testing";
       const go=el("button","Open "+m.label,"link");go.addEventListener("click",()=>show(m.symbol));
       const td=el("td");td.append(go);
       [m.label,String(m.researched),res,demo].forEach(v=>r.append(el("td",v)));r.append(td);t.append(r)});
@@ -972,7 +979,7 @@ function pageMain(){
       const l=m.live;
       c.append(el("div",l?clean(l.regime)+" volatility · "+(l.range_ratio_24h==null?"—":l.range_ratio_24h+"x normal")+" · 24h "+(l.change_24h_pct==null?"—":l.change_24h_pct+"%"):"Live conditions not computed yet","muted"));
       c.append(el("div",(m.fresh?"Data live":"Data stale")+" · "+m.bars+" bars stored"+(m.last_epoch?" · last "+when(m.last_epoch):""),m.fresh?"good":"warn"));
-      const b=el("button",m.candidates?m.candidates+" candidate strategy":"No strategy with an edge","link");b.addEventListener("click",()=>show(m.symbol));c.append(b);w.append(c)});
+      const b=el("button",m.candidates?m.candidates+" candidate strategy":m.watch?m.watch+" idea to watch":"No strategy with an edge","link");b.addEventListener("click",()=>show(m.symbol));c.append(b);w.append(c)});
     return w;}
   function strategyCard(s){
     const d=el("details",undefined,"strat"),sm=el("summary");
@@ -999,7 +1006,7 @@ function pageMain(){
     cur=sym;const tabs=$("tabs");tabs.replaceChildren();
     DATA.markets.forEach(m=>{const b=el("button",m.label);b.setAttribute("aria-current",String(m.symbol===sym));b.addEventListener("click",()=>show(m.symbol));tabs.append(b)});
     const m=DATA.markets.find(x=>x.symbol===sym),v=$("view");v.replaceChildren();
-    const ban=el("div",undefined,"banner "+(m.candidates?"cand":"none"));ban.append(el("strong",m.label+" · "+(m.candidates?"one researched candidate":"no strategy with an edge found")),el("div",m.headline||""));v.append(ban);
+    const ban=el("div",undefined,"banner "+(m.candidates||m.watch?"cand":"none"));ban.append(el("strong",m.label+" · "+(m.candidates?"one researched candidate":m.watch?"no proven edge, one idea to watch":"no strategy with an edge found")),el("div",m.headline||""));v.append(ban);
     const p=el("section",undefined,"panel");p.append(el("h2","Strategies Quorum has researched for "+m.label),el("p","Open a strategy to see its rules, how to test it on a demo account, and what Quorum is seeing now.","muted"));
     const list=DATA.strategies.filter(x=>x.market===sym);
     if(!list.length)p.append(el("p","Nothing researched yet.","muted"));
@@ -1028,7 +1035,7 @@ function pageMain(){
   $("refresh").addEventListener("click",load);load();setInterval(load,120000);
 }
 
-const CSS=":root{color-scheme:dark;--bg:#0b1220;--panel:#131f31;--border:#283a52;--muted:#a8b9cf;--teal:#55dfc4;--gold:#f4c77b;--red:#ff8d93}*{box-sizing:border-box}body{margin:0;color:#edf4ff;background:var(--bg);font:15px/1.5 system-ui,sans-serif}main{max-width:1180px;margin:0 auto;padding:22px}header{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:flex-start}h1{font-size:28px;margin:2px 0}h2{font-size:18px;margin:0 0 10px}h3{font-size:14px;margin:16px 0 6px;color:var(--teal)}.eyebrow{color:var(--teal);font-size:11px;letter-spacing:.13em;text-transform:uppercase}.muted{color:var(--muted)}.good{color:var(--teal)}.warn{color:var(--gold)}a,button.link{color:var(--teal)}button,a.btn{font:inherit;color:inherit;background:#182a40;border:1px solid var(--border);border-radius:8px;padding:8px 12px;cursor:pointer}button:hover{border-color:var(--teal)}button:focus-visible,a:focus-visible,summary:focus-visible{outline:2px solid var(--teal)}button.link{background:none;border:0;padding:4px 0;text-decoration:underline}.chip{font-size:12px;color:var(--teal);border:1px solid #36535b;border-radius:30px;padding:6px 12px}.cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:16px 0}.card,.panel{background:var(--panel);border:1px solid var(--border);border-radius:14px;padding:16px;margin-bottom:14px;min-width:0}.card{margin:0}.card.sel{border-color:var(--teal)}.value{font-size:26px;font-weight:750;font-variant-numeric:tabular-nums}table{border-collapse:collapse;width:100%;font-size:14px;text-align:left}th,td{border-bottom:1px solid var(--border);padding:9px 8px;vertical-align:top}th{color:var(--muted);font-size:12px}#tabs{display:flex;gap:8px;flex-wrap:wrap;margin:6px 0 12px}#tabs button[aria-current=true]{border-color:var(--teal);color:var(--teal)}.banner{border:1px solid var(--border);border-radius:12px;padding:12px 14px;margin-bottom:14px}.banner.cand{border-color:#36535b;background:#12302f}.banner.none{background:#241f12;border-color:#4b4126}.badge{font-size:12px;border-radius:20px;padding:3px 10px;border:1px solid var(--border);margin-right:6px}.badge.cand{color:var(--teal);border-color:var(--teal)}.badge.none{color:var(--gold);border-color:#6a5a30}.strat{border:1px solid var(--border);border-radius:10px;padding:10px 14px;margin:10px 0;background:#0f1a2b}summary{cursor:pointer;padding:4px 0}.row{display:flex;justify-content:space-between;gap:14px;border-bottom:1px solid var(--border);padding:8px 0}.row strong{text-align:right;overflow-wrap:anywhere}.actions{display:flex;gap:10px;flex-wrap:wrap;margin:12px 0}.actions a{color:var(--teal);border:1px solid var(--border);border-radius:8px;padding:8px 12px;text-decoration:none}.ev{border-left:3px solid var(--border);padding:4px 10px;margin:8px 0}.notice{padding:12px;border:1px solid #6a5a30;background:#24291e;border-radius:10px;color:#f2d69c}@media(max-width:800px){.cards{grid-template-columns:1fr}.row{flex-direction:column;gap:2px}.row strong{text-align:left}main{padding:14px}}";
+const CSS=":root{color-scheme:dark;--bg:#0b1220;--panel:#131f31;--border:#283a52;--muted:#a8b9cf;--teal:#55dfc4;--gold:#f4c77b;--red:#ff8d93}*{box-sizing:border-box}body{margin:0;color:#edf4ff;background:var(--bg);font:15px/1.5 system-ui,sans-serif}main{max-width:1180px;margin:0 auto;padding:22px}header{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:flex-start}h1{font-size:28px;margin:2px 0}h2{font-size:18px;margin:0 0 10px}h3{font-size:14px;margin:16px 0 6px;color:var(--teal)}.eyebrow{color:var(--teal);font-size:11px;letter-spacing:.13em;text-transform:uppercase}.muted{color:var(--muted)}.good{color:var(--teal)}.warn{color:var(--gold)}a,button.link{color:var(--teal)}button,a.btn{font:inherit;color:inherit;background:#182a40;border:1px solid var(--border);border-radius:8px;padding:8px 12px;cursor:pointer}button:hover{border-color:var(--teal)}button:focus-visible,a:focus-visible,summary:focus-visible{outline:2px solid var(--teal)}button.link{background:none;border:0;padding:4px 0;text-decoration:underline}.chip{font-size:12px;color:var(--teal);border:1px solid #36535b;border-radius:30px;padding:6px 12px}.cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:16px 0}.card,.panel{background:var(--panel);border:1px solid var(--border);border-radius:14px;padding:16px;margin-bottom:14px;min-width:0}.card{margin:0}.card.sel{border-color:var(--teal)}.value{font-size:26px;font-weight:750;font-variant-numeric:tabular-nums}table{border-collapse:collapse;width:100%;font-size:14px;text-align:left}th,td{border-bottom:1px solid var(--border);padding:9px 8px;vertical-align:top}th{color:var(--muted);font-size:12px}#tabs{display:flex;gap:8px;flex-wrap:wrap;margin:6px 0 12px}#tabs button[aria-current=true]{border-color:var(--teal);color:var(--teal)}.banner{border:1px solid var(--border);border-radius:12px;padding:12px 14px;margin-bottom:14px}.banner.cand{border-color:#36535b;background:#12302f}.banner.none{background:#241f12;border-color:#4b4126}.badge{font-size:12px;border-radius:20px;padding:3px 10px;border:1px solid var(--border);margin-right:6px}.badge.cand{color:var(--teal);border-color:var(--teal)}.badge.watch{color:#9ec5ff;border-color:#40608f}.badge.none{color:var(--gold);border-color:#6a5a30}.strat{border:1px solid var(--border);border-radius:10px;padding:10px 14px;margin:10px 0;background:#0f1a2b}summary{cursor:pointer;padding:4px 0}.row{display:flex;justify-content:space-between;gap:14px;border-bottom:1px solid var(--border);padding:8px 0}.row strong{text-align:right;overflow-wrap:anywhere}.actions{display:flex;gap:10px;flex-wrap:wrap;margin:12px 0}.actions a{color:var(--teal);border:1px solid var(--border);border-radius:8px;padding:8px 12px;text-decoration:none}.ev{border-left:3px solid var(--border);padding:4px 10px;margin:8px 0}.notice{padding:12px;border:1px solid #6a5a30;background:#24291e;border-radius:10px;color:#f2d69c}@media(max-width:800px){.cards{grid-template-columns:1fr}.row{flex-direction:column;gap:2px}.row strong{text-align:left}main{padding:14px}}";
 
 const HOME_PAGE='<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Quorum AI | Dashboard</title><style>'+CSS+'</style></head><body><main>'
 +'<header><div><div class="eyebrow">Quorum AI · research only</div><h1>What Quorum knows</h1><div class="muted" id="sub">Loading…</div></div>'

@@ -47,3 +47,6 @@ Profiles: hourly/weekday/yearly behaviour, variance ratios (overlapping estimato
 volatility clustering. Gold 12h variance ratio above 1 in 8 of 9 years, US30 below 1 in 7 of 9, Step Index a pure random walk.
 study_horizon.py (8 variants, continue/fade over 6 hours): gross averages about zero, reversed controls mirror them, nothing survives costs.
 study_us30_rules.py: owner's Monday dip +0.36% per trade net (n=154, t 2.6, permutation p 0.015, flat in 2022-23); all-day-long no edge.
+
+## Second gold study (2026-12-03): seasonality and slow trend
+study_gold2.py (9 pre-registered variants, selection on 2018-21 only) and study_gold2b.py (one extra block variant, declared before running, but after the single hours had been seen). Results in results_gold2.json and results_gold2b.json. Weekday, daily momentum (5 and 20 days) and session variants: nothing. Hours 23:00 and 01:00 UTC drift up gross in all three periods; as a 23:00-02:00 UTC Monday-Thursday trade it is net positive only from 2023 (2025 +2.08, 2026 +4.27 per trade at 0.40 USD/oz), negative 2018-2022. Status WATCH: needs a forward demo test; confounded by gold's 2025-26 rally and by wider spreads at the reopening.

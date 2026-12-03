@@ -157,3 +157,7 @@ every year but is probably a spread artifact; unverified without bid/ask tick da
 - /dashboard is now a home page: per-pair cards, a matrix answering "has Quorum researched a strategy for this pair", and a strategy library per market (cloud/strategies.mjs, cloud/home.mjs). The previous eight-page dashboard moved to /dashboard/classic.
 - Each strategy card shows verdict, rules in plain words (copyable), how to test on a demo account, live rule state and evidence. TradingView Pine scripts are served for the two US30 rules at /api/strategy/<id>.pine (owner only). They were written from the rule definitions and have NOT been compiled or backtested by Quorum.
 - Only the US30 Monday dip is flagged CANDIDATE; every other researched idea is NO_EDGE. Update statuses in cloud/strategies.mjs when new research lands.
+
+## 2026-12-03 Second gold study
+- New library entry gold_overnight (status WATCH): gold drifts up 23:00-02:00 UTC; net positive only from 2023 at the assumed cost. Needs a forward demo test of at least 30 trades with the real spread recorded. Evidence row gold_overnight applied to D1.
+- Weekday, daily momentum and session ideas showed nothing. Step Index is a random walk by construction: no directional strategy can be expected to have an edge.

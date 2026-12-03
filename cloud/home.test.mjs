@@ -16,7 +16,7 @@ test("every market has researched strategies and exactly one candidate is flagge
   assert.equal(d.markets.length,3);
   const us=d.markets.find(m=>m.symbol==="US30"),gold=d.markets.find(m=>m.symbol==="XAUUSD"),step=d.markets.find(m=>m.symbol==="STEP_INDEX");
   assert.equal(us.candidates,1);assert.equal(gold.candidates,0);assert.equal(step.candidates,0);
-  assert.ok(gold.researched>=2&&step.researched>=1);
+  assert.ok(gold.researched>=2&&step.researched>=1);assert.equal(gold.watch,1);
   assert.equal(us.price,51129.95);assert.equal(us.fresh,true);
   const dip=d.strategies.find(s=>s.id==="us30_weekly_dip");
   assert.equal(dip.pine,"/api/strategy/us30_weekly_dip.pine");assert.equal(dip.live.state.status,"OUT_OF_WINDOW");assert.equal(dip.evidence[0].id,"us30_dip");
@@ -50,7 +50,7 @@ test("the page script runs: matrix, per-market strategy cards, rules, demo steps
   vm.runInNewContext(HOME_PAGE.match(/<script>([\s\S]*)<\/script>/)[1],sandbox);
   await new Promise(r=>setTimeout(r,30));
   assert.equal(byId.error.textContent,"","no page error: "+byId.error.textContent);
-  const top=byId.top.textContent;assert.ok(top.includes("Has Quorum researched a strategy for this pair?"));assert.ok(top.includes("Yes: script and steps on the card"));assert.ok(top.includes("Nothing to run: no rule worth testing"));
+  const top=byId.top.textContent;assert.ok(top.includes("Has Quorum researched a strategy for this pair?"));assert.ok(top.includes("Yes: script and steps on the card"));assert.ok(top.includes("Nothing to run: no rule worth testing"));assert.ok(top.includes("Manual forward test only"));assert.ok(top.includes("1 idea to watch"));
   assert.equal(byId.tabs.children.length,3);
   const view=byId.view.textContent;assert.ok(view.includes("Monday dip"));assert.ok(view.includes("How to test it on a demo account"));assert.ok(view.includes("Download TradingView script"));assert.ok(view.includes("Next entry window opens"));assert.ok(view.includes("OUT OF WINDOW"));assert.ok(view.includes("Non-Farm Employment Change"));
   assert.ok(byId.foot.textContent.includes("System health"));
