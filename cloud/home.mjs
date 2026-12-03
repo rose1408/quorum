@@ -25,13 +25,13 @@ export async function homeData(db,now,strategies,advisory){
     pine:s.pine?`/api/strategy/${s.pine}.pine`:null,
     evidence:s.evidence.map(id=>evById[id]).filter(Boolean).map(e=>({id:e.id,title:e.title,verdict:e.verdict,summary:e.summary})),
     live:s.ruleId?{state:ruleState.find(r=>r.rule===s.ruleId)??null,lastSignal:signals.find(x=>x.rule===s.ruleId)??null,signals:signals.filter(x=>x.rule===s.ruleId).length}:null}));
-  const workers=(await q("SELECT worker_id,status,heartbeat_at FROM quorum_workers ORDER BY heartbeat_at DESC LIMIT 14")).map(w=>({id:w.worker_id,status:w.status,age:now-w.heartbeat_at}));
+  const workers=(await q("SELECT worker_id,status,heartbeat_at FROM quorum_workers ORDER BY heartbeat_at DESC LIMIT 14")).map(w=>{const age=now-w.heartbeat_at;return {id:w.worker_id,status:w.status,age,group:age<2700?"active":age<21600?"idle":"retired"};});
   const events=(await q("SELECT event_type,component,severity,created_at FROM quorum_system_events WHERE created_at>? ORDER BY created_at DESC LIMIT 200",now-86400));
   const evCounts={};for(const e of events)evCounts[e.event_type]=(evCounts[e.event_type]||0)+1;
   const warn=events.filter(e=>e.severity==="WARNING"||e.severity==="ERROR").length;
   const d=new Date(now*1000),daysToSun=(7-d.getUTCDay())%7;
   let nextDip=Date.UTC(d.getUTCFullYear(),d.getUTCMonth(),d.getUTCDate()+daysToSun,23,4)/1000;if(nextDip<=now)nextDip+=7*86400;
-  return {asOf:now,markets,strategies:lib,workers,health:{warnings24h:warn,eventTypes:evCounts,workersOnline:workers.filter(w=>w.age<900).length,workers:workers.length},
+  return {asOf:now,markets,strategies:lib,workers,health:{warnings24h:warn,eventTypes:evCounts,workersOnline:workers.filter(w=>w.group==="active").length,workersIdle:workers.filter(w=>w.group==="idle").length,workersRetired:workers.filter(w=>w.group==="retired").length,workers:workers.length},
     next:{mondayDipEntry:nextDip,upcoming:advisory?.news?.upcoming??[],news:{total:advisory?.news?.total??0,withActual:advisory?.news?.withActual??0}},
     note:"Research and paper trading only. Strategies here are research evidence, not trade instructions."};
 }
@@ -111,8 +111,8 @@ function pageMain(){
       v.append(np);}
     if(location.hash!=="#"+sym)try{history.replaceState(null,"","#"+sym)}catch(e){}}
   function health(){
-    const h=DATA.health,s=el("section",undefined,"panel");s.append(el("h2","System health"),el("p",h.workersOnline+" of "+h.workers+" workers reporting in the last 15 minutes · "+h.warnings24h+" warnings in 24 hours.","muted"));
-    DATA.workers.forEach(w=>s.append(row(w.id.replace(/_/g," "),clean(w.status)+" · "+ago(w.age))));return s;}
+    const h=DATA.health,s=el("section",undefined,"panel");s.append(el("h2","System health"),el("p",h.workersOnline+" workers active · "+h.workersIdle+" idle · "+h.workersRetired+" retired (old Deriv gold and US30 streams, no longer collected) · "+h.warnings24h+" warnings in 24 hours.","muted"));
+    DATA.workers.filter(w=>w.group!=="retired").forEach(w=>s.append(row(w.id.replace(/_/g," "),clean(w.status)+" · "+ago(w.age)+(w.group==="idle"?" · idle":""))));return s;}
   async function load(){
     try{const r=await fetch("/api/home");if(!r.ok)throw new Error("HTTP "+r.status);DATA=await r.json();}
     catch(e){$("error").textContent="Could not load the dashboard: "+(e&&e.message||"error");$("error").hidden=false;return;}

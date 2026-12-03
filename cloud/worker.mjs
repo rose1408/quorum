@@ -841,6 +841,14 @@ export default {
           if(!control)await offlineResearch(db,n);
         }catch{console.warn("Quorum offline research or control diagnostic deferred");}
       }
+      // Step Index candles arrive from the GitHub collector, so this Worker never polls it and its research used to starve
+      // (it only ran when the Deriv circuit was open). When its research heartbeat is stale, give it a turn.
+      try{
+        if(started%300<60&&!["PROVIDER_CIRCUIT_OPEN","PROVIDER_COOLDOWN","PROVIDER_GLOBAL_COOLDOWN"].includes(status)){
+          const stale=await db.prepare("SELECT 1 AS x FROM quorum_workers WHERE worker_id='research:STEP_INDEX:DERIV_PUBLIC:300' AND heartbeat_at<?").bind(started-900).first();
+          if(stale)await offlineResearch(db,Math.floor(Date.now()/1000));
+        }
+      }catch{console.warn("Quorum Step Index research turn deferred");}
       if((status==="ONLINE"||result.researchReady===true) && result.key) {
         const workerId="research:"+result.key.join(":");
         let researchStatus="RESEARCH_FAILED";

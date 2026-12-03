@@ -21,7 +21,7 @@ test("every market has researched strategies and exactly one candidate is flagge
   const dip=d.strategies.find(s=>s.id==="us30_weekly_dip");
   assert.equal(dip.pine,"/api/strategy/us30_weekly_dip.pine");assert.equal(dip.live.state.status,"OUT_OF_WINDOW");assert.equal(dip.evidence[0].id,"us30_dip");
   assert.ok(d.next.mondayDipEntry>NOW);assert.equal(new Date(d.next.mondayDipEntry*1000).getUTCDay(),0);assert.equal(new Date(d.next.mondayDipEntry*1000).getUTCHours(),23);
-  assert.equal(d.health.warnings24h,1);
+  assert.equal(d.health.warnings24h,1);assert.equal(d.health.workersOnline,1);assert.equal(d.workers[0].group,"active");
 });
 test("degrades to an empty but valid answer when tables are missing",async()=>{
   const d=await homeData(fakeDb([]),NOW,STRATEGIES,null);assert.equal(d.markets.length,3);assert.equal(d.workers.length,0);

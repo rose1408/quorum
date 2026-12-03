@@ -161,3 +161,9 @@ every year but is probably a spread artifact; unverified without bid/ask tick da
 ## 2026-12-03 Second gold study
 - New library entry gold_overnight (status WATCH): gold drifts up 23:00-02:00 UTC; net positive only from 2023 at the assumed cost. Needs a forward demo test of at least 30 trades with the real spread recorded. Evidence row gold_overnight applied to D1.
 - Weekday, daily momentum and session ideas showed nothing. Step Index is a random walk by construction: no directional strategy can be expected to have an edge.
+
+## 2026-12-03 Health investigation
+- Step Index research starved: the Worker never polls Step Index while the GitHub collector feeds it, and research only ran for streams the Worker polled (or when the Deriv circuit was open). Last Step Index V8 job was 2026-12-02 21:23 UTC. Fix: every 5 minutes, if the Step Index research heartbeat is over 15 minutes old, run one offline research turn.
+- Dashboard health now groups workers: active (<45 min), idle (<6 h) and retired (older). The retired ones are the old Deriv XAUUSD and US30 streams and the egress diagnostic.
+- Known limitation, not fixed: V8 research needs 136 strictly contiguous bars. Gold and US30 have a daily break and weekends, so M5 can only run in the 11 hours after a reopening and gold M15 (34 hours) and V12 gold M15 can never run. A session-aware gap rule would fix it and changes research semantics, so it needs owner approval.
+- Deriv 429s (about 21 a day on Step Index plus the history backfill) are rate limits on the Worker's Cloudflare address; the GitHub collector keeps the candles flowing.
