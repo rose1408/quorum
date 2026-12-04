@@ -15,17 +15,166 @@ class D1QuotaError(D1Error):
     pass
 
 
+def quote(v):
+    """SQL literal for inlining statements into one atomic multi-statement request (D1 REST rolls the whole request back on error)."""
+    if v is None:
+        return "NULL"
+    if isinstance(v, bool):
+        return "1" if v else "0"
+    if isinstance(v, int):
+        return str(v)
+    if isinstance(v, float):
+        if v != v or v in (float("inf"), float("-inf")):
+            raise D1Error("non-finite number")
+        return repr(v)
+    if isinstance(v, bytes):
+        return "x'" + v.hex() + "'"
+    if isinstance(v, str):
+        if "\x00" in v:
+            raise D1Error("NUL in text")
+        return "'" + v.replace("'", "''") + "'"
+    raise D1Error("unsupported parameter type")
+
+
+def render(sql, params):
+    parts = sql.split("?")
+    if len(parts) - 1 != len(params):
+        raise D1Error("parameter count mismatch")
+    out = parts[0]
+    for p, rest in zip(params, parts[1:]):
+        out += quote(p) + rest
+    return out
+
+
+class Row(tuple):
+    """Row addressable by name or position and equal to a plain tuple, like sqlite3.Row/tuple rows."""
+    def __new__(cls, mapping):
+        r = super().__new__(cls, tuple(mapping.values()))
+        r._names = tuple(mapping.keys())
+        return r
+
+    def __getitem__(self, k):
+        return tuple.__getitem__(self, self._names.index(k)) if isinstance(k, str) else tuple.__getitem__(self, k)
+
+    def keys(self):
+        return list(self._names)
+
+
+class Cursor:
+    def __init__(self, rows, rowcount=-1):
+        self._rows = [Row(r) for r in rows]
+        self.rowcount = rowcount
+
+    def __iter__(self):
+        return iter(self.fetchall())
+
+    def fetchone(self):
+        return self._rows.pop(0) if self._rows else None
+
+    def fetchall(self):
+        rows, self._rows = self._rows, []
+        return rows
+
+
+def split_script(script):
+    """Split on ';' outside quotes and outside CREATE TRIGGER ... BEGIN ... END blocks."""
+    stmts, cur, q, depth, i = [], [], None, 0, 0
+    text = script
+    while i < len(text):
+        c = text[i]
+        if q:
+            cur.append(c)
+            if c == q:
+                q = None
+        elif c in "'\"":
+            q = c
+            cur.append(c)
+        elif c == ";" and depth == 0:
+            s = "".join(cur).strip()
+            if s:
+                stmts.append(s)
+            cur = []
+        else:
+            cur.append(c)
+            tail = "".join(cur).upper()
+            if tail.endswith("BEGIN") and (len(tail) == 5 or not (tail[-6].isalnum() or tail[-6] == "_")):
+                depth += 1
+            elif tail.endswith("END") and depth and (len(tail) == 3 or not (tail[-4].isalnum() or tail[-4] == "_")):
+                depth -= 1
+        i += 1
+    s = "".join(cur).strip()
+    if s:
+        stmts.append(s)
+    return stmts
+
+
+_READ = ("SELECT", "PRAGMA", "WITH")
+
+
+class D1Connection:
+    """sqlite3.Connection-compatible subset (execute/executescript/commit/rollback) over any backend with query(sql, params).
+
+    Writes are buffered and sent as ONE atomic request at commit(); a read first flushes pending writes (so read-after-write
+    works, and atomicity covers each run of consecutive writes). Production backend: RestD1. Local/tests: SqliteD1.
+    """
+    def __init__(self, backend):
+        self.backend = backend
+        self._pending = []
+
+    def execute(self, sql, params=()):
+        head = sql.lstrip().split(None, 1)[0].upper() if sql.strip() else ""
+        if head in _READ:
+            self.commit()
+            return Cursor(self.backend.query(sql, params))
+        self._pending.append(render(sql, tuple(params)))
+        return Cursor([], rowcount=1)
+
+    def executescript(self, script):
+        self._pending.extend(split_script(script))
+        self.commit()
+
+    def commit(self):
+        if self._pending:
+            stmts, self._pending = self._pending, []
+            self.backend.query(";\n".join(stmts), ())
+
+    def rollback(self):
+        self._pending = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        if exc_type:
+            self.rollback()
+        else:
+            self.commit()
+        return False
+
+    def close(self):
+        self.commit()
+
+
 class SqliteD1:
     def __init__(self, path=":memory:"):
-        self.db = sqlite3.connect(path)
+        self.db = sqlite3.connect(path, isolation_level=None)
         self.db.row_factory = sqlite3.Row
         self.reads = 0
         self.writes = 0
 
     def query(self, sql, params=()):
+        if not params and sql.count(";") > 0 and len(split_script(sql)) > 1:
+            self.db.execute("BEGIN")
+            try:
+                for st in split_script(sql):
+                    self.db.execute(st)
+                self.db.execute("COMMIT")
+            except Exception:
+                self.db.execute("ROLLBACK")
+                raise
+            return []
         cur = self.db.execute(sql, tuple(params))
         rows = [dict(r) for r in cur.fetchall()] if cur.description else []
-        self.db.commit()
         self.reads += len(rows)
         self.writes += max(cur.rowcount, 0)
         return rows

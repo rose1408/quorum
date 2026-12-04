@@ -26,7 +26,7 @@ class JobQueueTests(unittest.TestCase):
         j = self.q.claim("A", 101)
         self.assertEqual(j["params"], {"w": 1})
         self.assertIsNone(self.q.claim("B", 102))  # leased
-        self.q.complete(j["job_id"], "A", {"ok": True}, 103)
+        self.q.complete(j, {"ok": True}, 103)
         self.assertEqual(self.q.summary(), {"DONE": 1})
 
     def test_restart_recovery_after_lease_expiry(self):
@@ -38,9 +38,9 @@ class JobQueueTests(unittest.TestCase):
 
     def test_stale_owner_cannot_complete(self):
         self.q.enqueue("PAPER_STEP", "k", {}, 100)
-        self.q.claim("A", 101)
+        old = self.q.claim("A", 101)
         j = self.q.claim("B", 101 + LEASE_SECONDS + 1)
-        self.q.complete(j["job_id"], "A", {"late": 1}, 2000)
+        self.q.complete(old, {"late": 1}, 2000)
         self.assertEqual(self.q.summary(), {"RUNNING": 1})
 
     def test_attempts_capped_then_failed_on_record(self):
@@ -48,10 +48,10 @@ class JobQueueTests(unittest.TestCase):
         t = 101
         for _ in range(MAX_ATTEMPTS):
             j = self.q.claim("A", t)
-            self.q.fail(j["job_id"], "A", "boom", t + 1)
+            self.q.fail(j, "boom", t + 1)
             t += 2
         self.assertIsNone(self.q.claim("A", t))
-        self.assertEqual(self.q.summary(), {"FAILED": 1})
+        self.assertEqual(self.q.summary(), {"DEAD": 1})
 
     def test_crash_loop_ends_failed(self):
         self.q.enqueue("DATA_QUALITY", "k", {}, 100)
@@ -60,7 +60,7 @@ class JobQueueTests(unittest.TestCase):
             self.assertIsNotNone(self.q.claim("A", t))
             t += LEASE_SECONDS + 1
         self.assertIsNone(self.q.claim("A", t))
-        self.assertEqual(self.q.summary(), {"FAILED": 1})
+        self.assertEqual(self.q.summary(), {"DEAD": 1})
 
     def test_daily_budget_stops_runner(self):
         q = JobQueue(self.d1, daily_budget=1)
@@ -68,6 +68,46 @@ class JobQueueTests(unittest.TestCase):
         self.d1.reads = 10
         with self.assertRaises(D1QuotaError):
             q.claim("A", 2)
+
+
+class FenceTests(unittest.TestCase):
+    def setUp(self):
+        self.d1 = SqliteD1()
+        self.q = JobQueue(self.d1)
+        self.d1.query("CREATE TABLE ev(k TEXT PRIMARY KEY, v TEXT)")
+
+    def test_fence_increases_each_claim(self):
+        self.q.enqueue("PAPER_STEP", "k", {}, 1)
+        a = self.q.claim("A", 2)
+        b = self.q.claim("B", 2 + LEASE_SECONDS + 1)
+        self.assertEqual((a["fence"], b["fence"]), (1, 2))
+
+    def test_stale_worker_cannot_write_evidence_and_batch_rolls_back(self):
+        from quorum.lab_jobs import StaleFence
+        self.q.enqueue("RESEARCH_ROUND", "k", {}, 1)
+        a = self.q.claim("A", 2)
+        b = self.q.claim("A", 2 + LEASE_SECONDS + 1)  # same owner id reclaims: still a newer fence
+        with self.assertRaises(StaleFence):
+            self.q.guarded_write(a, [("INSERT INTO ev VALUES (?,?)", ["x", "stale"])], 2 + LEASE_SECONDS + 2)
+        self.assertEqual(self.d1.query("SELECT COUNT(*) n FROM ev")[0]["n"], 0)
+        self.q.guarded_write(b, [("INSERT INTO ev VALUES (?,?)", ["x", "o'k"])], 2 + LEASE_SECONDS + 2)
+        self.assertEqual(self.d1.query("SELECT v FROM ev")[0]["v"], "o'k")
+
+    def test_guarded_batch_is_atomic(self):
+        self.q.enqueue("RESEARCH_ROUND", "k", {}, 1)
+        a = self.q.claim("A", 2)
+        with self.assertRaises(Exception):
+            self.q.guarded_write(a, [("INSERT INTO ev VALUES (?,?)", ["x", "1"]), ("INSERT INTO ev VALUES (?,?)", ["x", "dup"])], 3)
+        self.assertEqual(self.d1.query("SELECT COUNT(*) n FROM ev")[0]["n"], 0)
+
+    def test_renew_extends_only_for_current_holder(self):
+        self.q.enqueue("PAPER_STEP", "k", {}, 1)
+        a = self.q.claim("A", 2)
+        self.assertTrue(self.q.renew(a, 500))
+        self.assertIsNone(self.q.claim("B", 2 + LEASE_SECONDS + 1))  # still leased thanks to renewal
+        b = self.q.claim("B", 500 + LEASE_SECONDS + 1)
+        self.assertFalse(self.q.renew(a, 500 + LEASE_SECONDS + 2))
+        self.assertTrue(self.q.renew(b, 500 + LEASE_SECONDS + 2))
 
 
 class RestTests(unittest.TestCase):
