@@ -1860,13 +1860,13 @@ export async function collectArchive(env,now){
  const db=env.RESEARCH_DB,gate=await db.prepare("SELECT * FROM quorum_provider_gateway WHERE provider=?").bind(ALT).first();
  if(!gate||gate.status!=="CLOSED"||gate.next_probe_at>now||gate.lease_until>now)return null;
  const candidates=(await db.prepare("SELECT m.symbol,m.timeframe_seconds,c.last_success_at,c.status FROM quorum_markets m LEFT JOIN quorum_collectors c ON c.symbol=m.symbol AND c.provider=m.provider AND c.timeframe_seconds=m.timeframe_seconds WHERE m.enabled=1 AND m.provider=? ORDER BY m.symbol,m.timeframe_seconds").bind(ALT).all()).results;
- if(candidates.length!==3||candidates.some(m=>m.status!=="ONLINE"||now-(m.last_success_at??0)>240))return null;
- const m=candidates[Math.floor(now/900)%candidates.length],key=[m.symbol,ALT,m.timeframe_seconds],tf=key[2];
+ if(!candidates.length||candidates.some(m=>m.status!=="ONLINE"||now-(m.last_success_at??0)>240))return null;
+ const slot=Math.floor(now/900),m=candidates[slot%candidates.length],round=Math.floor(slot/candidates.length),key=[m.symbol,ALT,m.timeframe_seconds],tf=key[2];
  const checkpoint=await db.prepare("SELECT * FROM quorum_v12_history WHERE symbol=? AND provider=? AND timeframe_seconds=?").bind(...key).first();
  // Gap repair is independent of archive progress: once the archive reaches its boundary, repair must still run. A boundary stream scans
  // a seven day window at most once every six hours (about 2,000 rows), a progressing stream keeps the cheap two day window.
  const atBoundary=!!checkpoint&&["ARCHIVE_BOUNDARY_UNVERIFIED","TARGET_SEARCH_LIMIT_REACHED","HISTORY_REVIEW_REQUIRED"].includes(checkpoint.status);
- if(atBoundary&&Math.floor(now/3600)%6!==0)return null;
+ if(atBoundary&&round%6!==0)return null;   // each market gets its seven day scan once every six rounds, whatever the market count
  const oldest=(await db.prepare("SELECT MIN(epoch) oldest FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=?").bind(...key).first())?.oldest;
  if(!oldest)return null;
  const lookback=atBoundary?7*86400:2*86400;

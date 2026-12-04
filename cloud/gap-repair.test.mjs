@@ -23,7 +23,7 @@ const db=raw=>({prepare(s){const st=raw.prepare(s);let a=[];const o={bind(...x){
 const DAY=Date.UTC(2026,11,1)/1000,HOLE_FROM=DAY+8*3600+5*60,HOLE_BARS=4;
 function seed(raw,now,{stream="XAUUSD"}={}){
   const P="BIQUOTE_AGGREGATE";
-  for(const [s,tf] of [["US30",300],["XAUUSD",300],["XAUUSD",900]]){
+  for(const [s,tf] of [["BTCUSD",300],["US30",300],["XAUUSD",300],["XAUUSD",900]]   /* the four live Biquote streams */){
     raw.prepare("INSERT INTO quorum_markets VALUES (?,?,?,?,1)").run(s,P,s,tf);
     raw.prepare("INSERT INTO quorum_collectors VALUES (?,?,?,'ONLINE',?,?,?,0)").run(s,P,tf,now-60,now-60,now-300);
   }
@@ -32,8 +32,9 @@ function seed(raw,now,{stream="XAUUSD"}={}){
   const ins=raw.prepare("INSERT INTO quorum_candles(symbol,provider,timeframe_seconds,epoch,open,high,low,close) VALUES (?,?,?,?,100,101,99,100.5)");
   for(let t=DAY+6*3600;t<DAY+12*3600;t+=TF)if(t<HOLE_FROM||t>=HOLE_FROM+HOLE_BARS*TF)ins.run(stream,P,TF,t);
 }
-// A `now` at the first quarter-hour-7 of a boundary scan hour whose rotation picks XAUUSD 300 (index 1 of US30/300, XAUUSD/300, XAUUSD/900).
-function pickNow(){for(let h=0;h<24;h+=6)for(const m of [7,22,37,52]){const t=Date.UTC(2026,11,4,h,m);if(Math.floor(t/1000/900)%3===1)return t/1000;}throw Error("no slot");}
+// A `now` at minute 7 of a quarter-hour slot whose rotation picks XAUUSD 300 (index 2 of BTCUSD/300, US30/300, XAUUSD/300, XAUUSD/900)
+// and whose rotation round is a boundary scan round (every sixth round). Each market is visited once per round (one hour with four markets).
+function pickNow(){for(let t=Date.UTC(2026,11,4,0,7);t<Date.UTC(2026,11,5);t+=900000){const slot=Math.floor(t/1000/900);if(slot%4===2&&Math.floor(slot/4)%6===0)return t/1000;}throw Error("no slot");}
 const page=bars=>Response.json({symbol:"XAUUSD",interval:"5m",bars});
 const bar=t=>({isOpen:false,openTime:new Date(t*1000).toISOString().replace(".000Z","Z"),open:100,high:102,low:99,close:101});
 const withFetch=async(fn,handler)=>{const o=globalThis.fetch;const calls=[];globalThis.fetch=async(u)=>{calls.push(String(u));return handler(u);};try{return await fn(calls);}finally{globalThis.fetch=o;}};
@@ -60,12 +61,22 @@ test("an empty provider answer fabricates nothing and is not asked again within 
   await withFetch(async(calls)=>{
     assert.equal(await collectArchive({RESEARCH_DB:db(raw)},now),"GAP_REPAIR_EMPTY_UNVERIFIED");assert.equal(calls.length,1);
     raw.prepare("UPDATE quorum_provider_gateway SET next_probe_at=0,lease_until=0");
-    assert.equal(await collectArchive({RESEARCH_DB:db(raw)},now+6*3600+900),null,"boundary stream with nothing new to ask returns without calling the provider");
+    assert.equal(await collectArchive({RESEARCH_DB:db(raw)},now+6*3600),null,"boundary stream with nothing new to ask returns without calling the provider");
     assert.equal(calls.length,1);
   },()=>page([]));
   assert.equal(raw.prepare("SELECT COUNT(*) n FROM quorum_candles").get().n,before);
   assert.equal(raw.prepare("SELECT status FROM quorum_v12_repairs").get().status,"GAP_REPAIR_EMPTY_UNVERIFIED");});
 
-test("outside the six-hourly scan hour a boundary stream does no work and reads nothing",async()=>{
+test("outside its six-hourly scan round a boundary stream does no work and reads nothing",async()=>{
   const raw=world(),now=pickNow()+3600;seed(raw,now);
   await withFetch(async(calls)=>{assert.equal(await collectArchive({RESEARCH_DB:db(raw)},now),null);assert.equal(calls.length,0);},()=>page([]));});
+
+test("with four live streams every 300 s stream gets its boundary repair within six hours (a fixed three-market assumption once starved all of them)",async()=>{
+  for(const stream of ["BTCUSD","US30","XAUUSD"]){
+    const start=pickNow();let stored=null;
+    for(let t=start-2*3600;t<start+6*3600&&!stored;t+=900){          // minute-7 slots across a window longer than six hours
+      const raw=world();seed(raw,t,{stream});
+      await withFetch(async()=>{const r=await collectArchive({RESEARCH_DB:db(raw)},t);if(String(r).startsWith("GAP_REPAIR"))stored=t;},()=>Response.json({symbol:stream,interval:"5m",bars:[]}));
+    }
+    assert.ok(stored,stream+" was never selected for boundary repair");
+  }});
