@@ -53,3 +53,8 @@ Outstanding owner decisions: approve deploying this branch's bundle and applying
 Release commit `b981128` on `release/batch1-reliability-2026-12` (draft PR #5). GitHub Actions: Quorum tests (run 47254085181) success; Quorum narrow security checks (47254085187) success; Quorum cloud unit tests (47254085161) success. Local success is not live production acceptance. Nothing is merged or deployed. Required before release: D1 Time Travel bookmark taken immediately before deploy, migration review of `cloud/read-budget-schema.sql`, and explicit owner authorization. Rollback: redeploy Worker version 8c9e56bf (bundle e1e8163), revert the merge, `DROP TABLE quorum_read_budget`.
 
 Read-budget coverage (corrected): counted per source in `quorum_read_budget` rows (PK day,source): Worker scheduled runs, Worker HTTP requests (lower bound, batched at most once a minute per isolate), and the two GitHub collectors (`github-deriv`, `github-news`). NOT counted: Cloudflare dashboard, MCP and wrangler queries. Coverage is reported as incomplete in the API and dashboard.
+
+## Batch 1 production release log (2026-12-04)
+- Pre-release checks: PR #5 head db7ae85, mergeable clean, 17 changed files (all Batch 1), CI green (tests 3.10/3.12 ubuntu+windows, source-history, parser-tests; earlier runs for b981128 incl. cloud unit tests and narrow security checks).
+- Recovery point: D1 Time Travel bookmark `00000022-000005e2-00005137-b34e4efbb4f67823958543f12d8e223a` taken via the Cloudflare dashboard on 2026-12-04 11:0x Manila, before the schema was applied (restore window 2026-11-30 12:43 to 2026-12-04 11:01).
+- Rollback verified on paper: previous bundle reproducible with `git show e1e8163:cloud/dist/worker.single.mjs`; Worker version 8c9e56bf.
