@@ -39,9 +39,12 @@ jobs:
     needs: research
     if: always() && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
     steps:
       - name: Start the next run
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow run lab-runner.yml --ref main --repo "$GITHUB_REPOSITORY"
+        # A failing research job (for example the schema not applied yet) must not become a tight restart loop.
+        run: |
+          sleep 240
+          gh workflow run lab-runner.yml --ref main --repo "$GITHUB_REPOSITORY"
