@@ -1,4 +1,4 @@
-import {calendarForEpoch} from "./session-calendar.mjs";
+import {calendarForEpoch,calendarFor} from "./session-calendar.mjs";
 import {ctraderRoute,configured as ctConfigured,withVault,demoSession} from "./ctrader.mjs";
 import * as V12 from "./research-v12.mjs";
 import * as Accept from "./v12-acceptance.mjs";
@@ -460,7 +460,7 @@ export function archivePage(p,symbol,tf,range,now){
  if(rows.some(r=>r[0]<range.from||r[0]>=range.end||r[0]+tf>range.end))throw Error("BIQUOTE_HISTORY_RANGE");
  return rows;
 }
-async function collectArchive(env,now){
+export async function collectArchive(env,now){
  if(Math.floor(now/60)%15!==7)return null;
  const db=env.RESEARCH_DB,gate=await db.prepare("SELECT * FROM quorum_provider_gateway WHERE provider=?").bind(ALT).first();
  if(!gate||gate.status!=="CLOSED"||gate.next_probe_at>now||gate.lease_until>now)return null;
@@ -468,12 +468,21 @@ async function collectArchive(env,now){
  if(candidates.length!==3||candidates.some(m=>m.status!=="ONLINE"||now-(m.last_success_at??0)>240))return null;
  const m=candidates[Math.floor(now/900)%candidates.length],key=[m.symbol,ALT,m.timeframe_seconds],tf=key[2];
  const checkpoint=await db.prepare("SELECT * FROM quorum_v12_history WHERE symbol=? AND provider=? AND timeframe_seconds=?").bind(...key).first();
- if(checkpoint&&["ARCHIVE_BOUNDARY_UNVERIFIED","TARGET_SEARCH_LIMIT_REACHED","HISTORY_REVIEW_REQUIRED"].includes(checkpoint.status))return null;
+ // Gap repair is independent of archive progress: once the archive reaches its boundary, repair must still run. A boundary stream scans
+ // a seven day window at most once every six hours (about 2,000 rows), a progressing stream keeps the cheap two day window.
+ const atBoundary=!!checkpoint&&["ARCHIVE_BOUNDARY_UNVERIFIED","TARGET_SEARCH_LIMIT_REACHED","HISTORY_REVIEW_REQUIRED"].includes(checkpoint.status);
+ if(atBoundary&&Math.floor(now/3600)%6!==0)return null;
  const oldest=(await db.prepare("SELECT MIN(epoch) oldest FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=?").bind(...key).first())?.oldest;
  if(!oldest)return null;
- const recent=(await db.prepare("SELECT epoch FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? AND epoch>=? ORDER BY epoch ASC LIMIT 600").bind(...key,now-2*86400).all()).results;
- const gap=Accept.gapRange(recent,tf,now,streamCal(key,now)),priorRepair=gap?await db.prepare("SELECT attempted_at FROM quorum_v12_repairs WHERE symbol=? AND provider=? AND timeframe_seconds=? AND from_epoch=? AND end_epoch=?").bind(...key,gap.from,gap.end).first():null;
- const repairing=!!gap&&now-(priorRepair?.attempted_at??0)>=21600;
+ const lookback=atBoundary?7*86400:2*86400;
+ const recent=(await db.prepare("SELECT epoch FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? AND epoch>=? ORDER BY epoch ASC LIMIT ?").bind(...key,now-lookback,atBoundary?2200:600).all()).results;
+ // Targeting uses the session calendar even before its 2026-12-07 research activation: it only avoids asking for bars that cannot exist.
+ const holes=Accept.gapRanges(recent,tf,now,calendarFor(key[0],key[1]),lookback);
+ // A stored page is re-checked after six hours; an empty answer from the provider is re-asked at most once a day.
+ const tried=holes.length?new Set((await db.prepare("SELECT from_epoch,status,attempted_at FROM quorum_v12_repairs WHERE symbol=? AND provider=? AND timeframe_seconds=? AND attempted_at>?").bind(...key,now-86400).all()).results.filter(r=>now-r.attempted_at<(String(r.status).includes("EMPTY")?86400:21600)).map(r=>r.from_epoch)):new Set();
+ const gap=holes.find(h=>!tried.has(h.from))??null;
+ const repairing=!!gap;
+ if(atBoundary&&!repairing)return null;
  const range=repairing?gap:archiveRange(now,oldest,checkpoint,tf);
  if(!range)return null;
  const claim=await db.prepare("UPDATE quorum_provider_gateway SET lease_until=? WHERE provider=? AND next_probe_at<=? AND lease_until<=?").bind(now+90,ALT,now,now).run();

@@ -14,6 +14,7 @@ import json, time
 from types import SimpleNamespace
 
 from .d1 import D1Connection, D1QuotaError
+from .data_qualification import assess, qualified_candles, EVIDENCE_SCHEMA
 from .lab_jobs import JobQueue, FencedConnection, StaleFence, LEASE_SECONDS
 
 MAX_CANDLES = 60000          # bounded read per job (~7 months of M5)
@@ -57,29 +58,33 @@ def load_candles(d1, symbol, provider, tf, limit=MAX_CANDLES):
     return [SimpleNamespace(ts=r["epoch"], open=r["open"], high=r["high"], low=r["low"], close=r["close"]) for r in rows]
 
 
-def data_quality(candles, tf, now):
-    """Raw, calendar-agnostic quality report. Gaps are listed, not excused: session/holiday classification is the
-    Worker's calendar job, so everything here is reported as UNCLASSIFIED."""
-    gaps, bad = [], 0
-    for a, b in zip(candles, candles[1:]):
-        if b.ts - a.ts > tf:
-            gaps.append((a.ts, b.ts, (b.ts - a.ts) // tf - 1))
-        if b.ts <= a.ts:
-            bad += 1
-    insane = sum(1 for c in candles if not (c.low <= min(c.open, c.close) and c.high >= max(c.open, c.close) and c.low > 0))
-    return {
-        "bars": len(candles), "first": candles[0].ts if candles else None, "last": candles[-1].ts if candles else None,
-        "age_seconds": (now - candles[-1].ts) if candles else None, "non_monotonic": bad, "invalid_ohlc": insane,
-        "gap_count": len(gaps), "missing_bars_unclassified": sum(g[2] for g in gaps), "largest_gaps": sorted(gaps, key=lambda g: -g[2])[:5],
-        "calendar": "none applied (raw)", "verdict": "CLEAN" if not (bad or insane or gaps) else "HAS_UNCLASSIFIED_GAPS" if not (bad or insane) else "INVALID",
-    }
+def _quality_context(backend, symbol, provider, tf, now):
+    """Evidence, repair attempts and collection errors for a stream. Missing tables mean 'no evidence', never 'assume fine'."""
+    def rows(sql, args):
+        try:
+            return backend.query(sql, args)
+        except Exception:
+            return []
+    evidence = rows("SELECT * FROM lab_calendar_evidence WHERE symbol=? AND provider=?", [symbol, provider])
+    repairs = rows("SELECT from_epoch,end_epoch,status FROM quorum_v12_repairs WHERE symbol=? AND provider=? AND timeframe_seconds=?",
+                   [symbol, provider, tf])
+    events = rows("SELECT event_type,component,created_at FROM quorum_system_events WHERE event_type='COLLECTION_ERROR' "
+                  "AND component LIKE ? AND created_at>?", [symbol + ":%", now - 45 * 86400])
+    return evidence, repairs, events
+
+
+def qualify(backend, symbol, provider, tf, now, limit=MAX_CANDLES):
+    """Load a stream and classify it. Returns (all candles, report). Strategy work must use qualified_candles(candles, report)."""
+    candles = load_candles(backend, symbol, provider, tf, limit=limit)
+    evidence, repairs, events = _quality_context(backend, symbol, provider, tf, now)
+    return candles, assess(candles, symbol, provider, tf, now, evidence, repairs, events)
 
 
 class Runner:
     def __init__(self, backend, owner, clock=time.time, sleep=time.sleep, handlers=None):
         self.backend, self.owner, self.clock, self.sleep = backend, owner, (lambda: int(clock())), sleep
         self.queue = JobQueue(backend)
-        for sql in STRATEGY_SCHEMA + shared_schema() + [
+        for sql in STRATEGY_SCHEMA + shared_schema() + EVIDENCE_SCHEMA + [
                 "CREATE TABLE IF NOT EXISTS lab_watch_window(artifact_id TEXT PRIMARY KEY, window_start INTEGER NOT NULL)"]:
             backend.query(sql)
         from .research_ledger import ResearchLedger
@@ -140,12 +145,11 @@ class Runner:
     # ---- handlers -----------------------------------------------------------------------------------
     def h_quality(self, job, conn):
         p = job["params"]
-        candles = load_candles(self.backend, p["symbol"], p["provider"], p["tf"], limit=MAX_CANDLES)
-        rep = data_quality(candles, p["tf"], self.clock())
+        _candles, rep = qualify(self.backend, p["symbol"], p["provider"], p["tf"], self.clock())
         conn.execute("INSERT OR REPLACE INTO lab_quality_reports VALUES (?,?,?,?)",
                      (f"{p['symbol']}:{p['provider']}:{p['tf']}", p["bucket"], json.dumps(rep, sort_keys=True), self.clock()))
         conn.commit()
-        return {"verdict": rep["verdict"], "bars": rep["bars"]}
+        return {"verdict": rep["verdict"], "reason": rep["reason"], "bars": rep["bars"], "unresolved": rep["unresolved_total"]}
 
     def h_round(self, job, conn):
         from .research_ledger import ResearchLedger
@@ -155,7 +159,11 @@ class Runner:
         row = self.backend.query("SELECT source_text FROM lab_strategies WHERE artifact_id=?", [p["artifact_id"]])
         if not row:
             return {"status": "NO_SUCH_STRATEGY"}
-        candles = load_candles(self.backend, p["symbol"], p["provider"], p["tf"])
+        all_candles, quality = qualify(self.backend, p["symbol"], p["provider"], p["tf"], self.clock())
+        candles = qualified_candles(all_candles, quality)
+        if not candles:
+            return {"status": "DATA_NOT_QUALIFIED", "reason": quality["reason"], "bars": len(all_candles),
+                    "unresolved": quality["unresolved_total"], "qualified_bars": quality["qualified_bars"]}
         if len(candles) < 1000:
             return {"status": "INSUFFICIENT_DATA", "bars": len(candles)}
         ledger = ResearchLedger(conn)
@@ -220,9 +228,10 @@ class Runner:
         if w:
             start = w[0]["window_start"]
         else:
-            latest = load_candles(self.backend, sym, prov, tf, limit=PAPER_WINDOW_BARS)
+            all_latest, quality = qualify(self.backend, sym, prov, tf, self.clock(), limit=PAPER_WINDOW_BARS)
+            latest = qualified_candles(all_latest, quality)
             if not latest:
-                return {"status": "NO_DATA"}
+                return {"status": "DATA_NOT_QUALIFIED" if all_latest else "NO_DATA", "reason": quality["reason"]}
             start = latest[0].ts
             conn.execute("INSERT OR IGNORE INTO lab_watch_window VALUES (?,?)", (aid, start))
             conn.commit()

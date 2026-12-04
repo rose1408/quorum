@@ -3,7 +3,7 @@ import unittest
 
 from quorum.d1 import SqliteD1, D1QuotaError
 from quorum.lab_jobs import LEASE_SECONDS, MAX_ATTEMPTS, JobQueue
-from quorum.lab_runner import Runner, data_quality, load_candles, STRATEGY_SCHEMA
+from quorum.lab_runner import Runner, load_candles, STRATEGY_SCHEMA
 from tests.test_pine_lab import walk, SRC  # synthetic random-walk candles: TEST DATA ONLY, never production evidence
 
 T0 = 1_700_000_000
@@ -26,8 +26,10 @@ def make(clock=None, **kw):
 
 
 def put_candles(d1, sym, cs):
+    # Synthetic TEST data is moved onto the 5-minute grid; a 24/7 market (BTCUSD) is used where the data must qualify,
+    # because random bars are not shaped like gold's trading week.
     for c in cs:
-        d1.query("INSERT INTO quorum_candles VALUES (?,?,?,?,?,?,?,?,NULL,0)", [sym, "BIQUOTE_AGGREGATE", 300, c.ts, c.open, c.high, c.low, c.close])
+        d1.query("INSERT INTO quorum_candles VALUES (?,?,?,?,?,?,?,?,NULL,0)", [sym, "BIQUOTE_AGGREGATE", 300, c.ts - c.ts % 300, c.open, c.high, c.low, c.close])
 
 
 class RunnerTests(unittest.TestCase):
@@ -44,13 +46,14 @@ class RunnerTests(unittest.TestCase):
     def test_quality_report_flags_gaps_and_is_stored(self):
         d1, clk, r = make()
         cs = walk(1, 100)
-        put_candles(d1, "XAUUSD", cs[:50] + cs[60:])
+        put_candles(d1, "BTCUSD", cs[:50] + cs[60:])
         r.tick()
         while r.run_one():
             pass
-        rep = d1.query("SELECT report_json FROM lab_quality_reports WHERE dataset_key='XAUUSD:BIQUOTE_AGGREGATE:300'")
+        rep = d1.query("SELECT report_json FROM lab_quality_reports WHERE dataset_key='BTCUSD:BIQUOTE_AGGREGATE:300'")
         q = json.loads(rep[0]["report_json"])
-        self.assertEqual((q["gap_count"], q["missing_bars_unclassified"], q["verdict"]), (1, 10, "HAS_UNCLASSIFIED_GAPS"))
+        self.assertEqual((q["gap_total"], q["classes"], q["verdict"]), (1, {"UNEXPLAINED_MISSING": 1}, "NOT_QUALIFIED"))
+        self.assertEqual(q["gaps"][0]["bars"], 10)
         self.assertEqual(r.queue.summary().get("DONE"), 4)
 
     def test_crashed_runner_job_is_recovered_by_another_runner(self):
@@ -124,9 +127,9 @@ class RunnerTests(unittest.TestCase):
     def test_research_round_on_uploaded_strategy_persists_evidence(self):
         d1, clk, r = make()
         cs = walk(4, 3000)
-        put_candles(d1, "XAUUSD", cs)
+        put_candles(d1, "BTCUSD", cs)
         d1.query("INSERT INTO lab_strategies VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                 ["art1", "art1", None, "t.pine", "pine", "h", SRC, "XAUUSD", "BIQUOTE_AGGREGATE", 300, 1, "owner"])
+                 ["art1", "art1", None, "t.pine", "pine", "h", SRC, "BTCUSD", "BIQUOTE_AGGREGATE", 300, 1, "owner"])
         r.tick()
         while r.run_one():
             pass
@@ -134,6 +137,19 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(job["status"], "DONE")
         self.assertIsNotNone(json.loads(job["result_json"])["status"])  # whatever the gates decided is recorded; no outcome is forced
         self.assertGreater(d1.query("SELECT COUNT(*) n FROM evolution_artifacts")[0]["n"], 0)
+
+    def test_unqualified_data_never_reaches_strategy_research(self):
+        d1, clk, r = make()
+        self.addCleanup(d1.close)
+        put_candles(d1, "XAUUSD", walk(4, 3000))     # random bars sit inside gold's closed hours: the calendar rejects them
+        d1.query("INSERT INTO lab_strategies VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                 ["art2", "art2", None, "t.pine", "pine", "h", SRC, "XAUUSD", "BIQUOTE_AGGREGATE", 300, 1, "owner"])
+        r.tick()
+        while r.run_one():
+            pass
+        res = json.loads(d1.query("SELECT result_json FROM lab_jobs WHERE kind='RESEARCH_ROUND'")[0]["result_json"])
+        self.assertEqual(res["status"], "DATA_NOT_QUALIFIED")
+        self.assertEqual(d1.query("SELECT COUNT(*) n FROM rl_states")[0]["n"], 0, "no experiment, holdout or state was created")
 
     def test_uploaded_strategies_are_immutable(self):
         d1, clk, r = make()
@@ -234,16 +250,16 @@ class EndToEnd(unittest.TestCase):
         cut = 6000
         d1, clk, r = make(Clock(data[cut].ts + 300))
         self.addCleanup(d1.close)
-        put_candles(d1, "XAUUSD", data[:cut + 1])
+        put_candles(d1, "BTCUSD", data[:cut + 1])
         d1.query("INSERT INTO lab_uploads(upload_id,filename,language,source_text,symbol,provider,timeframe_seconds,uploaded_at,uploaded_by) VALUES (?,?,?,?,?,?,?,?,?)",
-                 ["u", "s.pine", "pine", SRC, "XAUUSD", "BIQUOTE_AGGREGATE", 300, 1, "owner"])
+                 ["u", "s.pine", "pine", SRC, "BTCUSD", "BIQUOTE_AGGREGATE", 300, 1, "owner"])
 
         def drain():
             r.tick()
             while r.run_one():
                 pass
         import quorum.lab_runner as lr
-        with mock.patch.object(pine_lab, "HOLDOUT_REL_MARGIN", 0.0), mock.patch.dict(lr.SPREAD, {"XAUUSD": 0.5}):
+        with mock.patch.object(pine_lab, "HOLDOUT_REL_MARGIN", 0.0), mock.patch.dict(lr.SPREAD, {"BTCUSD": 0.5}):
             drain()                     # validates the upload
             drain()                     # research round on the accepted strategy
             drain()                     # candidate passed -> prospective watch starts, frozen at "now" (data is current)
@@ -251,7 +267,7 @@ class EndToEnd(unittest.TestCase):
         self.assertIn("PROSPECTIVE_TESTING", states)
         self.assertEqual(d1.query("SELECT state FROM pp_watch")[0]["state"], "ACTIVE")
         # new bars arrive; the runner steps the watch on its own and records only post-freeze trades
-        put_candles(d1, "XAUUSD", data[cut + 1:])
+        put_candles(d1, "BTCUSD", data[cut + 1:])
         clk.t = data[-1].ts + 300
         drain()
         self.assertGreater(d1.query("SELECT COUNT(*) n FROM pp_trades")[0]["n"], 0)
