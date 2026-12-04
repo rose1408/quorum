@@ -184,3 +184,7 @@ every year but is probably a spread artifact; unverified without bid/ask tick da
 - Cause: per-minute `SELECT DISTINCT provider` scans in the rule runner (x6 rules) and `COUNT(*)` candle scans in the dashboard/home data.
 - Fix (commit 1210380, Worker 8a529539): rule runner uses each rule's declared `sources`; counts now use MIN/MAX(epoch) index lookups (bars approximate).
 - Follow-up: re-check read volume after the 08:00 Manila reset; Workers Paid only with owner approval.
+
+## 2026-12-04 USTEC and DE30 retired from live
+- Owner decision: Quorum focuses on US30, XAUUSD, BTCUSD (Step Index stays paused). USTEC/DE30 collection, live Monday-dip rules, dashboard tabs, cards and suggestions removed (commit e1e8163, Worker 8c9e56bf); quorum_markets rows set enabled=0.
+- Kept: offline study (research/offline-study-2026-12) and D1 evidence rows, plus the stored candles/seed. To bring them back, revert e1e8163.
