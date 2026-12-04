@@ -1,0 +1,60 @@
+# Quorum full-application audit: completion ledger
+
+Branch `audit/full-repair-2026-12` (from main fa96e23). One ledger, updated per batch. Not deployed, not merged.
+Test status labels: LOCAL = run in this branch; CI = GitHub Actions; LIVE = verified against production D1; CERTIFIED = independent research sign-off (none yet).
+
+## Subsystem status
+
+| Subsystem | Status | Evidence |
+|---|---|---|
+| News collector (GitHub Actions, `news-core.mjs`) | PARTIAL, repaired in batch 1 | Run 47203766026 failed at 21:10Z on Dec 3, inside the D1 free-tier read-limit window. Cause is the quota, not the SQL (13 params x 7 rows = 91 per statement, under the 100 limit; same SQL succeeded on Dec 2 and after the reset). The collector discarded the D1 response body, so this could not be proven from the log; diagnostics added. FRED actual for Unemployment Claims (2026-12-03) verified LIVE: 181K, source FRED. |
+| Deriv/Step Index collector loop | PARTIAL, repaired in batch 1 | Run 47220690157 failed because GitHub reported the hosted runner lost communication after 2h20m (not an application error). The restart was a step in the same job, so nothing restarted the chain; the 4-hourly cron net did (run 47240961523). Restart is now its own job. |
+| Collector-vs-fallback arbitration | COMPLETE | `githubCollectorFresh` requires status ONLINE and heartbeat < 720 s, so a stale collector cannot suppress the Worker fallback. |
+| D1 read efficiency | PARTIAL, repaired in batch 1 | See "D1 findings". |
+| Single-file Worker bundle | PARTIAL | `dist/worker.single.mjs` is not self-contained: it imports `ctrader.mjs`, `research-v12.mjs`, `v12-acceptance.mjs`. Those three match `cloud-production-baseline/` byte for byte. `cloud-production-baseline/worker.mjs` is an old snapshot (166 differing lines) and is reference only. |
+| Deployed Worker vs repo | UNVERIFIED | Last deploy via dashboard editor was bundle e1e8163 (version 8c9e56bf). Not re-hashed against production in this batch. |
+| Rule runner (US30 dip, US30 all-day, gold fusion) | COMPLETE | LOCAL tests. |
+| USTEC / DE30 | RETIRED | Removed from live code, bundle and dashboard; guarded by a bundle test. Offline study and D1 evidence kept. |
+| Step Index research | RETIRED (paused) | Collector kept for maintenance. |
+| Session-aware V8/V12 windows (Stage 3.1) | NOT STARTED | Uninterrupted-epoch check still blocks session markets. |
+| Evidence model, champion-challenger lifecycle (3.2, 3.3) | NOT STARTED in this batch | Existing evolution modules not yet audited. |
+| Evolution Lab, uploads (Stage 4) | NOT STARTED | |
+| Persistent paper simulation (Stage 5) | NOT STARTED | Several simulators exist; not yet compared. |
+| Dashboard views (Stage 6) | NOT STARTED | |
+| Discovery alerts (Stage 7) | NOT STARTED | |
+| Security audit (Stage 8) | NOT STARTED | `security.yml` and `SECURITY_REVIEW.md` not re-reviewed. |
+
+## Batch 1 (2026-12-04): operational blockers
+
+Defects fixed
+1. D1 REST failures lost their cause. `d1Client` now throws `D1_QUOTA_EXCEEDED` or `D1_HTTP_<status>` with a bounded, redacted `.detail` and the API error code. SQL and parameters are never included.
+2. News `run()` crashed without a heartbeat when `storeEvents` failed. It now records `FAILED_<code>` and returns diagnostics.
+3. Deriv restart chain depended on the collector job surviving. Moved to a separate `restart` job (`needs: collect`, `if: always()`). Concurrency group keeps one running plus one pending run. Takes effect only once merged to main (workflows run from main).
+4. **Regression from the earlier read fix:** replacing `COUNT(*)` with `MIN(epoch),MAX(epoch)` in one SELECT still read the full range (production: 1,265 rows for US30 M5). SQLite only uses the one-row shortcut for a single MIN or MAX. Scalar subqueries read 2 rows (measured LIVE). Fixed in `home.mjs` and the dashboard state query; the classic dashboard `COUNT(*)` per stream was also removed (bar counts are now labelled approximate span).
+5. Flaky test: `scheduler heartbeat survives an empty enabled set` depended on the wall clock (Step Index turn runs in the first minute of each 5-minute window). Clock pinned.
+
+Added
+- `read-budget` meter in the scheduled handler: counts `meta.rows_read`, keeps a UTC-day total in `quorum_read_budget` (`cloud/read-budget-schema.sql`, additive, rollback `DROP TABLE quorum_read_budget`), sheds work at 70% (advisory refresh, Step Index research) and 95% (news, watchdog, research) of a 4M soft budget. Candle collection and rules never shed. Absent table means no shedding. Dashboard/API reads and GitHub collector reads are not counted.
+- Tests: `query-shape.test.mjs`, `release-integrity.test.mjs` (stale-bundle detection, deterministic build, known external modules, retired markets, restart job), `read-budget.test.mjs`, two collector regression tests.
+
+D1 findings (LIVE, 2026-12-04)
+- `quorum_candles` holds about 7,700 rows in total; its primary key `(symbol, provider, timeframe_seconds, epoch)` is the correct composite index and covers all candle queries. No new index needed.
+- The 10M-row day came from query volume (per-minute `SELECT DISTINCT provider` across six rules plus counts), not table size.
+
+Tests (LOCAL)
+- Node: 181 pass, 0 fail (3 consecutive runs). Python unit: 256 OK. Python system evaluations: 17/17.
+
+Database changes: none applied to production. Migration to apply when the owner approves: `cloud/read-budget-schema.sql`.
+Differences from production: all changes are branch-only. Production still runs bundle e1e8163, which has the combined MIN/MAX scan.
+Outstanding owner decisions: approve deploying this branch's bundle and applying the budget table; merge for the workflow restart change to take effect.
+
+## Batch 1 release candidate: CI results (2026-12-04)
+
+Release commit `b981128` on `release/batch1-reliability-2026-12` (draft PR #5). GitHub Actions: Quorum tests (run 47254085181) success; Quorum narrow security checks (47254085187) success; Quorum cloud unit tests (47254085161) success. Local success is not live production acceptance. Nothing is merged or deployed. Required before release: D1 Time Travel bookmark taken immediately before deploy, migration review of `cloud/read-budget-schema.sql`, and explicit owner authorization. Rollback: redeploy Worker version 8c9e56bf (bundle e1e8163), revert the merge, `DROP TABLE quorum_read_budget`.
+
+Read-budget coverage (corrected): counted per source in `quorum_read_budget` rows (PK day,source): Worker scheduled runs, Worker HTTP requests (lower bound, batched at most once a minute per isolate), and the two GitHub collectors (`github-deriv`, `github-news`). NOT counted: Cloudflare dashboard, MCP and wrangler queries. Coverage is reported as incomplete in the API and dashboard.
+
+## Batch 1 production release log (2026-12-04)
+- Pre-release checks: PR #5 head db7ae85, mergeable clean, 17 changed files (all Batch 1), CI green (tests 3.10/3.12 ubuntu+windows, source-history, parser-tests; earlier runs for b981128 incl. cloud unit tests and narrow security checks).
+- Recovery point: D1 Time Travel bookmark `00000022-000005e2-00005137-b34e4efbb4f67823958543f12d8e223a` taken via the Cloudflare dashboard on 2026-12-04 11:0x Manila, before the schema was applied (restore window 2026-11-30 12:43 to 2026-12-04 11:01).
+- Rollback verified on paper: previous bundle reproducible with `git show e1e8163:cloud/dist/worker.single.mjs`; Worker version 8c9e56bf.

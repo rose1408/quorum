@@ -8,7 +8,9 @@ test("private research refuses unauthenticated requests",async()=>{const r=await
 test("scheduler heartbeat survives an empty enabled set",async()=>{
  const calls=[];
  const db={prepare(sql){return {bind(...args){calls.push({sql,args});return this},async run(){},async first(){return null},async all(){return {results:[]}}}}};
- await worker.scheduled({}, {RESEARCH_DB:db});
+ // The Worker runs an extra Step Index turn in the first minute of every 5-minute window, which made this test depend on the wall clock.
+ const realNow=Date.now;Date.now=()=>(Math.floor(realNow()/300000)*300+120)*1000;
+ try{await worker.scheduled({}, {RESEARCH_DB:db});}finally{Date.now=realNow;}
  assert.equal(calls.filter(c=>c.sql.includes("UPDATE quorum_workers SET status=")).length,1);assert.equal(calls.at(-1).args[0],"NO_ENABLED_STREAMS");
 });
 test("only GET dashboard and health are exposed",async()=>{

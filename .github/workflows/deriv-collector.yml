@@ -32,8 +32,16 @@ jobs:
           CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
           LOOP_MINUTES: '300'
         run: node cloud/collector/deriv-collector.mjs
+  # A separate job so the chain survives the collector job crashing or the hosted runner being lost (run 47220690157 lost
+  # its runner after 2h20m; with the restart as a step in the same job nothing was left to start the next run).
+  # concurrency (cancel-in-progress: false) keeps at most one running and one pending run, so a restart can never pile up.
+  restart:
+    needs: collect
+    if: always() && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
       - name: Start the next run
-        if: always() && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run deriv-collector.yml --ref main --repo "$GITHUB_REPOSITORY"
