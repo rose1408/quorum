@@ -5,7 +5,8 @@ import sqlite3
 from .evolution import StrategyArtifact
 
 class EvolutionStore:
-    def __init__(self, connection: sqlite3.Connection):
+    def __init__(self, connection: sqlite3.Connection, baseline_markets=("XAUUSD",)):
+        self.baseline_markets = frozenset(baseline_markets)
         self.db = connection
         self.db.execute("PRAGMA foreign_keys=ON")
         self.db.executescript("""
@@ -22,8 +23,8 @@ class EvolutionStore:
             raise ValueError("Artifact integrity failure")
         manifest = json.loads(artifact.manifest_json)
         parent = manifest.get("parent_id")
-        if parent is None and manifest.get("symbol") != "XAUUSD":
-            raise ValueError("Only XAUUSD imported baselines are enabled")
+        if parent is None and manifest.get("symbol") not in self.baseline_markets:
+            raise ValueError("Only " + ", ".join(sorted(self.baseline_markets)) + " imported baselines are enabled")
         with self.db:
             self.db.execute("INSERT INTO evolution_artifacts VALUES (?,?,?) ON CONFLICT(id) DO NOTHING",
                             (artifact.artifact_id, artifact.manifest_json, parent))

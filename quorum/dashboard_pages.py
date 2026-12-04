@@ -10,7 +10,7 @@ from pathlib import Path
 
 PAGES={
 "dashboard":"Dashboard","market":"Market Intelligence","agents":"AI Agent Center",
-"lab":"Strategy Laboratory","learning":"Continuous Learning","champions":"Champion–Challenger",
+"lab":"Strategy Laboratory","evolution":"Strategy Evolution Lab","alerts":"Discovery Alerts","learning":"Continuous Learning","champions":"Champion–Challenger",
 "knowledge":"Knowledge Database","forward":"Forward Testing","paper":"Paper Trading",
 "portfolio":"Portfolio Intelligence","risk":"Risk and Validation","sources":"Data Sources",
 "workers":"Research Workers","diagnostics":"System Diagnostics","settings":"Settings"}
@@ -38,6 +38,8 @@ def page_data(path,page):
         "workers":"SELECT symbol,updated,state FROM worker_status ORDER BY symbol",
         "diagnostics":"SELECT created,symbol,message FROM errors ORDER BY created DESC LIMIT 100",
         "settings":"SELECT 'disabled' AS real_orders,'read_only' AS access,'local' AS hosting"}
+        if page in ("evolution","alerts"):
+            return evolution_data(db,page)
         data=query(db,statements[page])
         if page=="learning":
             data["extra"]=query(db,"SELECT candidate_id,created,json_extract(result,'$.outcome') AS matched_trial_outcome,result FROM learning_trials ORDER BY created DESC LIMIT 50")
@@ -67,6 +69,29 @@ def page_data(path,page):
         return data
 
 
+def _has(db,name):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE name=?",(name,)).fetchone() is not None
+
+
+def evolution_data(db,page):
+    """Strategy Evolution Lab and alert views. Tables appear once the lab has run; absent means nothing recorded."""
+    if page=="alerts":
+        if not _has(db,"rl_alerts"):
+            return {"columns":["kind","artifact","message","created"],"rows":[]}
+        return query(db,"SELECT kind,substr(artifact_id,1,12) AS artifact,message,created FROM rl_alerts ORDER BY created DESC LIMIT 100")
+    if not _has(db,"rl_states"):
+        return {"columns":["artifact","stage","since"],"rows":[]}
+    data=query(db,"SELECT substr(s.artifact_id,1,12) AS artifact,s.state AS stage,s.at AS since,substr(s.root_id,1,12) AS lineage FROM rl_states s "
+                  "JOIN (SELECT artifact_id,MAX(seq) m FROM rl_states GROUP BY artifact_id) x ON x.artifact_id=s.artifact_id AND x.m=s.seq ORDER BY s.seq DESC LIMIT 100")
+    extra={"columns":["rejected artifact","reason","at"],"rows":[]}
+    if _has(db,"rl_rejections"):
+        extra=query(db,"SELECT substr(artifact_id,1,12) AS rejected_artifact,reason,at FROM rl_rejections ORDER BY seq DESC LIMIT 100")
+    data["extra"]=extra
+    if _has(db,"pp_watch"):
+        data["watch"]=query(db,"SELECT substr(w.artifact_id,1,12) AS artifact,w.symbol,w.state,w.reason,w.frozen_at,(SELECT COUNT(*) FROM pp_trades t WHERE t.artifact_id=w.artifact_id) AS prospective_trades,w.last_issue FROM pp_watch w ORDER BY w.updated DESC LIMIT 50")
+    return data
+
+
 def nav():
     return "<nav>"+" ".join('<a href="/'+k+'">'+html.escape(v)+'</a>' for k,v in PAGES.items())+"</nav>"
 
@@ -79,6 +104,8 @@ def render_page(page,data,search=""):
             data[key]=[row for row in data[key] if any(term in str(v).casefold() for v in row)]
         if "extra" in data:
             data["extra"]={**data["extra"],"rows":[row for row in data["extra"]["rows"] if any(term in str(v).casefold() for v in row)]}
+        if "watch" in data:
+            data["watch"]={**data["watch"],"rows":[row for row in data["watch"]["rows"] if any(term in str(v).casefold() for v in row)]}
         if "charts" in data:
             data["charts"]=[(s,e) for s,e in data["charts"] if term in s.casefold() or term in e["source"].casefold()]
     esc=lambda x:html.escape(str(x))
@@ -113,11 +140,13 @@ def render_page(page,data,search=""):
              "settings":"Read-only settings summary; edit the local manifest to configure research.",
              "paper":"Simulated virtual trades, separate from externally imported paper outcomes.",
              "workers":"Scheduler heartbeat is a recent observation, not a guarantee of live activity.",
-             "champions":"Research ranking only; no operational strategy promotion."}
+             "champions":"Research ranking only; no operational strategy promotion.",
+             "evolution":"Lifecycle of every researched strategy version, rejected versions and prospective paper watches. Eligible means a human may review; nothing is promoted.",
+             "alerts":"Recorded discovery alerts. Nothing is sent anywhere; real trading is disabled."}
     return ("""<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <title>Quorum AI</title><style>body{background:#101b2d;color:#e4ecf4;font:15px system-ui;padding:24px}
 a{color:#78e0ed;display:inline-block;padding:8px}nav{background:#1b2b43;padding:8px;border-radius:8px}
 .scroll{overflow:auto}table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:10px;
 border-bottom:1px solid #354962;max-width:550px;overflow-wrap:anywhere;vertical-align:top}p{color:#b3c4d5}</style>
 <h1>QUORUM AI</h1><p>Local research · Read only · Orders disabled</p>"""+nav()+"<h2>"+esc(PAGES[page])+"</h2><p>"+esc(notices.get(page,"Recorded research evidence only."))+"</p>"+
-    '<form method="get" action="/'+esc(page)+'"><label for="q">Filter recorded evidence</label> <input id="q" name="q" maxlength="100" value="'+esc(search)+'"> <button type="submit">Search</button> <a href="/'+esc(page)+'">Clear</a></form>'+charts()+table(data)+(table(data["extra"]) if "extra" in data else "")+"</html>")
+    '<form method="get" action="/'+esc(page)+'"><label for="q">Filter recorded evidence</label> <input id="q" name="q" maxlength="100" value="'+esc(search)+'"> <button type="submit">Search</button> <a href="/'+esc(page)+'">Clear</a></form>'+charts()+table(data)+(table(data["extra"]) if "extra" in data else "")+(table(data["watch"]) if "watch" in data else "")+"</html>")
