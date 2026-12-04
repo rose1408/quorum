@@ -62,3 +62,8 @@ Frozen evidence protection: activation instant `SESSION_CALENDAR_ACTIVE_FROM` = 
 Lifecycle covered: V12 job start validation, snapshot recheck, hold-out, forward start, forward window end and repair/reject, gap detection and repair range, V8 cycle and shadow accounts, and the simulator (no entry on the first bar after a closure, flat at the last bar before one, reason SESSION_CLOSE; time-based exits preserved).
 Tests: `session-calendar.test.mjs` (9), `session-lifecycle.test.mjs` (12, including exact equivalence of simulate/validSample against `cloud-production-baseline/research-v12.mjs`: 920 comparisons in an ad-hoc run, 0 mismatches). Node 206 pass / 0 fail; Python unit 256 OK.
 Not yet verified: holidays and early closes are not modelled; live data across a real weekend after 2026-12-07 has not been observed. Deploying this needs the sibling modules `research-v12.mjs` and `v12-acceptance.mjs` redeployed with the Worker.
+
+## Batch 1 production release log (2026-12-04)
+- Pre-release checks: PR #5 head db7ae85, mergeable clean, 17 changed files (all Batch 1), CI green (tests 3.10/3.12 ubuntu+windows, source-history, parser-tests; earlier runs for b981128 incl. cloud unit tests and narrow security checks).
+- Recovery point: D1 Time Travel bookmark `00000022-000005e2-00005137-b34e4efbb4f67823958543f12d8e223a` taken via the Cloudflare dashboard on 2026-12-04 11:0x Manila, before the schema was applied (restore window 2026-11-30 12:43 to 2026-12-04 11:01).
+- Rollback verified on paper: previous bundle reproducible with `git show e1e8163:cloud/dist/worker.single.mjs`; Worker version 8c9e56bf.
