@@ -125,14 +125,14 @@ Status vocabulary: Implemented = code exists; Locally tested = tests pass here; 
 
 | Capability | Implemented | Locally tested | CI verified | Deployed | Live verified | Externally blocked / notes |
 |---|---|---|---|---|---|---|
-| D1 adapter, atomic batches (`quorum/d1.py`) | yes | yes (ledger + paper suites re-run through it) | see CI below | no | partly: multi-statement request is atomic on the real D1 (probe tables, dropped) | |
-| Job queue: idempotent keys, leases, renewal, fencing tokens, dead-letter | yes | yes | see CI | no | partly: fence guard rolls back a stale batch on the real D1 (probe) | |
-| GitHub Actions runner `lab-runner.yml`, cross-chain restart | yes | runner logic yes; workflow YAML parsed only | no | no (workflows only run from `main`) | no | Actions limits: job max 6 h (loop is 290 min), public repo, concurrency group, GITHUB_TOKEN 1,000 requests/h |
-| Runner cycle: validate upload, research, paper start/step, alert collection, quality reports, pause | yes | yes, end-to-end on synthetic candles | see CI | no | no | no uploaded real strategy has run |
-| Pine: arrays, bounded for-loops, `request.security` (closed HTF bars, safe `lookahead_on` idiom), `var`, session logic | yes | yes, against independent re-implementations | see CI | no | no | **TradingView parity NOT verified**; HTF day alignment is UTC, TradingView's differs for session markets |
-| Candle/trade-list import, hashes, chunked D1 dataset store, parity workflow | yes | yes | see CI | no | no | needs a real TradingView export and the matching candles |
-| Worker routes and `/lab` page, authenticated writes with nonce, same-origin, size limits | yes | yes (10 node tests) | see CI | no | no | deploy needs separate authorisation; `cloud/lab-schema.sql` must be applied first |
-| Notification outbox, dedupe, cooldown, retry, dead-letter | yes | yes | see CI | no | no | delivery channel is the owner's automations; automation auth needs an Access service token and `QUORUM_AUTOMATION_CLIENT_ID`; **no notification has been received** |
+| D1 adapter, atomic batches (`quorum/d1.py`) | yes | yes (ledger + paper suites re-run through it) | yes (3cf2f0f) | no | partly: multi-statement request is atomic on the real D1 (probe tables, dropped) | |
+| Job queue: idempotent keys, leases, renewal, fencing tokens, dead-letter | yes | yes | yes (3cf2f0f) | no | partly: fence guard rolls back a stale batch on the real D1 (probe) | |
+| GitHub Actions runner `lab-runner.yml`, cross-chain restart | yes | runner logic yes; workflow YAML parsed only | Python logic yes (3cf2f0f); workflow itself not run | no (workflows only run from `main`) | no | Actions limits: job max 6 h (loop is 290 min), public repo, concurrency group, GITHUB_TOKEN 1,000 requests/h |
+| Runner cycle: validate upload, research, paper start/step, alert collection, quality reports, pause | yes | yes, end-to-end on synthetic candles | yes (3cf2f0f) | no | no | no uploaded real strategy has run |
+| Pine: arrays, bounded for-loops, `request.security` (closed HTF bars, safe `lookahead_on` idiom), `var`, session logic | yes | yes, against independent re-implementations | yes (3cf2f0f) | no | no | **TradingView parity NOT verified**; HTF day alignment is UTC, TradingView's differs for session markets |
+| Candle/trade-list import, hashes, chunked D1 dataset store, parity workflow | yes | yes | yes (3cf2f0f) | no | no | needs a real TradingView export and the matching candles |
+| Worker routes and `/lab` page, authenticated writes with nonce, same-origin, size limits | yes | yes (10 node tests) | yes (3cf2f0f) | no | no | deploy needs separate authorisation; `cloud/lab-schema.sql` must be applied first |
+| Notification outbox, dedupe, cooldown, retry, dead-letter | yes | yes | yes (3cf2f0f) | no | no | delivery channel is the owner's automations; automation auth needs an Access service token and `QUORUM_AUTOMATION_CLIENT_ID`; **no notification has been received** |
 | XAUUSD Premium Fusion v1.05 Pine | no | no | no | no | no | source not supplied; not reconstructed |
 | Real historical candle import (MT5/TradingView exports) | importer only | synthetic only | | | | owner must supply the files |
 
