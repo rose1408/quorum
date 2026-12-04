@@ -188,3 +188,10 @@ every year but is probably a spread artifact; unverified without bid/ask tick da
 ## 2026-12-04 USTEC and DE30 retired from live
 - Owner decision: Quorum focuses on US30, XAUUSD, BTCUSD (Step Index stays paused). USTEC/DE30 collection, live Monday-dip rules, dashboard tabs, cards and suggestions removed (commit e1e8163, Worker 8c9e56bf); quorum_markets rows set enabled=0.
 - Kept: offline study (research/offline-study-2026-12) and D1 evidence rows, plus the stored candles/seed. To bring them back, revert e1e8163.
+
+## 2026-12-04 Audit and upgrade (branch audit/full-repair-2026-12, draft PR #4; NOT deployed)
+- Production unchanged: Worker 8c9e56bf (bundle e1e8163). Batch 1 release (PR #5, commit c34893d, CI green) prepared; D1 recovery bookmark 00000022-000005e2-00005137-b34e4efbb4f67823958543f12d8e223a recorded and the additive `quorum_read_budget` table applied. Merge and Worker deploy are pending (the merge action was blocked in the session). See docs/RELEASE_BATCH1.md.
+- Stage 3 (session-aware windows, calendar NY17-v1, active from 2026-12-07 00:00 UTC) and the research evidence ledger are done locally; no live acceptance until real post-activation data is seen.
+- Stages 4-8 done locally: Pine interpreter and Strategy Evolution Lab, persistent paper watch, local dashboard pages, discovery alerts and daily report, security review. Stage 9 regression and Stage 10 handoff: see docs/AUDIT_LEDGER.md (single completion ledger).
+- Verified locally: 206 node tests, 309 Python tests, 17/17 system evaluations.
+- Commands: `python -m quorum.lab submit|research|watch|report` (see quorum/lab.py).

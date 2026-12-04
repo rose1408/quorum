@@ -22,7 +22,7 @@ Test status labels: LOCAL = run in this branch; CI = GitHub Actions; LIVE = veri
 | Persistent paper simulation (Stage 5) | NOT STARTED | Several simulators exist; not yet compared. |
 | Dashboard views (Stage 6) | NOT STARTED | |
 | Discovery alerts (Stage 7) | NOT STARTED | |
-| Security audit (Stage 8) | NOT STARTED | `security.yml` and `SECURITY_REVIEW.md` not re-reviewed. |
+| Security audit (Stage 8) | DONE (source review) | See `SECURITY_REVIEW.md` Stage 8 section: 1 fixed finding (interpreter recursion), 5 low open findings, no independent pentest. |
 
 ## Batch 1 (2026-12-04): operational blockers
 
@@ -77,3 +77,18 @@ CI: audit branch commit acfd18b (Stage 3.1) green on tests, cloud unit tests and
 Evidence model (3.2/3.3): `quorum/research_ledger.py`, tests `tests/test_research_ledger.py`. Append-only tables (UPDATE/DELETE refused by triggers) for datasets (content-hash identity incl. calendar version), lifecycle states, holdout consumption, experiments (including failures) and rejections. Lifecycle DRAFT, VALIDATED, BACKTESTED, STRESS_TESTED, PROSPECTIVE_TESTING, REVIEW_ELIGIBLE, REJECTED (terminal; a new immutable version is required). Rules enforced: no skipped states; validation needs parser and signal parity; holdout must start after training and may be used once per strategy lineage (children included); overlap is recorded as LEAKAGE and rejects; freeze may not include later data and must record the session calendar; REVIEW_ELIGIBLE needs observations strictly after the freeze, at least 20 prospective trades, positive net and stress results, no halt, and a human-review flag. Quorum never promotes.
 Not yet connected: the ledger is not yet fed by the Cloudflare research jobs (V12 jobs keep their own tables, unchanged). Linking them is future work and must not rewrite existing job rows.
 Live acceptance: NOT claimed. No post-2026-12-07 market data has been observed.
+
+## Stages 4-8 (2026-12-04, LOCAL, audit branch only; nothing deployed)
+
+Stage 4 Strategy Evolution Lab (`quorum/pine.py`, `quorum/pine_lab.py`, `quorum/lab.py`)
+- Safe Pine v5 subset interpreter with line-numbered rejection of anything unsupported. Parity: independent plain-Python SMA reference matches trade for trade; printed text re-parses to the identical program and trades; no look-ahead (future replacement leaves past trades unchanged).
+- Your US30 all-day-long script is supported and trades on the correct Manila-time bars. Your US30 Monday-dip script is REJECTED as unsupported (arrays and `request.security`); it cannot be researched or exported until simplified. Pine has never been compiled in TradingView here, so TradingView parity of any exported text is unverified until you compare trade lists.
+- Seven logic-level mutation types (trend, volatility, session, regime filters; ATR stop; stop and target; time stop), each with a plain explanation; bounded input search (hard cap 60 evaluations); every mutant scored on training data only and logged; one champion candidate; neighbour-fragility check; single-use holdout per lineage; stress at 2x spread; regime concentration check; margin over parent required (10%). Rejections and failed experiments are stored.
+- Evidence on synthetic data only: pure random walks produce no passing strategy (6 seeds); planted time-of-day momentum mostly yields REJECTED or small improvements. No profitability claim is made about any real market.
+- Export carries a header with parent id, change, reason and parity statement.
+- Not done: automatic translation to MQL5; interpretation of arbitrary Pine (functions, loops, arrays, request.*); real XAUUSD history has not been run through the lab (no local candle export available in this session).
+Stage 5 persistent paper simulation (`quorum/pine_paper.py`): freeze, deterministic replay of closed bars only, trades entering after the freeze only, append-only storage, halt and reject on revised history, replay mismatch, 8% drawdown, 6-loss streak, or non-positive result; pause on data-quality failure; REVIEW_ELIGIBLE needs 20+ positive trades after costs and stress and a human-review flag. Survives restart (tested on disk). Not connected to a scheduler yet: run `python -m quorum.lab watch`.
+Stage 6 dashboard: read-only pages "Strategy Evolution Lab" and "Discovery Alerts" (Python dashboard). The Cloudflare dashboard is unchanged.
+Stage 7 alerts: `quorum/research_alerts.py` (three kinds, deduplicated, append-only, daily report). Alerts are recorded locally; no push or email delivery exists yet.
+Tests: Python 304+ pass, 17/17 evaluations; Node 206 pass.
+Production status: Batch 1 NOT merged or deployed (merge action blocked in this session). Stages 3-8 NOT deployed and need separate authorization.

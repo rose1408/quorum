@@ -21,6 +21,8 @@ from dataclasses import dataclass, field
 MAX_SOURCE_BYTES = 262144
 MAX_BARS = 200_000
 MAX_NODES = 20_000
+MAX_DEPTH = 60
+MAX_OPS = 20_000_000
 
 
 class PineError(ValueError):
@@ -222,7 +224,13 @@ class Parser:
         self.nodes += 1
         if self.nodes > MAX_NODES:
             raise PineError("program too large")
-        return self.ternary()
+        self.depth = getattr(self, "depth", 0) + 1
+        if self.depth > MAX_DEPTH:
+            raise PineUnsupported("expression nesting is too deep")
+        try:
+            return self.ternary()
+        finally:
+            self.depth -= 1
 
     def ternary(self):
         c = self.or_()
@@ -251,8 +259,17 @@ class Parser:
     def not_(self):
         if self.peek().kind == "id" and self.peek().val == "not":
             self.i += 1
-            return ("un", "not", self.not_())
+            self.unary_depth()
+            try:
+                return ("un", "not", self.not_())
+            finally:
+                self.depth -= 1
         return self.cmp()
+
+    def unary_depth(self):
+        self.depth = getattr(self, "depth", 0) + 1
+        if self.depth > MAX_DEPTH:
+            raise PineUnsupported("expression nesting is too deep")
 
     def cmp(self):
         a = self.add()
@@ -278,13 +295,21 @@ class Parser:
     def unary(self):
         if self.peek().kind == "op" and self.peek().val in ("-", "+"):
             op = self.take().val
-            inner = self.unary()
+            self.unary_depth()
+            try:
+                inner = self.unary()
+            finally:
+                self.depth -= 1
             return ("un", "neg", inner) if op == "-" else inner
         return self.postfix()
 
     def postfix(self):
         a = self.atom()
+        chain = 0
         while self.peek().val == "[" and self.peek().kind == "op":
+            chain += 1
+            if chain > MAX_DEPTH:
+                raise PineUnsupported("expression nesting is too deep")
             self.i += 1
             n = self.expr()
             self.take("op", "]")
@@ -331,6 +356,13 @@ UNSUPPORTED_PREFIXES = ("request.", "array.", "matrix.", "map.", "line.", "label
 
 
 def parse(src: str):
+    try:
+        return _parse(src)
+    except RecursionError:
+        raise PineUnsupported("program nesting is too deep") from None
+
+
+def _parse(src: str):
     """Return (program, info). program is a list of statement tuples; info holds version and strategy settings."""
     toks = tokenize(src)
     version = None
@@ -495,6 +527,7 @@ class Interpreter:
         self.orders, self.exits = [], {}
         self.res = Result()
         self.input_names = {}
+        self.ops = 0
 
     @staticmethod
     def _const(node, default):
@@ -507,6 +540,9 @@ class Interpreter:
     # --- evaluation
     def ev(self, e, j=None):
         j = self.i if j is None else j
+        self.ops += 1
+        if self.ops > MAX_OPS:
+            raise PineError("computation budget exceeded")
         if j < 0:
             return NA
         k = e[0]
@@ -689,7 +725,11 @@ class Interpreter:
              "math.sign": lambda: (a[0] > 0) - (a[0] < 0)}.get(name)
         if f is None:
             raise PineUnsupported(f"{name} is not supported")
-        return f()
+        try:
+            r = f()
+        except (OverflowError, ValueError, ZeroDivisionError):
+            return NA
+        return r if not isinstance(r, float) or math.isfinite(r) else NA
 
     def ta(self, name, args, kw, j):
         L = lambda n: int(self.ev(args[n], j))  # noqa: E731
@@ -856,6 +896,14 @@ class Interpreter:
             raise PineUnsupported(f"line {line}: assignment to undeclared variable {n}")
 
     def run(self):
+        try:
+            return self._run()
+        except RecursionError:
+            raise PineError("expression nesting is too deep") from None
+        except (OverflowError, ZeroDivisionError, MemoryError) as exc:
+            raise PineError(f"arithmetic failure: {type(exc).__name__}") from None
+
+    def _run(self):
         c = self.c
         for i in range(len(c)):
             self.i = i

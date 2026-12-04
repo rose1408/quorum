@@ -148,3 +148,40 @@ if strategy.position_size > 0
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HostileInputTests(unittest.TestCase):
+    """Security regressions: hostile uploads must fail as clean PineError, never crash or hang the host."""
+    CS = [C(ts=i * 300, open=100, high=101, low=99, close=100 + (i % 3)) for i in range(60)]
+
+    def reject(self, body):
+        with self.assertRaises(PineError):
+            run_pine(HEAD + body, self.CS, 300)
+
+    def test_deep_nesting_is_rejected(self):
+        self.reject("x = " + "(" * 3000 + "1" + ")" * 3000 + "\n")
+        self.reject("x = " + "-" * 5000 + "1\n")
+        self.reject("x = " + "not " * 5000 + "true\n")
+        self.reject("x = close" + "[1]" * 3000 + "\n")
+        self.reject("x = " + "true ? 1 : " * 2000 + "2\n")
+
+    def test_reasonable_nesting_still_works(self):
+        run_pine(HEAD + "x = " + "(" * 30 + "1" + ")" * 30 + "\n", self.CS, 300)
+
+    def test_arithmetic_edge_cases_do_not_crash(self):
+        run_pine(HEAD + "a = math.pow(10, 400)\nb = math.pow(-8, 0.5)\nc = 1 / 0\nd = 5 % 0\ne = math.sqrt(-1)\nf = math.log(0)\n", self.CS, 300)
+
+    def test_computation_budget_stops_runaway_scripts(self):
+        from quorum import pine
+        src = HEAD + "x = ta.sma(close, 5000)\ny = ta.stdev(close, 5000)\n"
+        with mock.patch.object(pine, "MAX_OPS", 1000):
+            with self.assertRaises(PineError):
+                run_pine(src, wave(300), 300)
+
+    def test_hostile_text_never_reaches_python_execution(self):
+        for body in ('x = __import__("os").system("id")\n', 'x = eval("1+1")\n', 'x = open("/etc/passwd")\n', "x = (lambda: 1)()\n",
+                     'import os\n', 'x = "a".__class__\n'):
+            self.reject(body)
+
+
+from unittest import mock  # noqa: E402

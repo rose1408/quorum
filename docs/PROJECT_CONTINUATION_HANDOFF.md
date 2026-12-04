@@ -64,3 +64,6 @@ Dashboard: /dashboard (home, strategy library) and /dashboard/classic. Add new r
 
 ## Update 2026-12-03 (new markets)
 Added USTEC, DE30, BTCUSD to collection, research and the home dashboard; see PROJECT_STATUS.md. Open items: first live USTEC/DE30 signals Monday 2026-12-07; one-week review on 2026-12-10; Pine scripts for the two new rules are unverified in TradingView; seeds for the 40/9-day averages live only in D1.
+
+## Update 2026-12-04 (audit branch)
+Read docs/AUDIT_LEDGER.md first; it is the single completion ledger. Order of next actions: (1) owner merges PR #5 or allows the merge, then deploy `cloud/dist/worker.single.mjs` from the merge commit and verify (steps in docs/RELEASE_BATCH1.md); (2) after 2026-12-07 00:00 UTC watch real XAUUSD/US30 weekend data for MISSING or MISMATCH gaps before claiming Stage 3 live acceptance; (3) run the lab on real XAUUSD candles (`python -m quorum.lab research`), compare any exported Pine in TradingView trade by trade; (4) schedule `python -m quorum.lab watch` for any STRESS_TESTED candidate; (5) separate authorization needed to deploy Stages 3-8. Rules unchanged: advisory only, real trading disabled, Step Index paused, USTEC/DE30 retired.
