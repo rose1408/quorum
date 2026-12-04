@@ -47,3 +47,18 @@ Tests (LOCAL)
 Database changes: none applied to production. Migration to apply when the owner approves: `cloud/read-budget-schema.sql`.
 Differences from production: all changes are branch-only. Production still runs bundle e1e8163, which has the combined MIN/MAX scan.
 Outstanding owner decisions: approve deploying this branch's bundle and applying the budget table; merge for the workflow restart change to take effect.
+
+## Batch 1 release candidate: CI results (2026-12-04)
+
+Release commit `b981128` on `release/batch1-reliability-2026-12` (draft PR #5). GitHub Actions: Quorum tests (run 47254085181) success; Quorum narrow security checks (47254085187) success; Quorum cloud unit tests (47254085161) success. Local success is not live production acceptance. Nothing is merged or deployed. Required before release: D1 Time Travel bookmark taken immediately before deploy, migration review of `cloud/read-budget-schema.sql`, and explicit owner authorization. Rollback: redeploy Worker version 8c9e56bf (bundle e1e8163), revert the merge, `DROP TABLE quorum_read_budget`.
+
+Read-budget coverage (corrected): counted per source in `quorum_read_budget` rows (PK day,source): Worker scheduled runs, Worker HTTP requests (lower bound, batched at most once a minute per isolate), and the two GitHub collectors (`github-deriv`, `github-news`). NOT counted: Cloudflare dashboard, MCP and wrangler queries. Coverage is reported as incomplete in the API and dashboard.
+
+## Stage 3 (2026-12-04): session-aware research windows, LOCAL ONLY (audit branch, not in the Batch 1 release)
+
+Design: `cloud/session-calendar.mjs`, calendar `NY17-v1` (New York 17:00-18:00 ET daily break; Fri 17:00 ET to Sun 18:00 ET weekend; US DST). Gap classes CONTIGUOUS / CLOSURE / MISSING / MISMATCH. No holiday knowledge: unexplained gaps (holidays, early closes, missing data) are MISSING and fail closed.
+Scope: XAUUSD and US30 on BIQUOTE_AGGREGATE only. BTCUSD, Step Index and other providers remain strict.
+Frozen evidence protection: activation instant `SESSION_CALENDAR_ACTIVE_FROM` = 2026-12-07 00:00 UTC. Any window whose cutoff or forward start precedes it keeps the original strict rule, so nothing frozen earlier is reinterpreted. V3 and V9 cycles only drain old frozen trials and stay strict.
+Lifecycle covered: V12 job start validation, snapshot recheck, hold-out, forward start, forward window end and repair/reject, gap detection and repair range, V8 cycle and shadow accounts, and the simulator (no entry on the first bar after a closure, flat at the last bar before one, reason SESSION_CLOSE; time-based exits preserved).
+Tests: `session-calendar.test.mjs` (9), `session-lifecycle.test.mjs` (12, including exact equivalence of simulate/validSample against `cloud-production-baseline/research-v12.mjs`: 920 comparisons in an ad-hoc run, 0 mismatches). Node 206 pass / 0 fail; Python unit 256 OK.
+Not yet verified: holidays and early closes are not modelled; live data across a real weekend after 2026-12-07 has not been observed. Deploying this needs the sibling modules `research-v12.mjs` and `v12-acceptance.mjs` redeployed with the Worker.

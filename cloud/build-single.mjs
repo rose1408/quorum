@@ -2,10 +2,10 @@
 import {readFileSync,writeFileSync,mkdirSync} from "node:fs";
 const rd=f=>readFileSync(new URL(f,import.meta.url),"utf8");
 const strip=s=>s.replace(/^import [^\n]*\n/gm,"").replace(/^export (async function|function|const|class|let)/gm,"$1");
-const worker=rd("./worker.mjs").replace(/^import \{evaluateRules\} from "\.\/rule-runner\.mjs";\n/m,"").replace(/^import \{run as runNews\} from "\.\/news-core\.mjs";\n/m,"").replace(/^import \{advisoryData,answerQuestion,ADVISORY_PAGE,refreshLive\} from "\.\/advisory\.mjs";\n/m,"").replace(/^import \{STRATEGIES,strategyPine\} from "\.\/strategies\.mjs";\n/m,"").replace(/^import \{homeData,HOME_PAGE\} from "\.\/home\.mjs";\n/m,"");
+const worker=rd("./worker.mjs").replace(/^import \{evaluateRules\} from "\.\/rule-runner\.mjs";\n/m,"").replace(/^import \{run as runNews\} from "\.\/news-core\.mjs";\n/m,"").replace(/^import \{advisoryData,answerQuestion,ADVISORY_PAGE,refreshLive\} from "\.\/advisory\.mjs";\n/m,"").replace(/^import \{STRATEGIES,strategyPine\} from "\.\/strategies\.mjs";\n/m,"").replace(/^import \{homeData,HOME_PAGE\} from "\.\/home\.mjs";\n/m,"").replace(/^import \{calendarForEpoch\} from "\.\/session-calendar\.mjs";\n/m,"");
 const lines=worker.split("\n");
 let last=-1; lines.forEach((l,i)=>{if(/^import /.test(l))last=i;});
-const parts=["rules","stepq","us30","rule-runner"];   // dependency order
+const parts=["session-calendar","rules","stepq","us30","rule-runner"];   // dependency order
 // news-core has generic names (run, key); wrap it so they cannot collide with the worker's own.
 const newsSrc=strip(rd("./news-core.mjs"));
 const newsBlock="// ---- inlined from news-core.mjs ----\nconst NewsCore=(()=>{\n"+newsSrc+"\nreturn {run};\n})();\nconst runNews=NewsCore.run;\n";
