@@ -23,6 +23,10 @@ MAX_BARS = 200_000
 MAX_NODES = 20_000
 MAX_DEPTH = 60
 MAX_OPS = 20_000_000
+MAX_LOOP = 5000          # iterations per for-loop
+MAX_ARRAY = 10_000       # elements per array
+MAX_ARRAYS = 50          # arrays alive per program
+MAX_HTF_RATIO = 100_000
 
 
 class PineError(ValueError):
@@ -75,7 +79,7 @@ _TOKEN = re.compile(r"""
  | (?P<id>[A-Za-z_][A-Za-z_0-9]*(?:\.[A-Za-z_][A-Za-z_0-9]*)*)
  | (?P<op>:=|==|!=|<=|>=|=>|\+=|-=|\*=|/=|[-+*/%<>=?:,()\[\]])
 """, re.X)
-KEYWORDS_UNSUPPORTED = {"for", "while", "switch", "import", "export", "method", "type", "enum", "break", "continue"}
+KEYWORDS_UNSUPPORTED = {"while", "switch", "import", "export", "method", "type", "enum", "break", "continue"}
 
 
 @dataclass
@@ -181,6 +185,21 @@ class Parser:
                 else:
                     self.i = save
                 return ("if", cond, body, orelse, line)
+            if word == "for":
+                self.i += 1
+                var = self.take("id").val
+                self.take("op", "=")
+                lo = self.expr()
+                if self.take("id").val != "to":
+                    raise PineUnsupported(f"line {line}: expected 'to' in for loop")
+                hi = self.expr()
+                step = ("num", 1.0)
+                if self.peek().kind == "id" and self.peek().val == "by":
+                    self.i += 1
+                    step = self.expr()
+                self.take("nl")
+                body = self.child_block(indent, line)
+                return ("for", var, lo, hi, step, body, line)
             if word in ("var", "varip"):
                 self.i += 1
                 if self.peek().kind == "id" and self.t[self.i + 1].kind == "id":
@@ -352,6 +371,7 @@ class Parser:
         raise PineUnsupported(f"line {tok.line}: unexpected {tok.val!r}")
 
 
+SUPPORTED_CALLS = {"request.security"} | {"array." + n for n in ("new_float", "new_int", "new_bool", "push", "pop", "get", "set", "size", "clear", "sum", "avg", "min", "max", "shift", "unshift", "first", "last", "slice")}
 UNSUPPORTED_PREFIXES = ("request.", "array.", "matrix.", "map.", "line.", "label.", "box.", "table.", "polyline.", "chart.")
 
 
@@ -391,7 +411,7 @@ def _walk_expr(e, in_cond, line=0):
     kind = e[0]
     if kind == "call":
         name = e[1]
-        if name.startswith(UNSUPPORTED_PREFIXES):
+        if name.startswith(UNSUPPORTED_PREFIXES) and name not in SUPPORTED_CALLS:
             raise PineUnsupported(f"line {e[4]}: {name} is not supported")
         if name in STATEFUL_TA and in_cond:
             raise PineUnsupported(f"line {e[4]}: stateful {name} inside a condition is not supported")
@@ -423,6 +443,10 @@ def _check(stmts, in_cond):
             _walk_expr(st[2], in_cond)
         elif st[0] == "expr":
             _walk_expr(st[1], in_cond)
+        elif st[0] == "for":
+            for x in (st[2], st[3], st[4]):
+                _walk_expr(x, in_cond)
+            _check(st[5], True)
 
 
 # ------------------------------------------------------------------ unparser (canonical text)
@@ -462,6 +486,10 @@ def to_pine(program, info_source_header="//@version=5") -> str:
                 lines.append(f"{pad}{st[1]} := {ex(st[2])}")
             elif st[0] == "expr":
                 lines.append(pad + ex(st[1]))
+            elif st[0] == "for":
+                by = "" if st[4] == ("num", 1.0) else f" by {ex(st[4])}"
+                lines.append(f"{pad}for {st[1]} = {ex(st[2])} to {ex(st[3])}{by}")
+                emit(st[5], depth + 1)
             elif st[0] == "if":
                 lines.append(f"{pad}if {ex(st[1])}")
                 emit(st[2], depth + 1)
@@ -479,6 +507,8 @@ def strip_lines(node):
             return ("call", node[1], tuple(strip_lines(a) for a in node[2]), tuple((k, strip_lines(v)) for k, v in node[3]))
         if node and node[0] in ("if",):
             return ("if", strip_lines(node[1]), strip_lines(node[2]), strip_lines(node[3]))
+        if node and node[0] == "for":
+            return ("for", node[1], strip_lines(node[2]), strip_lines(node[3]), strip_lines(node[4]), strip_lines(node[5]))
         if node and node[0] == "assign":
             return ("assign", node[1], strip_lines(node[2]), node[3])
         if node and node[0] == "reassign":
@@ -528,6 +558,11 @@ class Interpreter:
         self.res = Result()
         self.input_names = {}
         self.ops = 0
+        self.consts_own = {}
+        self.consts = None      # input-derived constants visible inside request.security expressions
+        self.arrays = 0
+        self.htf = {}
+        self.sec_cache = {}
 
     @staticmethod
     def _const(node, default):
@@ -595,6 +630,10 @@ class Interpreter:
             return (c[j].open + c[j].high + c[j].low + c[j].close) / 4
         if n == "na":
             return NA
+        if n == "syminfo.tickerid":
+            return "__SELF__"
+        if n == "timeframe.period":
+            return str(self.tf // 60) if self.tf % 60 == 0 and self.tf < 86400 else "D"
         if n == "strategy.position_size":
             return float(self.pos) if j == self.i else NA
         if n == "strategy.position_avg_price":
@@ -612,6 +651,8 @@ class Interpreter:
             return h[j] if j < len(h) else NA
         if n in self.cur:
             return NA
+        if self.consts is not None and n in self.consts:
+            return self.consts[n]
         raise PineUnsupported(f"unknown identifier {n!r}")
 
     def binop(self, e, j):
@@ -696,11 +737,165 @@ class Interpreter:
             return str(v)
         if name.startswith("ta."):
             return self.ta(name, args, kw, j)
+        if name == "request.security":
+            return self.security(e, j)
+        if name.startswith("array."):
+            return self.array_fn(name, args, j)
+        if "." in name and name.split(".")[0] in ("close",):  # pragma: no cover
+            pass
+        if "." in name and name.count(".") == 1 and self._is_array_name(name.split(".")[0], j):
+            return self.array_fn("array." + name.split(".")[1], (("name", name.split(".")[0]),) + tuple(args), j)
         if name.startswith("strategy."):
             if j != self.i:
                 return NA
             return self.strategy_call(name, args, kw)
         raise PineUnsupported(f"line {e[4]}: function {name!r} is not supported")
+
+    # --- arrays (no loops over history, bounded size, reference semantics like Pine)
+    def _is_array_name(self, n, j):
+        v = self.cur.get(n) if n in self.cur else (self.hist.get(n, [None])[-1] if self.hist.get(n) else None)
+        return isinstance(v, list)
+
+    def array_fn(self, name, args, j):
+        ev = lambda x: self.ev(x, j)  # noqa: E731
+        short = name[6:]
+        if short.startswith("new_"):
+            if j != self.i:
+                return NA
+            n = ev(args[0]) if args else 0
+            init = ev(args[1]) if len(args) > 1 else (False if short == "new_bool" else 0.0)
+            if not _num(n) or n < 0 or n > MAX_ARRAY:
+                raise PineError("array size out of range")
+            self.arrays += 1
+            if self.arrays > MAX_ARRAYS * 1000:
+                raise PineError("too many arrays created")
+            return [init if short != "new_float" or not _num(init) else float(init)] * int(n)
+        arr = ev(args[0])
+        if not isinstance(arr, list):
+            return NA
+        rest = [ev(a) for a in args[1:]]
+        mut = short in ("push", "pop", "set", "clear", "shift", "unshift")
+        if mut and j != self.i:
+            return NA
+        if short == "size":
+            return float(len(arr))
+        if short == "slice":
+            lo, hi = int(rest[0]), int(rest[1]) if len(rest) > 1 else len(arr)
+            if not (0 <= lo <= hi <= len(arr)):
+                raise PineError("array slice out of bounds")
+            return list(arr[lo:hi])
+        if short == "push":
+            if len(arr) >= MAX_ARRAY:
+                raise PineError("array size limit reached")
+            arr.append(rest[0])
+            return NA
+        if short == "unshift":
+            if len(arr) >= MAX_ARRAY:
+                raise PineError("array size limit reached")
+            arr.insert(0, rest[0])
+            return NA
+        if short in ("pop", "shift"):
+            if not arr:
+                raise PineError("array is empty")
+            return arr.pop() if short == "pop" else arr.pop(0)
+        if short == "clear":
+            arr.clear()
+            return NA
+        if short in ("get", "set"):
+            idx = rest[0]
+            if not _num(idx) or not (0 <= int(idx) < len(arr)):
+                raise PineError("array index out of bounds")  # Pine raises a runtime error here too
+            if short == "get":
+                return arr[int(idx)]
+            arr[int(idx)] = rest[1]
+            return NA
+        if short in ("first", "last"):
+            if not arr:
+                raise PineError("array is empty")
+            return arr[0] if short == "first" else arr[-1]
+        nums = [x for x in arr if _num(x)]
+        if short == "sum":
+            return float(sum(nums))
+        if not nums:
+            return NA
+        return {"avg": lambda: sum(nums) / len(nums), "min": lambda: min(nums), "max": lambda: max(nums)}[short]()
+
+    # --- request.security: same symbol only; closed higher-timeframe bars only, so no look-ahead
+    @staticmethod
+    def _tf_seconds(v):
+        if isinstance(v, str):
+            if v.isdigit():
+                return int(v) * 60
+            return {"D": 86400, "1D": 86400, "W": 604800, "1W": 604800}.get(v)
+        return None
+
+    def security(self, e, j):
+        args, kw = e[2], dict(e[3])
+        if len(args) < 3:
+            raise PineUnsupported(f"line {e[4]}: request.security needs symbol, timeframe and expression")
+        if self.ev(args[0], j) != "__SELF__":
+            raise PineUnsupported(f"line {e[4]}: request.security supports only syminfo.tickerid (other symbols have no data here)")
+        la = self.ev(kw["lookahead"], j) if "lookahead" in kw else (self.ev(args[3], j) if len(args) > 3 else None)
+        lookahead_on = la == "barmerge.lookahead_on"
+        htf = self._tf_seconds(self.ev(args[1], j))
+        if htf is None or htf < self.tf or htf % self.tf or htf // self.tf > MAX_HTF_RATIO:
+            raise PineUnsupported(f"line {e[4]}: unsupported or non-multiple timeframe for request.security")
+        expr = args[2]
+        shift = 0
+        if lookahead_on:
+            # The one safe lookahead_on idiom is expr[n] with n >= 1: it reads only HTF bars completed before the current
+            # one started. Anything else with lookahead_on can see the future and is rejected.
+            if not (expr[0] == "idx" and expr[2][0] == "num" and expr[2][1] >= 1 and expr[2][1] == int(expr[2][1])):
+                raise PineUnsupported(f"line {e[4]}: lookahead_on is only accepted as request.security(..., expr[1], lookahead=on)")
+            shift, expr = int(expr[2][1]), expr[1]
+        h = self.htf.get(htf)
+        if h is None:
+            bars, ends = [], []
+            for c in self.c:
+                b = c.ts // htf * htf
+                if bars and bars[-1][0] == b:
+                    o = bars[-1]
+                    bars[-1] = (b, o[1], max(o[2], c.high), min(o[3], c.low), c.close)
+                else:
+                    bars.append((b, c.open, c.high, c.low, c.close))
+            from types import SimpleNamespace as _N
+            cs = [_N(ts=b[0], open=b[1], high=b[2], low=b[3], close=b[4]) for b in bars]
+            sub = Interpreter(self.prog, self.info, cs, htf, inputs=self.inputs)
+            sub.consts = self.consts_own
+            h = self.htf[htf] = (cs, sub, [0])
+        cs, sub, ptr = h
+        if lookahead_on:
+            cur_ts = self.c[j].ts // htf * htf
+            lo, hi = 0, len(cs) - 1
+            while lo < hi:  # index of the HTF bar containing this base bar
+                mid = (lo + hi) // 2
+                if cs[mid].ts < cur_ts:
+                    lo = mid + 1
+                else:
+                    hi = mid
+            k = lo - shift
+            if k < 0:
+                return NA
+            key = (id(expr), htf, k, "la")
+            if key not in self.sec_cache:
+                sub.i = k
+                self.sec_cache[key] = sub.ev(expr, k)
+            return self.sec_cache[key]
+        close_time = self.c[j].ts + self.tf
+        k = ptr[0]
+        # only HTF bars whose end is not after this base bar's close are visible
+        while k < len(cs) and cs[k].ts + htf <= close_time:
+            k += 1
+        if j == self.i:
+            ptr[0] = k
+        k -= 1
+        if k < 0:
+            return NA
+        key = (id(expr), htf, k)
+        if key not in self.sec_cache:
+            sub.i = k
+            self.sec_cache[key] = sub.ev(expr, k)
+        return self.sec_cache[key]
 
     def read_input(self, e, j):
         name, args, kw = e[1], e[2], dict(e[3])
@@ -882,6 +1077,8 @@ class Interpreter:
                         self.cur[name] = self.ev(value)
                 else:
                     self.cur[name] = self.ev(value)
+                if value[0] == "call" and value[1].startswith("input.") and self.consts_own is not None:
+                    self.consts_own[name] = self.cur.get(name)
             elif kind == "reassign":
                 self.name_exists(st[1], st[3])
                 self.cur[st[1]] = self.ev(st[2])
@@ -890,6 +1087,18 @@ class Interpreter:
                 self.exec_stmts(st[2] if (c is not NA and c) else st[3])
             elif kind == "expr":
                 self.ev(st[1])
+            elif kind == "for":
+                lo, hi, step = self.ev(st[2]), self.ev(st[3]), self.ev(st[4])
+                if not (_num(lo) and _num(hi) and _num(step)) or step == 0:
+                    continue
+                if abs(hi - lo) / abs(step) > MAX_LOOP:
+                    raise PineError("for loop exceeds the iteration limit")
+                v = lo
+                while (v <= hi) if step > 0 else (v >= hi):
+                    self.cur[st[1]] = v
+                    self.exec_stmts(st[5])
+                    v += step
+                self.cur.pop(st[1], None)
 
     def name_exists(self, n, line):
         if n not in self.cur and n not in self.hist:

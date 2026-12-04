@@ -69,10 +69,11 @@ class PineTests(unittest.TestCase):
 
     def test_unsupported_features_are_rejected_not_approximated(self):
         bad = {
-            "loop": HEAD + "for i = 0 to 5\n    x = i\n",
+            "while": HEAD + "while true\n    x = 1\n",
             "function": HEAD + "f(x) =>\n    x + 1\n",
-            "array": HEAD + "a = array.new_float()\n",
-            "security": HEAD + 'x = request.security(syminfo.tickerid, "D", close)\n',
+            "matrix": HEAD + "a = matrix.new<float>(2, 2)\n",
+            "other symbol": HEAD + 'x = request.security("EURUSD", "D", close)\n',
+            "lookahead leak": HEAD + 'x = request.security(syminfo.tickerid, "D", close, lookahead = barmerge.lookahead_on)\n',
             "tuple": HEAD + "[a, b] = ta.macd(close, 12, 26, 9)\n",
             "unknown fn": HEAD + "x = ta.supertrend(3, 10)\nstrategy.entry('a', strategy.long)\n",
         }
@@ -134,9 +135,8 @@ if strategy.position_size > 0
         self.assertEqual((manila(first["entry_ts"] + 300).hour, manila(first["entry_ts"] + 300).minute), (7, 5))
         self.assertEqual((manila(first["exit_ts"] + 300).hour, manila(first["exit_ts"] + 300).minute), (5, 50))
 
-    def test_repo_monday_dip_script_is_reported_unsupported(self):
-        with self.assertRaises(PineUnsupported):
-            parse(_read("us30_monday_dip"))
+    def test_repo_monday_dip_script_now_parses(self):
+        parse(_read("us30_monday_dip"))  # arrays, slice and the safe request.security idiom are implemented; behaviour in test_pine_mtf
 
     def test_time_zones(self):
         self.assertEqual(tz_offset("Asia/Manila", 0), 28800)
