@@ -34,6 +34,21 @@ STRATEGY_SCHEMA = [
 ]
 
 
+def shared_schema():
+    """Tables shared with the Worker live in cloud/lab-schema.sql (one definition, applied by both)."""
+    from pathlib import Path
+    from .d1 import split_script
+    text = (Path(__file__).resolve().parent.parent / "cloud" / "lab-schema.sql").read_text(encoding="utf-8")
+    return split_script("\n".join(l for l in text.splitlines() if not l.lstrip().startswith("--")))
+
+
+# Assumed round-trip costs in price units (documented assumptions, not broker quotes): gold USD/oz, US30 points, BTC USD.
+SPREAD = {"XAUUSD": 0.40, "US30": 3.0, "BTCUSD": 25.0}
+SESSION_MARKETS = {"XAUUSD": "NY17-v1", "US30": "NY17-v1"}   # BTCUSD trades 24/7
+PAPER_STEP_SECONDS = 4 * 3600   # re-evaluation cadence per watch (each step reads the watch's candle window)
+PAPER_WINDOW_BARS = 30000
+
+
 def load_candles(d1, symbol, provider, tf, limit=MAX_CANDLES):
     rows = d1.query(
         "SELECT epoch,open,high,low,close FROM (SELECT epoch,open,high,low,close FROM quorum_candles "
@@ -64,9 +79,16 @@ class Runner:
     def __init__(self, backend, owner, clock=time.time, sleep=time.sleep, handlers=None):
         self.backend, self.owner, self.clock, self.sleep = backend, owner, (lambda: int(clock())), sleep
         self.queue = JobQueue(backend)
-        for sql in STRATEGY_SCHEMA:
+        for sql in STRATEGY_SCHEMA + shared_schema() + [
+                "CREATE TABLE IF NOT EXISTS lab_watch_window(artifact_id TEXT PRIMARY KEY, window_start INTEGER NOT NULL)"]:
             backend.query(sql)
-        self.handlers = handlers or {"DATA_QUALITY": self.h_quality, "RESEARCH_ROUND": self.h_round}
+        from .research_ledger import ResearchLedger
+        from .pine_paper import SCHEMA as PAPER_SCHEMA
+        conn = D1Connection(backend)
+        ResearchLedger(conn)               # idempotent: creates rl_* tables and their append-only triggers
+        conn.executescript(PAPER_SCHEMA)   # pp_watch / pp_trades
+        self.handlers = handlers or {"DATA_QUALITY": self.h_quality, "RESEARCH_ROUND": self.h_round, "VALIDATE_UPLOAD": self.h_validate,
+                                     "ALERT_CHECK": self.h_alerts, "PAPER_STEP": self.h_paper}
 
     # ---- scheduling: idempotent, bucketed, bounded -------------------------------------------------
     def tick(self):
@@ -76,13 +98,44 @@ class Runner:
         for sym, prov, tf in TARGETS:
             self.queue.enqueue("DATA_QUALITY", f"{sym}:{prov}:{tf}:{hour}", {"symbol": sym, "provider": prov, "tf": tf, "bucket": hour}, now)
             n += 1
-        # research: one round per uploaded strategy that has not been researched against the current data day
-        day = now // 86400
-        for r in self.backend.query("SELECT artifact_id,symbol,provider,timeframe_seconds FROM lab_strategies ORDER BY uploaded_at LIMIT 20"):
-            self.queue.enqueue("RESEARCH_ROUND", f"{r['artifact_id']}:{day}",
-                               {"artifact_id": r["artifact_id"], "symbol": r["symbol"], "provider": r["provider"], "tf": r["timeframe_seconds"], "day": day}, now)
+        for r in self.backend.query("SELECT upload_id FROM lab_uploads WHERE status='PENDING_VALIDATION' ORDER BY uploaded_at LIMIT 20"):
+            self.queue.enqueue("VALIDATE_UPLOAD", r["upload_id"], {"upload_id": r["upload_id"]}, now)
             n += 1
+        self.queue.enqueue("ALERT_CHECK", f"alerts:{hour}", {}, now)
+        n += 1
+        if not self.paused():
+            # research: one round per strategy per UTC day (the same experiment is never repeated within the day)
+            day = now // 86400
+            for r in self.backend.query("SELECT artifact_id,symbol,provider,timeframe_seconds FROM lab_strategies ORDER BY uploaded_at LIMIT 20"):
+                self.queue.enqueue("RESEARCH_ROUND", f"{r['artifact_id']}:{day}",
+                                   {"artifact_id": r["artifact_id"], "symbol": r["symbol"], "provider": r["provider"], "tf": r["timeframe_seconds"], "day": day}, now)
+                n += 1
+            # prospective paper testing: start for candidates that passed the gates, step active watches on a slow cadence
+            for aid in self._paper_targets():
+                self.queue.enqueue("PAPER_STEP", f"{aid}:{now // PAPER_STEP_SECONDS}", {"artifact_id": aid}, now)
+                n += 1
         return n
+
+    def paused(self):
+        try:
+            r = self.backend.query("SELECT v FROM lab_control WHERE k='research_paused'")
+        except Exception:
+            return False
+        return bool(r) and r[0]["v"] == "1"
+
+    def _paper_targets(self):
+        out = []
+        try:
+            out += [r["artifact_id"] for r in self.backend.query("SELECT artifact_id FROM pp_watch WHERE state='ACTIVE'")]
+        except Exception:
+            pass
+        try:
+            out += [r["artifact_id"] for r in self.backend.query(
+                "SELECT artifact_id FROM (SELECT artifact_id,state,MAX(seq) FROM rl_states GROUP BY artifact_id) WHERE state='STRESS_TESTED' "
+                "AND artifact_id NOT IN (SELECT artifact_id FROM pp_watch)")]
+        except Exception:
+            pass
+        return out[:10]
 
     # ---- handlers -----------------------------------------------------------------------------------
     def h_quality(self, job, conn):
@@ -107,10 +160,84 @@ class Runner:
             return {"status": "INSUFFICIENT_DATA", "bars": len(candles)}
         ledger = ResearchLedger(conn)
         store = EvolutionStore(conn, baseline_markets=("XAUUSD", "US30", "BTCUSD"))
+        if self.paused():
+            return {"status": "PAUSED_BY_OWNER"}
         rep = research_round(ledger, store, source=row[0]["source_text"], candles=candles, tf=p["tf"], symbol=p["symbol"],
-                             provider=p["provider"], now=self.clock(), spread=0.0, source_label="cloud-runner")
+                             provider=p["provider"], now=self.clock(), spread=SPREAD.get(p["symbol"], 0.0),
+                             calendar_version=SESSION_MARKETS.get(p["symbol"]), source_label="cloud-runner")
+        from .research_alerts import from_round
+        from_round(conn, rep, now=self.clock())
         conn.commit()
-        return {"status": rep.get("status"), "reason": rep.get("reason")}
+        return {"status": rep.get("status"), "reason": rep.get("reason"), "spread_assumed": SPREAD.get(p["symbol"], 0.0)}
+
+    def h_validate(self, job, conn):
+        from .pine import parse, PineError
+        from .evolution import register_strategy
+        uid = job["params"]["upload_id"]
+        row = self.backend.query("SELECT * FROM lab_uploads WHERE upload_id=?", [uid])
+        if not row or row[0]["status"] != "PENDING_VALIDATION":
+            return {"status": "NOTHING_TO_DO"}
+        u = row[0]
+        if u["language"] != "pine":
+            conn.execute("UPDATE lab_uploads SET status='STORED_NOT_INTERPRETED',reason=? WHERE upload_id=?",
+                         ("only Pine is interpreted; the original is preserved and never executed", uid))
+            conn.commit()
+            return {"status": "STORED_NOT_INTERPRETED"}
+        try:
+            parse(u["source_text"])
+            art = register_strategy(source=u["source_text"], language="pine", symbol=u["symbol"], provider=u["provider"],
+                                    timeframe=u["timeframe_seconds"], settings={})
+        except (PineError, ValueError) as e:
+            conn.execute("UPDATE lab_uploads SET status='REJECTED',reason=? WHERE upload_id=?", (str(e)[:300], uid))
+            conn.commit()
+            return {"status": "REJECTED", "reason": str(e)[:200]}
+        import hashlib
+        conn.execute("INSERT OR IGNORE INTO lab_strategies VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                     (art.artifact_id, art.artifact_id, None, u["filename"], "pine", hashlib.sha256(u["source_text"].encode()).hexdigest(),
+                      u["source_text"], u["symbol"], u["provider"], u["timeframe_seconds"], u["uploaded_at"], u["uploaded_by"]))
+        conn.execute("UPDATE lab_uploads SET status='ACCEPTED',artifact_id=? WHERE upload_id=?", (art.artifact_id, uid))
+        conn.commit()
+        return {"status": "ACCEPTED", "artifact_id": art.artifact_id}
+
+    def h_alerts(self, job, conn):
+        from .lab_outbox import collect_alerts
+        res = collect_alerts(self.backend, self.clock())
+        return res
+
+    def h_paper(self, job, conn):
+        from .research_ledger import ResearchLedger
+        from .evolution_store import EvolutionStore
+        from .pine_paper import PaperWatch
+        from .research_alerts import from_watch
+        if self.paused():
+            return {"status": "PAUSED_BY_OWNER"}
+        aid = job["params"]["artifact_id"]
+        store = EvolutionStore(conn, baseline_markets=("XAUUSD", "US30", "BTCUSD"))
+        ledger = ResearchLedger(conn)
+        manifest = json.loads(store.load(aid).manifest_json)
+        sym, prov, tf = manifest["symbol"], manifest["provider"], manifest["timeframe"]
+        w = self.backend.query("SELECT window_start FROM lab_watch_window WHERE artifact_id=?", [aid])
+        if w:
+            start = w[0]["window_start"]
+        else:
+            latest = load_candles(self.backend, sym, prov, tf, limit=PAPER_WINDOW_BARS)
+            if not latest:
+                return {"status": "NO_DATA"}
+            start = latest[0].ts
+            conn.execute("INSERT OR IGNORE INTO lab_watch_window VALUES (?,?)", (aid, start))
+            conn.commit()
+        rows = self.backend.query("SELECT epoch,open,high,low,close FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? "
+                                  "AND epoch>=? ORDER BY epoch LIMIT ?", [sym, prov, tf, start, MAX_CANDLES])
+        candles = [SimpleNamespace(ts=r["epoch"], open=r["open"], high=r["high"], low=r["low"], close=r["close"]) for r in rows]
+        watch = PaperWatch(conn, ledger, store)
+        now = self.clock()
+        if watch.status(aid) is None:
+            watch.start(aid, candles, now=now, spread=SPREAD.get(sym, 0.0), calendar_version=SESSION_MARKETS.get(sym),
+                        session_market=sym in SESSION_MARKETS)
+        result = watch.step(aid, candles, now=now)
+        from_watch(conn, aid, result, watch.status(aid), now=now)
+        conn.commit()
+        return {"status": result}
 
     # ---- execution ----------------------------------------------------------------------------------
     def run_one(self):

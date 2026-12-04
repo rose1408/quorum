@@ -51,7 +51,8 @@ class PaperWatch:
         if self.ledger.state(artifact_id) != "STRESS_TESTED":
             raise ValueError("only a candidate that passed the research gates (STRESS_TESTED) can start prospective testing")
         manifest = json.loads(self.store.load(artifact_id).manifest_json)
-        history = [c for c in candles if c.ts <= now]
+        tf_ = manifest["timeframe"]
+        history = [c for c in candles if c.ts + tf_ <= now]   # only bars that had closed at the freeze
         if not history:
             raise ValueError("no history at freeze time")
         if session_market and calendar_version is None:
@@ -84,7 +85,7 @@ class PaperWatch:
         if state != "ACTIVE":
             return state
         closed = [c for c in candles if c.ts + tf <= now]          # only fully closed bars
-        if _hash([c for c in closed if c.ts <= frozen]) != hist_hash:
+        if _hash([c for c in closed if c.ts + tf <= frozen]) != hist_hash:
             return self._halt(artifact_id, "HISTORY_REVISED", now, {"frozen_at": frozen})
         fresh = [c for c in closed if c.ts > frozen]
         report = DataQualityAgent(session_market=bool(session)).check(closed)
