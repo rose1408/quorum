@@ -1390,7 +1390,7 @@ async function load(){
   $("paper").innerHTML=tbl(["Strategy","State","Post-freeze trades","Frozen","Note"],d.paper.map(w=>[esc(w.artifact_id.slice(0,12)),esc(w.state+(w.reason?" ("+w.reason+")":"")),w.trades,when(w.frozen_at),esc(w.note||w.last_issue||"")]))+'<p class="m">'+esc(d.meaning.prospectiveDemoEligibility)+"</p>";
   $("rej").innerHTML=tbl(["Strategy","Reason","When"],d.rejected.map(x=>[esc(x.artifact_id.slice(0,12)),esc(x.reason),when(x.at)]));
   $("exp").innerHTML=tbl(["Strategy","Kind","Outcome","When"],d.experiments.map(x=>[esc(x.artifact_id.slice(0,12)),esc(x.kind),esc(x.outcome),when(x.at)]));
-  $("data").innerHTML=tbl(["Dataset","Market","Bars","Range","SHA-256 (upload)"],d.datasets.map(x=>[esc(x.dataset_id.slice(0,12)),esc(x.symbol),x.bars,when(x.first_ts)+" → "+when(x.last_ts),esc((x.raw_sha256||"").slice(0,12))]))+tbl(["Live data","Bars","Gaps (unclassified)","Verdict","Age (s)"],d.quality.map(q=>[esc(q.key),q.report?.bars,q.report?.gap_count,esc(q.report?.verdict),q.report?.age_seconds]));
+  $("data").innerHTML=tbl(["Dataset","Market","Bars","Range","SHA-256 (upload)"],d.datasets.map(x=>[esc(x.dataset_id.slice(0,12)),esc(x.symbol),x.bars,when(x.first_ts)+" → "+when(x.last_ts),esc((x.raw_sha256||"").slice(0,12))]))+tbl(["Live data","Bars","Gaps","Unresolved defects","Qualified from","Verdict","Age (s)"],d.quality.map(q=>[esc(q.key),q.report?.bars,q.report?.gap_total??q.report?.gap_count,q.report?.unresolved_total??"",q.report?.qualified_from?when(q.report.qualified_from):"",esc((q.report?.verdict||"")+(q.report?.reason?" ("+q.report.reason+")":"")),q.report?.age_seconds]));
   const b=d.budget;$("ops").innerHTML="Jobs: "+esc(JSON.stringify(d.jobs))+"<br>Notifications: "+esc(JSON.stringify(d.outbox))+"<br>D1 read budget: "+(b?esc(b.level)+" — "+b.rowsRead+" rows read today ("+esc(JSON.stringify(b.bySource))+"). "+esc(b.coverage||""):"unavailable");
 }
 $("up").onclick=async()=>{const r=await post("/api/lab/upload",{filename:$("fn").value,symbol:$("sym").value,source:$("src").value});$("msg").textContent=r.s<300?"Accepted for validation: "+r.b.status:"Refused: "+(r.b.error||r.s);load();};
@@ -1855,7 +1855,7 @@ export function archivePage(p,symbol,tf,range,now){
  if(rows.some(r=>r[0]<range.from||r[0]>=range.end||r[0]+tf>range.end))throw Error("BIQUOTE_HISTORY_RANGE");
  return rows;
 }
-async function collectArchive(env,now){
+export async function collectArchive(env,now){
  if(Math.floor(now/60)%15!==7)return null;
  const db=env.RESEARCH_DB,gate=await db.prepare("SELECT * FROM quorum_provider_gateway WHERE provider=?").bind(ALT).first();
  if(!gate||gate.status!=="CLOSED"||gate.next_probe_at>now||gate.lease_until>now)return null;
@@ -1863,12 +1863,21 @@ async function collectArchive(env,now){
  if(candidates.length!==3||candidates.some(m=>m.status!=="ONLINE"||now-(m.last_success_at??0)>240))return null;
  const m=candidates[Math.floor(now/900)%candidates.length],key=[m.symbol,ALT,m.timeframe_seconds],tf=key[2];
  const checkpoint=await db.prepare("SELECT * FROM quorum_v12_history WHERE symbol=? AND provider=? AND timeframe_seconds=?").bind(...key).first();
- if(checkpoint&&["ARCHIVE_BOUNDARY_UNVERIFIED","TARGET_SEARCH_LIMIT_REACHED","HISTORY_REVIEW_REQUIRED"].includes(checkpoint.status))return null;
+ // Gap repair is independent of archive progress: once the archive reaches its boundary, repair must still run. A boundary stream scans
+ // a seven day window at most once every six hours (about 2,000 rows), a progressing stream keeps the cheap two day window.
+ const atBoundary=!!checkpoint&&["ARCHIVE_BOUNDARY_UNVERIFIED","TARGET_SEARCH_LIMIT_REACHED","HISTORY_REVIEW_REQUIRED"].includes(checkpoint.status);
+ if(atBoundary&&Math.floor(now/3600)%6!==0)return null;
  const oldest=(await db.prepare("SELECT MIN(epoch) oldest FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=?").bind(...key).first())?.oldest;
  if(!oldest)return null;
- const recent=(await db.prepare("SELECT epoch FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? AND epoch>=? ORDER BY epoch ASC LIMIT 600").bind(...key,now-2*86400).all()).results;
- const gap=Accept.gapRange(recent,tf,now,streamCal(key,now)),priorRepair=gap?await db.prepare("SELECT attempted_at FROM quorum_v12_repairs WHERE symbol=? AND provider=? AND timeframe_seconds=? AND from_epoch=? AND end_epoch=?").bind(...key,gap.from,gap.end).first():null;
- const repairing=!!gap&&now-(priorRepair?.attempted_at??0)>=21600;
+ const lookback=atBoundary?7*86400:2*86400;
+ const recent=(await db.prepare("SELECT epoch FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? AND epoch>=? ORDER BY epoch ASC LIMIT ?").bind(...key,now-lookback,atBoundary?2200:600).all()).results;
+ // Targeting uses the session calendar even before its 2026-12-07 research activation: it only avoids asking for bars that cannot exist.
+ const holes=Accept.gapRanges(recent,tf,now,calendarFor(key[0],key[1]),lookback);
+ // A stored page is re-checked after six hours; an empty answer from the provider is re-asked at most once a day.
+ const tried=holes.length?new Set((await db.prepare("SELECT from_epoch,status,attempted_at FROM quorum_v12_repairs WHERE symbol=? AND provider=? AND timeframe_seconds=? AND attempted_at>?").bind(...key,now-86400).all()).results.filter(r=>now-r.attempted_at<(String(r.status).includes("EMPTY")?86400:21600)).map(r=>r.from_epoch)):new Set();
+ const gap=holes.find(h=>!tried.has(h.from))??null;
+ const repairing=!!gap;
+ if(atBoundary&&!repairing)return null;
  const range=repairing?gap:archiveRange(now,oldest,checkpoint,tf);
  if(!range)return null;
  const claim=await db.prepare("UPDATE quorum_provider_gateway SET lease_until=? WHERE provider=? AND next_probe_at<=? AND lease_until<=?").bind(now+90,ALT,now,now).run();

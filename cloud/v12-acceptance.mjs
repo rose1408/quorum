@@ -64,6 +64,17 @@ export function reviewEvidence(jobs,tf){
 }
 // cal (optional): gaps the session calendar explains as closures are not repaired (nothing is missing); everything else is as before.
 export function gapRange(rows,tf,now,cal=null){for(let i=rows.length-1;i>0;i--){if(cal&&cal.classify(rows[i-1].epoch,rows[i].epoch,tf)==="CLOSURE")continue;const from=rows[i-1].epoch+tf,end=rows[i].epoch,n=(end-from)/tf;if(Number.isInteger(n)&&n>=1&&n<=24&&end>=now-2*86400)return {from,end};}return null;}
+// Every repairable hole, oldest first: gaps the calendar cannot explain, at most maxBars bars long, inside the lookback window.
+// Used only to decide what to ASK the provider for; the provider's answer, never this function, decides whether data exists.
+export function gapRanges(rows,tf,now,cal=null,lookbackSeconds=7*86400,maxBars=200){
+  const out=[];
+  for(let i=1;i<rows.length;i++){
+    if(cal&&cal.classify(rows[i-1].epoch,rows[i].epoch,tf)==="CLOSURE")continue;
+    const from=rows[i-1].epoch+tf,end=rows[i].epoch,n=(end-from)/tf;
+    if(Number.isInteger(n)&&n>=1&&end>=now-lookbackSeconds)out.push({from,end:Math.min(end,from+maxBars*tf),holeEnd:end,bars:n});
+  }
+  return out;
+}
 export function portfolioSummary(rows){
  const slots=["STEP_INDEX:300","XAUUSD:300","XAUUSD:900","US30:300"],by=new Map();
  for(const r of rows){const k=r.symbol+":"+r.timeframe_seconds;if(!slots.includes(k)||by.has(k))continue;let a;try{a=JSON.parse(r.account_json)}catch{continue;}if(!Number.isFinite(a.equity))continue;by.set(k,{slot:k,provider:r.provider,state:r.state,equity:a.equity,mark:Number.isFinite(a.mark)?a.mark:null,open:!!a.position,reserve:["ACTIVE","GAP_SUSPENDED"].includes(r.state)?.125:0});}

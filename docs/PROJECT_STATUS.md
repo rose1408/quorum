@@ -206,3 +206,6 @@ Root cause of the ~4M rows/day: a Step Index `SELECT DISTINCT provider` over `qu
 
 ## Rollout 2026-12-04
 PR #4 merged (`e6c7106`), schema applied, Worker `71eb4c17` live, lab runner running on GitHub Actions. Rollback: Worker version `b820d11d`; Time Travel bookmark `00000023-00000e8a-00005137-e0908f931bad58fde75bbdd82d90e704`. The application is NOT complete: no real strategy or history is loaded, and notification delivery is unverified. See AUDIT_LEDGER Stage 13.
+
+## 2026-12-05 Market data integrity (branch fix/data-integrity-gap-repair; awaiting owner authorization to merge/deploy)
+Evidence-based data qualification gate, boundary-aware Worker gap repair and a Python session calendar. Unknown gaps are never treated as closures; affected datasets cannot reach strategy validation until quality requirements pass. See docs/AUDIT_LEDGER.md Stage 14.
