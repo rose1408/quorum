@@ -21,13 +21,29 @@ export function d1Failure(status,body,token=""){
 }
 
 export function d1Client({accountId,databaseId,token},fetcher=globalThis.fetch){
-  return async function query(sql,params=[]){
+  const usage={reads:0,writes:0};
+  const query=async function(sql,params=[]){
     const r=await fetcher(`https://api.cloudflare.com/client/v4/accounts/${accountId}/d1/database/${databaseId}/query`,
       {method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify({sql,params})});
     const body=await r.json().catch(()=>null);
     if(!r.ok||!body?.success)throw d1Failure(r.status,body,token);
+    const meta=body.result?.[0]?.meta;usage.reads+=Number(meta?.rows_read)||0;usage.writes+=Number(meta?.rows_written)||0;
     return body.result?.[0]?.results??[];
   };
+  query.usage=usage;
+  return query;
+}
+
+// One small write per collector pass records the rows this collector read/wrote into quorum_read_budget (the Worker reads the sum).
+// Failures are ignored (table not migrated yet, D1 down) and never affect collection.
+export async function flushUsage(query,source,now=Math.floor(Date.now()/1000)){
+  const u=query?.usage;if(!u||(!u.reads&&!u.writes))return false;
+  const out={reads:u.reads,writes:u.writes};u.reads=0;u.writes=0;
+  try{
+    await query("INSERT INTO quorum_read_budget(day,source,rows_read,rows_written,updated_at) VALUES (?,?,?,?,?) ON CONFLICT(day,source) DO UPDATE SET rows_read=rows_read+excluded.rows_read,rows_written=rows_written+excluded.rows_written,updated_at=excluded.updated_at",
+      [new Date(now*1000).toISOString().slice(0,10),source,out.reads,out.writes,now]);
+    return true;
+  }catch{u.reads+=out.reads;u.writes+=out.writes;return false;}
 }
 
 export async function run({query,now=Math.floor(Date.now()/1000),request=derivRequest}){
@@ -67,6 +83,7 @@ export async function loop({query,minutes,now=()=>Math.floor(Date.now()/1000),sl
     try{log(JSON.stringify({t,deriv:await run({query,now:t,...(request?{request}:{})})}));}catch(e){log(JSON.stringify({t,deriv_error:String(e?.message??"").replace(/[^A-Za-z0-9_ ]/g,"").slice(0,60),...(e?.detail?{detail:e.detail}:{})}));}
     if(newsRun&&n%3===0){try{log(JSON.stringify({t,news:await newsRun({query,now:t})}));}catch(e){log(JSON.stringify({t,news_error:String(e?.message??"").replace(/[^A-Za-z0-9_ ]/g,"").slice(0,60)}));}}
     n++;
+    await flushUsage(query,"github-deriv",now());
     const next=(Math.floor(now()/300)+1)*300+25; // 25 s after the bar closes so the provider has published it
     if(next+300>deadline)return n;
     await sleep((next-now())*1000);

@@ -774,18 +774,38 @@ export function budgetLevel(rowsRead,budget=READ_BUDGET){
   const used=rowsRead/budget.daily;
   return used>=budget.critical?"CRITICAL":used>=budget.constrained?"CONSTRAINED":"NORMAL";
 }
+export const BUDGET_COVERAGE="Counted: Worker scheduled runs, Worker HTTP requests (a lower bound: flushed at most once a minute per isolate) and the two GitHub collectors. Not counted: queries from the Cloudflare dashboard, MCP tools or wrangler. The Cloudflare D1 metrics page is the authoritative total.";
 export async function readBudgetLevel(db,now,budget=READ_BUDGET){
-  try{const row=await db.prepare("SELECT rows_read FROM quorum_read_budget WHERE day=?").bind(budgetDay(now)).first();return {level:budgetLevel(row?.rows_read??0,budget),rowsRead:row?.rows_read??0};}
-  catch{return {level:"NORMAL",rowsRead:0};} // table not migrated yet: no data, no shedding
+  try{
+    const rows=(await db.prepare("SELECT source,rows_read FROM quorum_read_budget WHERE day=?").bind(budgetDay(now)).all()).results??[];
+    const rowsRead=rows.reduce((n,r)=>n+(Number(r.rows_read)||0),0);
+    return {level:budgetLevel(rowsRead,budget),rowsRead,bySource:Object.fromEntries(rows.map(r=>[r.source,Number(r.rows_read)||0])),coverage:BUDGET_COVERAGE};
+  }catch{return {level:"NORMAL",rowsRead:0,bySource:{},coverage:BUDGET_COVERAGE};} // table not migrated yet: no data, no shedding
 }
-export async function recordReads(db,now,tally){
+export async function recordReads(db,now,tally,source="worker-scheduled"){
   if(!tally.reads&&!tally.writes)return;
-  try{await db.prepare("INSERT INTO quorum_read_budget(day,rows_read,rows_written,updated_at) VALUES (?,?,?,?) ON CONFLICT(day) DO UPDATE SET rows_read=rows_read+excluded.rows_read,rows_written=rows_written+excluded.rows_written,updated_at=excluded.updated_at")
-    .bind(budgetDay(now),tally.reads,tally.writes,now).run();}catch{}
+  try{await db.prepare("INSERT INTO quorum_read_budget(day,source,rows_read,rows_written,updated_at) VALUES (?,?,?,?,?) ON CONFLICT(day,source) DO UPDATE SET rows_read=rows_read+excluded.rows_read,rows_written=rows_written+excluded.rows_written,updated_at=excluded.updated_at")
+    .bind(budgetDay(now),source,tally.reads,tally.writes,now).run();}catch{}
+}
+// HTTP requests (dashboard polling, APIs) are metered too, but flushed in batches so metering never adds a write per request.
+const HTTP_PENDING={reads:0,writes:0,flushedAt:0};
+export async function noteHttpUsage(rawDb,t,now=Math.floor(Date.now()/1000)){
+  HTTP_PENDING.reads+=t.reads;HTTP_PENDING.writes+=t.writes;
+  if(HTTP_PENDING.reads>=300&&now-HTTP_PENDING.flushedAt>=60){
+    const out={reads:HTTP_PENDING.reads,writes:HTTP_PENDING.writes};HTTP_PENDING.reads=0;HTTP_PENDING.writes=0;HTTP_PENDING.flushedAt=now;
+    await recordReads(rawDb,now,out,"worker-http");
+  }
+}
+export function withHttpMeter(handler){
+  return async (request,env,ctx)=>{
+    const t={reads:0,writes:0},raw=env?.RESEARCH_DB;
+    const metered=raw&&typeof raw.prepare==="function"?{...env,RESEARCH_DB:meteredDb(raw,t)}:env;
+    try{return await handler(request,metered,ctx);}finally{if(raw&&typeof raw.prepare==="function")await noteHttpUsage(raw,t);}
+  };
 }
 
 export default {
-  async fetch(request, env, ctx) {
+  fetch: withHttpMeter(async function(request, env, ctx) {
     const path = new URL(request.url).pathname;
     if(path.startsWith("/api/ctrader/")){const ct=await ctraderRoute(request,env,ctx,authorizeOwnerRequest);return ct??new Response("Not found",{status:404});}
     if (request.method!=="GET") return new Response("Method not allowed",{status:405});
@@ -828,7 +848,7 @@ export default {
       }
       try {
         const now=Math.floor(Date.now()/1000),adv=await advisoryData(env.RESEARCH_DB,now);
-        return Response.json(await homeData(env.RESEARCH_DB,now,STRATEGIES,adv),{headers});
+        return Response.json(await homeData(env.RESEARCH_DB,now,STRATEGIES,adv,{...(await readBudgetLevel(env.RESEARCH_DB,now)),softBudget:READ_BUDGET.daily,day:budgetDay(now)}),{headers});
       } catch {return Response.json({error:"HOME_UNAVAILABLE"},{status:503,headers});}
     }
     if (path==="/dashboard") return new Response(HOME_PAGE,{headers:{
@@ -854,7 +874,7 @@ export default {
       return Response.json({application:"Quorum AI",database_status:"CONNECTION_FAILED",
         trading_enabled:false},{status:503,headers});
     }
-  },
+  }),
   async scheduled(controller,env) {
     const tally={reads:0,writes:0};
     const db=meteredDb(env.RESEARCH_DB,tally);
@@ -928,7 +948,7 @@ export default {
         .bind(Math.floor(Date.now()/1000)).run();
       throw error;
     }
-    }finally{await recordReads(env.RESEARCH_DB,Math.floor(Date.now()/1000),tally);}
+    }finally{await recordReads(env.RESEARCH_DB,Math.floor(Date.now()/1000),tally,"worker-scheduled");}
   }
 };
 

@@ -5,7 +5,7 @@ const MARKETS=[["US30","US30","BIQUOTE_AGGREGATE",300],["XAUUSD","XAUUSD (gold)"
 const pick=(o,k)=>o?.[k]??null;
 
 // strategies: the library; advisory: result of advisoryData (suggestions, live conditions, news, evidence).
-export async function homeData(db,now,strategies,advisory){
+export async function homeData(db,now,strategies,advisory,budget=null){
   const q=async(sql,...p)=>{try{return (await db.prepare(sql).bind(...p).all()).results??[];}catch{return [];}};
   const markets=[];
   for(const [symbol,label,provider,tf] of MARKETS){
@@ -31,7 +31,7 @@ export async function homeData(db,now,strategies,advisory){
   const warn=events.filter(e=>e.severity==="WARNING"||e.severity==="ERROR").length;
   const d=new Date(now*1000),daysToSun=(7-d.getUTCDay())%7;
   let nextDip=Date.UTC(d.getUTCFullYear(),d.getUTCMonth(),d.getUTCDate()+daysToSun,23,4)/1000;if(nextDip<=now)nextDip+=7*86400;
-  return {asOf:now,markets,strategies:lib,workers,health:{warnings24h:warn,eventTypes:evCounts,workersOnline:workers.filter(w=>w.group==="active").length,workersIdle:workers.filter(w=>w.group==="idle").length,workersRetired:workers.filter(w=>w.group==="retired").length,workers:workers.length},
+  return {asOf:now,markets,strategies:lib,workers,budget,health:{warnings24h:warn,eventTypes:evCounts,workersOnline:workers.filter(w=>w.group==="active").length,workersIdle:workers.filter(w=>w.group==="idle").length,workersRetired:workers.filter(w=>w.group==="retired").length,workers:workers.length},
     next:{mondayDipEntry:nextDip,upcoming:advisory?.news?.upcoming??[],news:{total:advisory?.news?.total??0,withActual:advisory?.news?.withActual??0}},
     note:"Research and paper trading only. Strategies here are research evidence, not trade instructions."};
 }

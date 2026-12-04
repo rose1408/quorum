@@ -41,3 +41,15 @@ test("the Deriv collector restart is its own job so a lost runner cannot break t
   assert.equal(/gh workflow run/.test(collect),false,"the collect job must not be the only thing that restarts the chain");
   assert.ok(existsSync(here("../.github/workflows/deriv-collector.yml")));
 });
+
+test("every production migration shipped with the Worker is additive and idempotent",async()=>{
+  const {DatabaseSync}=await import("node:sqlite");
+  for(const f of ["read-budget-schema.sql"]){
+    const sql=readFileSync(here("./"+f),"utf8"),code=sql.replace(/--[^\n]*/g,"");
+    const statements=code.split(";").map(x=>x.trim()).filter(Boolean);
+    assert.ok(statements.length>0);
+    for(const st of statements)assert.match(st,/^(CREATE TABLE IF NOT EXISTS|CREATE INDEX IF NOT EXISTS)\b/i,f+": only additive statements allowed");
+    assert.equal(/\b(DROP|DELETE|UPDATE|ALTER|REPLACE)\b/i.test(code),false);
+    const db=new DatabaseSync(":memory:");db.exec(sql);db.exec(sql);db.close(); // running it twice must be harmless
+  }
+});
