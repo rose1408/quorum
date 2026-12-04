@@ -47,3 +47,9 @@ Tests (LOCAL)
 Database changes: none applied to production. Migration to apply when the owner approves: `cloud/read-budget-schema.sql`.
 Differences from production: all changes are branch-only. Production still runs bundle e1e8163, which has the combined MIN/MAX scan.
 Outstanding owner decisions: approve deploying this branch's bundle and applying the budget table; merge for the workflow restart change to take effect.
+
+## Batch 1 release candidate: CI results (2026-12-04)
+
+Release commit `b981128` on `release/batch1-reliability-2026-12` (draft PR #5). GitHub Actions: Quorum tests (run 47254085181) success; Quorum narrow security checks (47254085187) success; Quorum cloud unit tests (47254085161) success. Local success is not live production acceptance. Nothing is merged or deployed. Required before release: D1 Time Travel bookmark taken immediately before deploy, migration review of `cloud/read-budget-schema.sql`, and explicit owner authorization. Rollback: redeploy Worker version 8c9e56bf (bundle e1e8163), revert the merge, `DROP TABLE quorum_read_budget`.
+
+Read-budget coverage (corrected): counted per source in `quorum_read_budget` rows (PK day,source): Worker scheduled runs, Worker HTTP requests (lower bound, batched at most once a minute per isolate), and the two GitHub collectors (`github-deriv`, `github-news`). NOT counted: Cloudflare dashboard, MCP and wrangler queries. Coverage is reported as incomplete in the API and dashboard.
