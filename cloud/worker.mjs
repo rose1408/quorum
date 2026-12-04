@@ -752,6 +752,9 @@ export async function newsCycle(db,now,runner=runNews){
   if(now%900>=60)return "NOT_DUE";
   const gh=await db.prepare("SELECT status,heartbeat_at FROM quorum_workers WHERE worker_id='github-news-collector'").first();
   if(gh&&Number.isFinite(gh.heartbeat_at)&&now-gh.heartbeat_at<1200&&(gh.status==="ONLINE"||String(gh.status).startsWith("PARTIAL_")))return "GITHUB_NEWS_FRESH";
+  // Rate-limit backoff: a 429 from the public calendar feed means "stop asking". Wait an hour before the fallback tries again.
+  const own=await db.prepare("SELECT status,heartbeat_at FROM quorum_workers WHERE worker_id='worker-news-collector'").first();
+  if(own&&Number.isFinite(own.heartbeat_at)&&String(own.status).includes("429")&&now-own.heartbeat_at<3600)return "RATE_LIMIT_BACKOFF";
   const query=async(sql,params=[])=>(await db.prepare(sql).bind(...params).all()).results??[];
   return (await runner({query,now,workerId:"worker-news-collector"})).status;
 }
