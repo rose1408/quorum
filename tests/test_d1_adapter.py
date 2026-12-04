@@ -65,13 +65,27 @@ class AdapterUnit(unittest.TestCase):
         self.assertTrue(parts[1].endswith("END"))
 
     def test_quote_and_render(self):
-        self.assertEqual(render("INSERT INTO t VALUES (?,?,?)", ("o'k", None, 1.5)), "INSERT INTO t VALUES ('o''k',NULL,1.5)")
+        self.assertEqual(render("INSERT INTO t VALUES (?,?,?)", ("o'k", None, 1.5)), "INSERT INTO t VALUES ('o''k',NULL,(3*1.0/2))")
         with self.assertRaises(D1Error):
             quote(float("nan"))
         with self.assertRaises(D1Error):
             quote("a\x00b")
         with self.assertRaises(D1Error):
             render("?", ())
+
+    def test_floats_round_trip_bit_exactly_through_inlined_sql(self):
+        import random, struct
+        c = _adapter()
+        c.executescript("CREATE TABLE f(k INTEGER, v REAL)")
+        r = random.Random(1)
+        vals = [0.1, 1 / 3, 51012.95, 1e-7, 3693.134, 5e-324, 2.2250738585072014e-308, 1e300, 123456789.123456789] + \
+               [r.uniform(0.0001, 100000) for _ in range(300)] + [r.gauss(35000, 900) * (1 + r.random() * 1e-9) for _ in range(300)]
+        for i, v in enumerate(vals):
+            c.execute("INSERT INTO f VALUES (?,?)", (i, v))
+        c.commit()
+        got = [row[0] for row in c.execute("SELECT v FROM f ORDER BY k").fetchall()]
+        bits = lambda x: struct.pack("<d", x)  # noqa: E731
+        self.assertEqual([bits(g) for g in got], [bits(v) for v in vals])
 
     def test_failed_commit_rolls_back_whole_group(self):
         c = _adapter()

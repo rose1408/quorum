@@ -26,6 +26,11 @@ def quote(v):
     if isinstance(v, float):
         if v != v or v in (float("inf"), float("-inf")):
             raise D1Error("non-finite number")
+        # Exact doubles without relying on SQLite's decimal-text parser (not correctly rounded on every platform, e.g. MSVC
+        # builds): v = n/d with d a power of two, evaluated by IEEE division, which is exact for such a ratio.
+        n, d = v.as_integer_ratio()
+        if abs(n) < 2**53 and d <= 2**62:
+            return f"({n}*1.0/{d})" if d > 1 else f"({n}*1.0)"
         return repr(v)
     if isinstance(v, bytes):
         return "x'" + v.hex() + "'"
@@ -153,6 +158,9 @@ class D1Connection:
 
     def close(self):
         self.commit()
+        closer = getattr(self.backend, "close", None)
+        if closer:
+            closer()
 
 
 class SqliteD1:
