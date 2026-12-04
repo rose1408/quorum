@@ -4,7 +4,7 @@ import hashlib
 import json
 
 LANGUAGES = {"pine", "mql5", "rules-json"}
-MARKETS = {"STEP_INDEX", "XAUUSD"}
+MARKETS = {"STEP_INDEX", "XAUUSD", "US30", "BTCUSD"}  # BTCUSD/US30 are accepted by the format; baselines stay XAUUSD-only until enabled in the store
 
 @dataclass(frozen=True)
 class StrategyArtifact:

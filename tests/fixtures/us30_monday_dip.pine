@@ -1,0 +1,40 @@
+//@version=5
+// Quorum US30 Monday dip, Philippine time. Written from the rule definition; paste into the Pine Editor and Add to chart (5 minute US30 chart).
+strategy("Quorum US30 Monday dip (PHT)", overlay=true, initial_capital=10000, default_qty_type=strategy.fixed, default_qty_value=1, process_orders_on_close=true)
+maDays   = input.int(25, "Average length (days)", minval=2)
+stopPct  = input.float(5.0, "Stop loss %", minval=0.1) / 100
+useDaily = input.bool(false, "Use TradingView daily bars for the average (if the chart holds less than 30 days of 5m history)")
+tz = "Asia/Manila"
+wd = dayofweek(time_close, tz)
+mn = hour(time_close, tz) * 60 + minute(time_close, tz)
+inWindow = (wd == dayofweek.monday and mn >= 7 * 60 + 4) or (wd == dayofweek.tuesday and mn < 7 * 60)
+// daily closes where a trading day starts at 07:00 Manila time
+dayId = math.floor((time / 1000 + 8 * 3600 - 7 * 3600) / 86400)
+var closes = array.new_float()
+var int curDay = na
+var float lastClose = na
+if na(curDay)
+    curDay := dayId
+else if dayId != curDay
+    array.push(closes, lastClose)
+    curDay := dayId
+lastClose := close
+n = array.size(closes)
+ownMa = n >= maDays ? array.avg(array.slice(closes, n - maDays, n)) : na
+dailyMa = request.security(syminfo.tickerid, "D", ta.sma(close, maDays)[1], lookahead = barmerge.lookahead_on)
+ma = useDaily ? dailyMa : ownMa
+plot(ma, "Average", color.orange)
+var bool fired = false
+if not inWindow
+    fired := false
+dip = inWindow and not na(ma) and close < ma and not fired
+if dip and strategy.position_size == 0
+    strategy.entry("Dip", strategy.long)
+    fired := true
+    alert("US30 Monday dip: BUY now. Stop " + str.tostring(close * (1 - stopPct), "#.##") + ". Close Wednesday 04:55 Manila time.", alert.freq_once_per_bar)
+if strategy.position_size > 0
+    strategy.exit("Stop", "Dip", stop = strategy.position_avg_price * (1 - stopPct))
+exitDue = wd >= dayofweek.thursday or (wd == dayofweek.wednesday and mn >= 4 * 60 + 55)
+if exitDue and strategy.position_size > 0
+    strategy.close("Dip", comment = "Wednesday 04:55 exit")
+    alert("US30 Monday dip: CLOSE the position now.", alert.freq_once_per_bar)

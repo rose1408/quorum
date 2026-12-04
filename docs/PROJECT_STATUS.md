@@ -188,3 +188,18 @@ every year but is probably a spread artifact; unverified without bid/ask tick da
 ## 2026-12-04 USTEC and DE30 retired from live
 - Owner decision: Quorum focuses on US30, XAUUSD, BTCUSD (Step Index stays paused). USTEC/DE30 collection, live Monday-dip rules, dashboard tabs, cards and suggestions removed (commit e1e8163, Worker 8c9e56bf); quorum_markets rows set enabled=0.
 - Kept: offline study (research/offline-study-2026-12) and D1 evidence rows, plus the stored candles/seed. To bring them back, revert e1e8163.
+
+## 2026-12-04 Audit and upgrade (branch audit/full-repair-2026-12, draft PR #4; NOT deployed)
+- Production unchanged: Worker 8c9e56bf (bundle e1e8163). Batch 1 release (PR #5, commit c34893d, CI green) prepared; D1 recovery bookmark 00000022-000005e2-00005137-b34e4efbb4f67823958543f12d8e223a recorded and the additive `quorum_read_budget` table applied. Merge and Worker deploy are pending (the merge action was blocked in the session). See docs/RELEASE_BATCH1.md.
+- Stage 3 (session-aware windows, calendar NY17-v1, active from 2026-12-07 00:00 UTC) and the research evidence ledger are done locally; no live acceptance until real post-activation data is seen.
+- Stages 4-8 done locally: Pine interpreter and Strategy Evolution Lab, persistent paper watch, local dashboard pages, discovery alerts and daily report, security review. Stage 9 regression and Stage 10 handoff: see docs/AUDIT_LEDGER.md (single completion ledger).
+- Verified locally: 206 node tests, 309 Python tests, 17/17 system evaluations.
+- Commands: `python -m quorum.lab submit|research|watch|report` (see quorum/lab.py).
+
+## 2026-12-04 Batch 1 live; cloud lab integration built (audit branch only)
+- Production: Worker b820d11d (Batch 1, merge f6b9f47). Live checks passed: health, auth redirect, budget meter writing. Cloud lab code below is NOT deployed.
+- Built and tested locally on audit/full-repair-2026-12: D1 adapter and fenced job queue, GitHub Actions research runner (workflow added, not yet on main), Pine arrays/loops/request.security, candle and TradingView import with parity workflow, Worker `/lab` routes and page, notification outbox. See docs/AUDIT_LEDGER.md Stage 11 for the implemented / tested / CI / deployed / live table.
+- Blocked on owner: Premium Fusion v1.05 source, a TradingView trade export plus matching candles, Access service token for the automations, authorisation to merge/deploy, and applying `cloud/lab-schema.sql`.
+
+## D1 consumption (2026-12-04)
+Root cause of the ~4M rows/day: a Step Index `SELECT DISTINCT provider` over `quorum_candles` ran every scheduled minute (2,372 rows). Fixed in the audit branch; per-statement profiling (`quorum_query_profile`) added. Live confirmation pending deployment. See AUDIT_LEDGER Stage 12.

@@ -1,0 +1,50 @@
+name: Quorum research runner (Strategy Evolution Lab)
+# Autonomous, read-only research. Python standard library only; D1 is the single source of truth. No trading, no orders.
+# Needs the same three secrets as the collectors: CF_ACCOUNT_ID, CF_D1_DATABASE_ID, CF_API_TOKEN.
+# Recovery paths, independent of each other:
+#   1. this workflow's own restart job (next run starts after this one ends),
+#   2. the cron below (every 30 minutes; if GitHub does not fire it the other paths still work),
+#   3. the Step Index collector's restart job also dispatches this workflow.
+# Jobs live in D1 with expiring leases, so a lost runner never loses work: the next run re-claims it.
+on:
+  schedule:
+    - cron: '23,53 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: write
+concurrency:
+  group: lab-runner
+  cancel-in-progress: false
+jobs:
+  research:
+    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 320
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Research loop
+        env:
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          CF_D1_DATABASE_ID: ${{ secrets.CF_D1_DATABASE_ID }}
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          LOOP_MINUTES: '290'
+        run: python -m quorum.lab_runner
+  restart:
+    needs: research
+    if: always() && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Start the next run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # A failing research job (for example the schema not applied yet) must not become a tight restart loop.
+        run: |
+          sleep 240
+          gh workflow run lab-runner.yml --ref main --repo "$GITHUB_REPOSITORY"

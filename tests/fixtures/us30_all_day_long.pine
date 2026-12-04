@@ -1,0 +1,19 @@
+//@version=5
+// Quorum US30 all-day-long, Philippine time. Written from the rule definition; paste into the Pine Editor and Add to chart (5 minute US30 chart).
+strategy("Quorum US30 all-day-long (PHT)", overlay=true, initial_capital=10000, default_qty_type=strategy.fixed, default_qty_value=1, process_orders_on_close=true)
+stopPct = input.float(5.0, "Stop loss %", minval=0.1) / 100
+tz = "Asia/Manila"
+mn = hour(time_close, tz) * 60 + minute(time_close, tz)
+dayKey = year(time_close, tz) * 10000 + month(time_close, tz) * 100 + dayofmonth(time_close, tz)
+inEntry = mn >= 7 * 60 + 5 and mn < 7 * 60 + 10
+var int entryDay = na
+if inEntry and strategy.position_size == 0
+    strategy.entry("Long", strategy.long)
+    entryDay := dayKey
+    alert("US30 all-day-long: BUY now. Stop " + str.tostring(close * (1 - stopPct), "#.##") + ". Close tomorrow 05:50 Manila time.", alert.freq_once_per_bar)
+if strategy.position_size > 0
+    strategy.exit("Stop", "Long", stop = strategy.position_avg_price * (1 - stopPct))
+exitDue = not na(entryDay) and dayKey > entryDay and mn >= 5 * 60 + 50
+if exitDue and strategy.position_size > 0
+    strategy.close("Long", comment = "05:50 exit")
+    alert("US30 all-day-long: CLOSE the position now.", alert.freq_once_per_bar)

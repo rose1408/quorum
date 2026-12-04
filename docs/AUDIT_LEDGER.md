@@ -22,7 +22,7 @@ Test status labels: LOCAL = run in this branch; CI = GitHub Actions; LIVE = veri
 | Persistent paper simulation (Stage 5) | NOT STARTED | Several simulators exist; not yet compared. |
 | Dashboard views (Stage 6) | NOT STARTED | |
 | Discovery alerts (Stage 7) | NOT STARTED | |
-| Security audit (Stage 8) | NOT STARTED | `security.yml` and `SECURITY_REVIEW.md` not re-reviewed. |
+| Security audit (Stage 8) | DONE (source review) | See `SECURITY_REVIEW.md` Stage 8 section: 1 fixed finding (interpreter recursion), 5 low open findings, no independent pentest. |
 
 ## Batch 1 (2026-12-04): operational blockers
 
@@ -54,7 +54,95 @@ Release commit `b981128` on `release/batch1-reliability-2026-12` (draft PR #5). 
 
 Read-budget coverage (corrected): counted per source in `quorum_read_budget` rows (PK day,source): Worker scheduled runs, Worker HTTP requests (lower bound, batched at most once a minute per isolate), and the two GitHub collectors (`github-deriv`, `github-news`). NOT counted: Cloudflare dashboard, MCP and wrangler queries. Coverage is reported as incomplete in the API and dashboard.
 
+## Stage 3 (2026-12-04): session-aware research windows, LOCAL ONLY (audit branch, not in the Batch 1 release)
+
+Design: `cloud/session-calendar.mjs`, calendar `NY17-v1` (New York 17:00-18:00 ET daily break; Fri 17:00 ET to Sun 18:00 ET weekend; US DST). Gap classes CONTIGUOUS / CLOSURE / MISSING / MISMATCH. No holiday knowledge: unexplained gaps (holidays, early closes, missing data) are MISSING and fail closed.
+Scope: XAUUSD and US30 on BIQUOTE_AGGREGATE only. BTCUSD, Step Index and other providers remain strict.
+Frozen evidence protection: activation instant `SESSION_CALENDAR_ACTIVE_FROM` = 2026-12-07 00:00 UTC. Any window whose cutoff or forward start precedes it keeps the original strict rule, so nothing frozen earlier is reinterpreted. V3 and V9 cycles only drain old frozen trials and stay strict.
+Lifecycle covered: V12 job start validation, snapshot recheck, hold-out, forward start, forward window end and repair/reject, gap detection and repair range, V8 cycle and shadow accounts, and the simulator (no entry on the first bar after a closure, flat at the last bar before one, reason SESSION_CLOSE; time-based exits preserved).
+Tests: `session-calendar.test.mjs` (9), `session-lifecycle.test.mjs` (12, including exact equivalence of simulate/validSample against `cloud-production-baseline/research-v12.mjs`: 920 comparisons in an ad-hoc run, 0 mismatches). Node 206 pass / 0 fail; Python unit 256 OK.
+Not yet verified: holidays and early closes are not modelled; live data across a real weekend after 2026-12-07 has not been observed. Deploying this needs the sibling modules `research-v12.mjs` and `v12-acceptance.mjs` redeployed with the Worker.
+
 ## Batch 1 production release log (2026-12-04)
 - Pre-release checks: PR #5 head db7ae85, mergeable clean, 17 changed files (all Batch 1), CI green (tests 3.10/3.12 ubuntu+windows, source-history, parser-tests; earlier runs for b981128 incl. cloud unit tests and narrow security checks).
 - Recovery point: D1 Time Travel bookmark `00000022-000005e2-00005137-b34e4efbb4f67823958543f12d8e223a` taken via the Cloudflare dashboard on 2026-12-04 11:0x Manila, before the schema was applied (restore window 2026-11-30 12:43 to 2026-12-04 11:01).
 - Rollback verified on paper: previous bundle reproducible with `git show e1e8163:cloud/dist/worker.single.mjs`; Worker version 8c9e56bf.
+
+## Stage 3 completion (2026-12-04, LOCAL, audit branch)
+
+Calendar source and applicability (verified from CME Group pages on 2026-12-04): CME Globex gold futures and equity-index futures trade Sunday 6:00 p.m. to Friday 5:00 p.m. ET with a 60-minute daily break from 5:00 p.m. ET (cmegroup.com gold contract specs). This is what `NY17-v1` models. Applicability limits, stated plainly: (1) the Quorum feed is the Biquote aggregate for spot XAUUSD and US30 CFD, not CME futures, so the calendar is an assumption about a related market until real post-activation data confirms it; any disagreement shows up as a MISSING or MISMATCH gap and fails closed. (2) Index futures have extra mid-afternoon halts (about 4:15-4:30 p.m. ET) that NY17-v1 does not model; they appear as MISSING if the feed stops. (3) Holidays and early closes (CME lists 2026-12-25) are not modelled and stay fail-closed. (4) CME notice SER-9766 (June 2026) describes expanded Globex hours; if adopted, the calendar version must be bumped, never edited in place.
+Pre-activation frozen experiments: unchanged by construction (strict legacy rule for any window starting before 2026-12-07 00:00 UTC); asserted by `session-lifecycle.test.mjs`.
+Python system evaluations: 17/17 PASS (re-run after Stage 3). Python unit tests: 264 OK (8 new). Node: 206 pass.
+CI: audit branch commit acfd18b (Stage 3.1) green on tests, cloud unit tests and narrow security checks.
+Evidence model (3.2/3.3): `quorum/research_ledger.py`, tests `tests/test_research_ledger.py`. Append-only tables (UPDATE/DELETE refused by triggers) for datasets (content-hash identity incl. calendar version), lifecycle states, holdout consumption, experiments (including failures) and rejections. Lifecycle DRAFT, VALIDATED, BACKTESTED, STRESS_TESTED, PROSPECTIVE_TESTING, REVIEW_ELIGIBLE, REJECTED (terminal; a new immutable version is required). Rules enforced: no skipped states; validation needs parser and signal parity; holdout must start after training and may be used once per strategy lineage (children included); overlap is recorded as LEAKAGE and rejects; freeze may not include later data and must record the session calendar; REVIEW_ELIGIBLE needs observations strictly after the freeze, at least 20 prospective trades, positive net and stress results, no halt, and a human-review flag. Quorum never promotes.
+Not yet connected: the ledger is not yet fed by the Cloudflare research jobs (V12 jobs keep their own tables, unchanged). Linking them is future work and must not rewrite existing job rows.
+Live acceptance: NOT claimed. No post-2026-12-07 market data has been observed.
+
+## Stages 4-8 (2026-12-04, LOCAL, audit branch only; nothing deployed)
+
+Stage 4 Strategy Evolution Lab (`quorum/pine.py`, `quorum/pine_lab.py`, `quorum/lab.py`)
+- Safe Pine v5 subset interpreter with line-numbered rejection of anything unsupported. Parity: independent plain-Python SMA reference matches trade for trade; printed text re-parses to the identical program and trades; no look-ahead (future replacement leaves past trades unchanged).
+- Your US30 all-day-long script is supported and trades on the correct Manila-time bars. Your US30 Monday-dip script is REJECTED as unsupported (arrays and `request.security`); it cannot be researched or exported until simplified. Pine has never been compiled in TradingView here, so TradingView parity of any exported text is unverified until you compare trade lists.
+- Seven logic-level mutation types (trend, volatility, session, regime filters; ATR stop; stop and target; time stop), each with a plain explanation; bounded input search (hard cap 60 evaluations); every mutant scored on training data only and logged; one champion candidate; neighbour-fragility check; single-use holdout per lineage; stress at 2x spread; regime concentration check; margin over parent required (10%). Rejections and failed experiments are stored.
+- Evidence on synthetic data only: pure random walks produce no passing strategy (6 seeds); planted time-of-day momentum mostly yields REJECTED or small improvements. No profitability claim is made about any real market.
+- Export carries a header with parent id, change, reason and parity statement.
+- Not done: automatic translation to MQL5; interpretation of arbitrary Pine (functions, loops, arrays, request.*); real XAUUSD history has not been run through the lab (no local candle export available in this session).
+Stage 5 persistent paper simulation (`quorum/pine_paper.py`): freeze, deterministic replay of closed bars only, trades entering after the freeze only, append-only storage, halt and reject on revised history, replay mismatch, 8% drawdown, 6-loss streak, or non-positive result; pause on data-quality failure; REVIEW_ELIGIBLE needs 20+ positive trades after costs and stress and a human-review flag. Survives restart (tested on disk). Not connected to a scheduler yet: run `python -m quorum.lab watch`.
+Stage 6 dashboard: read-only pages "Strategy Evolution Lab" and "Discovery Alerts" (Python dashboard). The Cloudflare dashboard is unchanged.
+Stage 7 alerts: `quorum/research_alerts.py` (three kinds, deduplicated, append-only, daily report). Alerts are recorded locally; no push or email delivery exists yet.
+Tests: Python 304+ pass, 17/17 evaluations; Node 206 pass.
+Production status: Batch 1 NOT merged or deployed (merge action blocked in this session). Stages 3-8 NOT deployed and need separate authorization.
+
+## Stage 9 regression and acceptance (2026-12-04)
+- Audit branch commit 7ae2cba: CI green on Quorum tests (Python 3.10 and 3.12 on Ubuntu and Windows), cloud unit tests, narrow security checks. An earlier commit failed on Windows only (a test left a SQLite file open during temp-folder cleanup); fixed in the test, no product change.
+- Local: Node 206 pass, Python 309 pass, system evaluations 17/17.
+- LOCAL success is not LIVE acceptance. Not live-verified: Batch 1 production behaviour (not deployed), session calendars against real post-2026-12-07 data, the lab on real XAUUSD history, TradingView parity of exported Pine.
+- Real trading remains disabled everywhere (`orders_enabled` false, no order routing code; scanner passes).
+
+## Batch 1 production acceptance (2026-12-04)
+
+- Merge commit: f6b9f47 (PR #5, merged manually by owner). Deployed Worker version: b820d11d; code verified to contain the exact `cloud/dist/worker.single.mjs` bundle from f6b9f47.
+- Migration: additive `quorum_read_budget` table, applied; first rows observed.
+- Rollback: redeploy previous Worker version 8c9e56bf from the Cloudflare dashboard; or revert the merge; budget table is additive and can be left or dropped (`DROP TABLE quorum_read_budget`). D1 Time Travel bookmark recorded in the release log above.
+- Live results (checked 2026-12-04 ~12:00 Manila):
+  - `/api/health`: ONLINE, DB CONNECTED, `trading_enabled:false`.
+  - `/api/home` (owner-authenticated session) returns `budget` object: level NORMAL, 8,987 rows read (0.2% of 4M soft budget).
+  - `quorum_read_budget` rows: `worker-scheduled` (11,430 read) and `worker-http` (531 read) present.
+  - Collectors github-deriv and github-news ONLINE; US30/XAUUSD/BTCUSD candles fresh.
+  - Warnings 24h: FEED_STALE 8, COLLECTION_ERROR 5 (pre-deploy window not separated). `worker-news-collector` last FAILED_HTTP_429 (idle, ~2.7h old).
+- NOT yet verified: `github-deriv` / `github-news` budget rows (appear after those collectors next run on main); unauthenticated-request rejection on private routes (not tested from this session); post-activation (2026-12-07) session calendar behaviour with real data.
+- Status: Batch 1 deployed and partially accepted; remaining items stay open.
+
+### Batch 1 acceptance addendum (2026-12-04, later)
+- `quorum_read_budget` now has `github-deriv` (5,635 read / 334 written), `worker-http` and `worker-scheduled` rows. There is **no** `github-news` row, by design: the standalone news workflow's cron never fires in this repo (its last run was 2026-12-03 21:10 UTC and failed) and the calendar is fetched by the Step Index collector loop every 15 minutes (counted under `github-deriv`). The Worker fallback only runs when the GitHub heartbeat is >20 min stale, so there is one real fetcher, not two. Upserts are keyed, so an overlap could not duplicate rows.
+- Worker news 429: the fallback re-tried the rate-limited public feed with no backoff. Fixed in the audit branch (1-hour backoff, test `news-cycle.test.mjs`); **not deployed** (needs separate authorisation).
+- Unauthenticated requests (no credentials, every private route, POST, an unknown path and `/api/health`) are all redirected to the Cloudflare Access login from the browser. This proves the Access layer; the Worker's own JWT check is covered by `auth.test.mjs` and was not exercised live.
+- Finding: `worker-scheduled` read about 674,000 rows in roughly 4 hours (about 170,000/hour, i.e. about 4M/day if sustained). The meter and shedding exist for this; level was NORMAL (17%) at the time. The dominant reader has not been profiled (the meter is per source, not per query). Follow-up before the budget is relied upon.
+- Calendar acceptance stays pending until the session-aware code is deployed and genuine post-activation (2026-12-07) data exists.
+
+## Stage 11: cloud integration of the Strategy Evolution Lab (2026-12-04)
+Status vocabulary: Implemented = code exists; Locally tested = tests pass here; CI verified = GitHub CI green on the pushed commit; Deployed = running in production; Live verified = observed working in production; Externally blocked = needs something only the owner can provide.
+
+| Capability | Implemented | Locally tested | CI verified | Deployed | Live verified | Externally blocked / notes |
+|---|---|---|---|---|---|---|
+| D1 adapter, atomic batches (`quorum/d1.py`) | yes | yes (ledger + paper suites re-run through it) | yes (3cf2f0f) | no | partly: multi-statement request is atomic on the real D1 (probe tables, dropped) | |
+| Job queue: idempotent keys, leases, renewal, fencing tokens, dead-letter | yes | yes | yes (3cf2f0f) | no | partly: fence guard rolls back a stale batch on the real D1 (probe) | |
+| GitHub Actions runner `lab-runner.yml`, cross-chain restart | yes | runner logic yes; workflow YAML parsed only | Python logic yes (3cf2f0f); workflow itself not run | no (workflows only run from `main`) | no | Actions limits: job max 6 h (loop is 290 min), public repo, concurrency group, GITHUB_TOKEN 1,000 requests/h |
+| Runner cycle: validate upload, research, paper start/step, alert collection, quality reports, pause | yes | yes, end-to-end on synthetic candles | yes (3cf2f0f) | no | no | no uploaded real strategy has run |
+| Pine: arrays, bounded for-loops, `request.security` (closed HTF bars, safe `lookahead_on` idiom), `var`, session logic | yes | yes, against independent re-implementations | yes (3cf2f0f) | no | no | **TradingView parity NOT verified**; HTF day alignment is UTC, TradingView's differs for session markets |
+| Candle/trade-list import, hashes, chunked D1 dataset store, parity workflow | yes | yes | yes (3cf2f0f) | no | no | needs a real TradingView export and the matching candles |
+| Worker routes and `/lab` page, authenticated writes with nonce, same-origin, size limits | yes | yes (10 node tests) | yes (3cf2f0f) | no | no | deploy needs separate authorisation; `cloud/lab-schema.sql` must be applied first |
+| Notification outbox, dedupe, cooldown, retry, dead-letter | yes | yes | yes (3cf2f0f) | no | no | delivery channel is the owner's automations; automation auth needs an Access service token and `QUORUM_AUTOMATION_CLIENT_ID`; **no notification has been received** |
+| XAUUSD Premium Fusion v1.05 Pine | no | no | no | no | no | source not supplied; not reconstructed |
+| Real historical candle import (MT5/TradingView exports) | importer only | synthetic only | | | | owner must supply the files |
+
+Known limits: the paper watch re-reads its candle window each step (up to 30,000 bars every 4 hours per watch), so the runner's own daily budget (1M rows) allows about two watches; `PaperWatch` was corrected to hash only bars closed at the freeze (a bar that opened exactly at the freeze was being counted as history). Dashboard data quality gaps are reported raw (unclassified), the session calendar is not applied in Python.
+
+## Stage 12: D1 read-consumption audit (2026-12-04)
+Evidence (real D1, 2026-12-04 to 08:41 UTC): `worker-scheduled` 875,644 rows read (about 2.4M/day), `worker-http` 35,282, `github-deriv` 10,029. Tables are small (8,060 candles, 203 events), so volume comes from repeated scans, not data size.
+Finding 1 (dominant): the rule runner discovered providers for Step Index with `SELECT DISTINCT provider FROM quorum_candles WHERE symbol=? AND timeframe_seconds=?`. `provider` is not a prefix of the primary key, so D1 read every Step Index bar (2,372 rows, measured with `meta.rows_read`) on every scheduled run. Step Index is paused, so this was pure waste. Fix: every rule names its sources (`step_q` -> `DERIV_PUBLIC`); test asserts no `DISTINCT provider` statement runs.
+Checked and found bounded: candle collection (indexed range/limit reads), rule evaluation (UNCHANGED short-circuit: one `MAX(epoch)` plus one state row per rule), feed watchdog and news cycle (time-gated), live-profile refresh (hourly), research cycles (LIMIT 120-180 and pending-trial short circuits), dashboard (`MAX/MIN` on the primary key; HTTP is 35k/day).
+Measurement tooling added: `meteredDb` now attributes rows read to normalised statements and flushes the top 12 every 10 minutes to `quorum_query_profile` (additive; ignored if absent). After deploy this table is the authoritative per-query record; the estimate below must be confirmed against it.
+Estimate (not yet live-verified): about 1,400 scheduled runs a day x 2,372 rows removed = about 3.3M rows/day off the Cloudflare-metric total; the remaining existing workload is expected near or below the 2M target. Not claimed until the live profile and the Cloudflare D1 metrics confirm it. No research, evidence or collection was disabled to get there.
+GitHub collector budget rows: `github-deriv` is recorded (10,029 rows today). `github-news` is absent because the calendar workflow has not executed since 2026-12-03 21:10 UTC (last scheduled run failed; GitHub's cron does not fire reliably for this repository); `flushUsage` is already in `news-collector.mjs` on main and writes the row on the next run. The branch adds a restart nudge so the chain does not depend on cron. Total quota coverage statement: counted = Worker scheduled, Worker HTTP (lower bound), GitHub deriv/news collectors, lab runner; not counted = Cloudflare dashboard/MCP/wrangler queries.
+Other hardening in this release: `lab-runner.yml` restart waits 240 s so a failing run cannot become a tight loop; tests prove the Access service-token identity reaches only the three outbox/report routes and is refused by the shared owner gate.

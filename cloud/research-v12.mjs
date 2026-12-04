@@ -3,7 +3,9 @@
 const mean=a=>a.reduce((x,y)=>x+y,0)/a.length;
 export const V12_POLICY="research-v4-exploratory";
 export const WARM=66,TRAIN=96,HOLD=48,SPAN=WARM+TRAIN+HOLD,FORWARD=48;
-export function validSample(rows,tf){return Array.isArray(rows)&&rows.length>0&&rows.every((b,i)=>Number.isSafeInteger(b.epoch)&&b.epoch>0&&b.epoch%tf===0&&(!i||b.epoch-rows[i-1].epoch===tf)&&[b.open,b.high,b.low,b.close].every(x=>Number.isFinite(x)&&x>0)&&b.low<=Math.min(b.open,b.close)&&b.high>=Math.max(b.open,b.close));}
+// cal (optional) is a session calendar with classify(a,b,tf); without it bars must be exactly tf apart (the original rule). With it a gap is
+// accepted only when the calendar says a closure explains it. Missing data and calendar mismatches are rejected.
+export function validSample(rows,tf,cal=null){return Array.isArray(rows)&&rows.length>0&&rows.every((b,i)=>Number.isSafeInteger(b.epoch)&&b.epoch>0&&b.epoch%tf===0&&(!i||(cal?['CONTIGUOUS','CLOSURE'].includes(cal.classify(rows[i-1].epoch,b.epoch,tf)):b.epoch-rows[i-1].epoch===tf))&&[b.open,b.high,b.low,b.close].every(x=>Number.isFinite(x)&&x>0)&&b.low<=Math.min(b.open,b.close)&&b.high>=Math.max(b.open,b.close));}
 function ema(xs,n){let v=xs[0],a=2/(n+1);for(let i=1;i<xs.length;i++)v+=a*(xs[i]-v);return v;}
 function wma(xs,n){const a=xs.slice(-n);return a.reduce((s,x,i)=>s+x*(i+1),0)/(a.length*(a.length+1)/2);}
 function hull(xs,n){const a=[],k=Math.round(Math.sqrt(n));for(let j=xs.length-k+1;j<=xs.length;j++){const v=xs.slice(0,j);a.push(2*wma(v,Math.floor(n/2))-wma(v,n));}return wma(a,k);}
@@ -55,7 +57,9 @@ export function simulate(rows,start,end,v,tf,stress=false,cache=null){
  let equity=100,peak=100,dd=0,p=null,day=-1,dayStart=100,locked=false,halt=false,streak=0;const trades=[];
  for(let i=start;i<end;i++){
   const b=rows[i],d=Math.floor(b.epoch/86400);if(d!==day){day=d;dayStart=equity;locked=false;}
-  if(!p&&!halt&&!locked&&equity>0){
+  // Session policy (only matters when the window contains a closure): no entry on the first bar after one, and flat on the last bar before one.
+  const afterClosure=i>0&&b.epoch!==rows[i-1].epoch+tf,beforeClosure=i+1<end&&rows[i+1].epoch!==b.epoch+tf;
+  if(!p&&!halt&&!locked&&equity>0&&!afterClosure){
    const f=cache?.[i-1]??features(rows,i-1),side=signal(rows,i-1,v,tf,f);
    if(side&&f){const risk=f.atr*v.stop,cost=f.atr*(stress?.25:.10),slip=stress?.05*f.atr:0,entry=b.open+side*slip,size=Math.min(.005*equity/(risk+cost+slip),Math.max(0,equity-.97*dayStart)/(risk+cost+slip),equity/entry);
     if(size>0&&entry-side*risk>0&&entry+side*risk*v.target>0)p={side,entry,risk,cost,slip,stop:entry-side*risk,target:entry+side*risk*v.target,size,left:size,partial:false,pnl:0,opened:b.epoch,age:0};}
@@ -69,7 +73,7 @@ export function simulate(rows,start,end,v,tf,stress=false,cache=null){
   else{
    if(!p.partial&&v.target>1&&(long?b.high>=p.entry+p.risk:b.low<=p.entry-p.risk)){exit(p.size/2,p.entry+p.side*p.risk);p.partial=true;}
    if(p.left>0&&(long?b.high>=p.target:b.low<=p.target)){exit(p.left,p.target);reason="TARGET";}
-   else if(p.left>0&&(halt||locked||p.age>=v.maxBars||i===end-1)){exit(p.left,b.close);reason=halt||locked?"RISK_EXIT":i===end-1?"WINDOW_END":"TIME_EXIT";}
+   else if(p.left>0&&(halt||locked||p.age>=v.maxBars||i===end-1||beforeClosure)){exit(p.left,b.close);reason=halt||locked?"RISK_EXIT":i===end-1?"WINDOW_END":p.age>=v.maxBars?"TIME_EXIT":"SESSION_CLOSE";}
    else if(p.partial)p.stop=p.entry;
   }
   peak=Math.max(peak,equity);dd=Math.max(dd,1-equity/peak);if(dd>=.10||equity<=0)halt=true;
@@ -78,8 +82,8 @@ export function simulate(rows,start,end,v,tf,stress=false,cache=null){
  return {closed:trades.length,netR:trades.reduce((n,x)=>n+x.netR,0),equity,drawdown:dd,halt,trades};
 }
 const compact=r=>({closed:r.closed,netR:r.netR,equity:r.equity,drawdown:r.drawdown,halt:r.halt});
-export function scoreHypothesis(rows,v,tf){
- if(rows.length!==SPAN||!validSample(rows,tf))throw Error("V12_INVALID_SAMPLE");
+export function scoreHypothesis(rows,v,tf,cal=null){
+ if(rows.length!==SPAN||!validSample(rows,tf,cal))throw Error("V12_INVALID_SAMPLE");
  const cache=rows.slice(0,WARM+TRAIN).map((_,i)=>features(rows,i)),splits=[];
  for(let i=0;i<3;i++){const start=WARM+i*32;splits.push(compact(simulate(rows,start,start+32,v,tf,false,cache)));}
  const stress=compact(simulate(rows,WARM,WARM+TRAIN,v,tf,true,cache));

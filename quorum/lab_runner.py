@@ -1,0 +1,357 @@
+"""Autonomous research runner for GitHub Actions (stdlib only; D1 is the single source of truth).
+
+Design rules
+- Priority: candle collection and monitoring live in the collectors; this runner only does background research, and
+  stops (cleanly) when its D1 daily row budget is reached.
+- No busy polling: when no job is runnable it sleeps IDLE_SLEEP seconds; scheduling ticks enqueue at most a handful
+  of idempotent jobs per hour bucket.
+- Every job write is fenced (see lab_jobs.FencedConnection): an expired/superseded worker cannot overwrite newer results.
+- Jobs carry parameters only. Uploaded strategy text is data, parsed by quorum.pine (never executed).
+- Real trading and order execution do not exist in this code path.
+"""
+from __future__ import annotations
+import json, time
+from types import SimpleNamespace
+
+from .d1 import D1Connection, D1QuotaError
+from .lab_jobs import JobQueue, FencedConnection, StaleFence, LEASE_SECONDS
+
+MAX_CANDLES = 60000          # bounded read per job (~7 months of M5)
+JOB_TIME_LIMIT = 600         # seconds a single job may run before it is abandoned (lease then expires)
+IDLE_SLEEP = 120
+TARGETS = (("XAUUSD", "BIQUOTE_AGGREGATE", 300), ("US30", "BIQUOTE_AGGREGATE", 300), ("BTCUSD", "BIQUOTE_AGGREGATE", 300))
+
+STRATEGY_SCHEMA = [
+    """CREATE TABLE IF NOT EXISTS lab_strategies(
+        artifact_id TEXT PRIMARY KEY, root_id TEXT NOT NULL, parent_id TEXT, filename TEXT NOT NULL, language TEXT NOT NULL,
+        source_sha256 TEXT NOT NULL, source_text TEXT NOT NULL, symbol TEXT NOT NULL, provider TEXT NOT NULL,
+        timeframe_seconds INTEGER NOT NULL, uploaded_at INTEGER NOT NULL, uploaded_by TEXT NOT NULL)""",
+    "CREATE TRIGGER IF NOT EXISTS lab_strategies_no_update BEFORE UPDATE ON lab_strategies BEGIN SELECT RAISE(ABORT,'uploaded strategies are immutable'); END",
+    "CREATE TRIGGER IF NOT EXISTS lab_strategies_no_delete BEFORE DELETE ON lab_strategies BEGIN SELECT RAISE(ABORT,'uploaded strategies are immutable'); END",
+    """CREATE TABLE IF NOT EXISTS lab_quality_reports(
+        dataset_key TEXT NOT NULL, bucket INTEGER NOT NULL, report_json TEXT NOT NULL, created_at INTEGER NOT NULL,
+        PRIMARY KEY(dataset_key, bucket))""",
+]
+
+
+def shared_schema():
+    """Tables shared with the Worker live in cloud/lab-schema.sql (one definition, applied by both)."""
+    from pathlib import Path
+    from .d1 import split_script
+    text = (Path(__file__).resolve().parent.parent / "cloud" / "lab-schema.sql").read_text(encoding="utf-8")
+    return split_script("\n".join(l for l in text.splitlines() if not l.lstrip().startswith("--")))
+
+
+# Assumed round-trip costs in price units (documented assumptions, not broker quotes): gold USD/oz, US30 points, BTC USD.
+SPREAD = {"XAUUSD": 0.40, "US30": 3.0, "BTCUSD": 25.0}
+SESSION_MARKETS = {"XAUUSD": "NY17-v1", "US30": "NY17-v1"}   # BTCUSD trades 24/7
+PAPER_STEP_SECONDS = 4 * 3600   # re-evaluation cadence per watch (each step reads the watch's candle window)
+PAPER_WINDOW_BARS = 30000
+
+
+def load_candles(d1, symbol, provider, tf, limit=MAX_CANDLES):
+    rows = d1.query(
+        "SELECT epoch,open,high,low,close FROM (SELECT epoch,open,high,low,close FROM quorum_candles "
+        "WHERE symbol=? AND provider=? AND timeframe_seconds=? ORDER BY epoch DESC LIMIT ?) ORDER BY epoch",
+        [symbol, provider, tf, limit])
+    return [SimpleNamespace(ts=r["epoch"], open=r["open"], high=r["high"], low=r["low"], close=r["close"]) for r in rows]
+
+
+def data_quality(candles, tf, now):
+    """Raw, calendar-agnostic quality report. Gaps are listed, not excused: session/holiday classification is the
+    Worker's calendar job, so everything here is reported as UNCLASSIFIED."""
+    gaps, bad = [], 0
+    for a, b in zip(candles, candles[1:]):
+        if b.ts - a.ts > tf:
+            gaps.append((a.ts, b.ts, (b.ts - a.ts) // tf - 1))
+        if b.ts <= a.ts:
+            bad += 1
+    insane = sum(1 for c in candles if not (c.low <= min(c.open, c.close) and c.high >= max(c.open, c.close) and c.low > 0))
+    return {
+        "bars": len(candles), "first": candles[0].ts if candles else None, "last": candles[-1].ts if candles else None,
+        "age_seconds": (now - candles[-1].ts) if candles else None, "non_monotonic": bad, "invalid_ohlc": insane,
+        "gap_count": len(gaps), "missing_bars_unclassified": sum(g[2] for g in gaps), "largest_gaps": sorted(gaps, key=lambda g: -g[2])[:5],
+        "calendar": "none applied (raw)", "verdict": "CLEAN" if not (bad or insane or gaps) else "HAS_UNCLASSIFIED_GAPS" if not (bad or insane) else "INVALID",
+    }
+
+
+class Runner:
+    def __init__(self, backend, owner, clock=time.time, sleep=time.sleep, handlers=None):
+        self.backend, self.owner, self.clock, self.sleep = backend, owner, (lambda: int(clock())), sleep
+        self.queue = JobQueue(backend)
+        for sql in STRATEGY_SCHEMA + shared_schema() + [
+                "CREATE TABLE IF NOT EXISTS lab_watch_window(artifact_id TEXT PRIMARY KEY, window_start INTEGER NOT NULL)"]:
+            backend.query(sql)
+        from .research_ledger import ResearchLedger
+        from .pine_paper import SCHEMA as PAPER_SCHEMA
+        conn = D1Connection(backend)
+        ResearchLedger(conn)               # idempotent: creates rl_* tables and their append-only triggers
+        conn.executescript(PAPER_SCHEMA)   # pp_watch / pp_trades
+        self.handlers = handlers or {"DATA_QUALITY": self.h_quality, "RESEARCH_ROUND": self.h_round, "VALIDATE_UPLOAD": self.h_validate,
+                                     "ALERT_CHECK": self.h_alerts, "PAPER_STEP": self.h_paper}
+
+    # ---- scheduling: idempotent, bucketed, bounded -------------------------------------------------
+    def tick(self):
+        now = self.clock()
+        hour = now // 3600
+        n = 0
+        for sym, prov, tf in TARGETS:
+            self.queue.enqueue("DATA_QUALITY", f"{sym}:{prov}:{tf}:{hour}", {"symbol": sym, "provider": prov, "tf": tf, "bucket": hour}, now)
+            n += 1
+        for r in self.backend.query("SELECT upload_id FROM lab_uploads WHERE status='PENDING_VALIDATION' ORDER BY uploaded_at LIMIT 20"):
+            self.queue.enqueue("VALIDATE_UPLOAD", r["upload_id"], {"upload_id": r["upload_id"]}, now)
+            n += 1
+        self.queue.enqueue("ALERT_CHECK", f"alerts:{hour}", {}, now)
+        n += 1
+        if not self.paused():
+            # research: one round per strategy per UTC day (the same experiment is never repeated within the day)
+            day = now // 86400
+            for r in self.backend.query("SELECT artifact_id,symbol,provider,timeframe_seconds FROM lab_strategies ORDER BY uploaded_at LIMIT 20"):
+                self.queue.enqueue("RESEARCH_ROUND", f"{r['artifact_id']}:{day}",
+                                   {"artifact_id": r["artifact_id"], "symbol": r["symbol"], "provider": r["provider"], "tf": r["timeframe_seconds"], "day": day}, now)
+                n += 1
+            # prospective paper testing: start for candidates that passed the gates, step active watches on a slow cadence
+            for aid in self._paper_targets():
+                self.queue.enqueue("PAPER_STEP", f"{aid}:{now // PAPER_STEP_SECONDS}", {"artifact_id": aid}, now)
+                n += 1
+        return n
+
+    def paused(self):
+        try:
+            r = self.backend.query("SELECT v FROM lab_control WHERE k='research_paused'")
+        except Exception:
+            return False
+        return bool(r) and r[0]["v"] == "1"
+
+    def _paper_targets(self):
+        out = []
+        try:
+            out += [r["artifact_id"] for r in self.backend.query("SELECT artifact_id FROM pp_watch WHERE state='ACTIVE'")]
+        except Exception:
+            pass
+        try:
+            out += [r["artifact_id"] for r in self.backend.query(
+                "SELECT artifact_id FROM (SELECT artifact_id,state,MAX(seq) FROM rl_states GROUP BY artifact_id) WHERE state='STRESS_TESTED' "
+                "AND artifact_id NOT IN (SELECT artifact_id FROM pp_watch)")]
+        except Exception:
+            pass
+        return out[:10]
+
+    # ---- handlers -----------------------------------------------------------------------------------
+    def h_quality(self, job, conn):
+        p = job["params"]
+        candles = load_candles(self.backend, p["symbol"], p["provider"], p["tf"], limit=MAX_CANDLES)
+        rep = data_quality(candles, p["tf"], self.clock())
+        conn.execute("INSERT OR REPLACE INTO lab_quality_reports VALUES (?,?,?,?)",
+                     (f"{p['symbol']}:{p['provider']}:{p['tf']}", p["bucket"], json.dumps(rep, sort_keys=True), self.clock()))
+        conn.commit()
+        return {"verdict": rep["verdict"], "bars": rep["bars"]}
+
+    def h_round(self, job, conn):
+        from .research_ledger import ResearchLedger
+        from .evolution_store import EvolutionStore
+        from .pine_lab import research_round
+        p = job["params"]
+        row = self.backend.query("SELECT source_text FROM lab_strategies WHERE artifact_id=?", [p["artifact_id"]])
+        if not row:
+            return {"status": "NO_SUCH_STRATEGY"}
+        candles = load_candles(self.backend, p["symbol"], p["provider"], p["tf"])
+        if len(candles) < 1000:
+            return {"status": "INSUFFICIENT_DATA", "bars": len(candles)}
+        ledger = ResearchLedger(conn)
+        store = EvolutionStore(conn, baseline_markets=("XAUUSD", "US30", "BTCUSD"))
+        if self.paused():
+            return {"status": "PAUSED_BY_OWNER"}
+        rep = research_round(ledger, store, source=row[0]["source_text"], candles=candles, tf=p["tf"], symbol=p["symbol"],
+                             provider=p["provider"], now=self.clock(), spread=SPREAD.get(p["symbol"], 0.0),
+                             calendar_version=SESSION_MARKETS.get(p["symbol"]), source_label="cloud-runner")
+        from .research_alerts import from_round
+        from_round(conn, rep, now=self.clock())
+        conn.commit()
+        return {"status": rep.get("status"), "reason": rep.get("reason"), "spread_assumed": SPREAD.get(p["symbol"], 0.0)}
+
+    def h_validate(self, job, conn):
+        from .pine import parse, PineError
+        from .evolution import register_strategy
+        uid = job["params"]["upload_id"]
+        row = self.backend.query("SELECT * FROM lab_uploads WHERE upload_id=?", [uid])
+        if not row or row[0]["status"] != "PENDING_VALIDATION":
+            return {"status": "NOTHING_TO_DO"}
+        u = row[0]
+        if u["language"] != "pine":
+            conn.execute("UPDATE lab_uploads SET status='STORED_NOT_INTERPRETED',reason=? WHERE upload_id=?",
+                         ("only Pine is interpreted; the original is preserved and never executed", uid))
+            conn.commit()
+            return {"status": "STORED_NOT_INTERPRETED"}
+        try:
+            parse(u["source_text"])
+            art = register_strategy(source=u["source_text"], language="pine", symbol=u["symbol"], provider=u["provider"],
+                                    timeframe=u["timeframe_seconds"], settings={})
+        except (PineError, ValueError) as e:
+            conn.execute("UPDATE lab_uploads SET status='REJECTED',reason=? WHERE upload_id=?", (str(e)[:300], uid))
+            conn.commit()
+            return {"status": "REJECTED", "reason": str(e)[:200]}
+        import hashlib
+        conn.execute("INSERT OR IGNORE INTO lab_strategies VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                     (art.artifact_id, art.artifact_id, None, u["filename"], "pine", hashlib.sha256(u["source_text"].encode()).hexdigest(),
+                      u["source_text"], u["symbol"], u["provider"], u["timeframe_seconds"], u["uploaded_at"], u["uploaded_by"]))
+        conn.execute("UPDATE lab_uploads SET status='ACCEPTED',artifact_id=? WHERE upload_id=?", (art.artifact_id, uid))
+        conn.commit()
+        return {"status": "ACCEPTED", "artifact_id": art.artifact_id}
+
+    def h_alerts(self, job, conn):
+        from .lab_outbox import collect_alerts
+        res = collect_alerts(self.backend, self.clock())
+        return res
+
+    def h_paper(self, job, conn):
+        from .research_ledger import ResearchLedger
+        from .evolution_store import EvolutionStore
+        from .pine_paper import PaperWatch
+        from .research_alerts import from_watch
+        if self.paused():
+            return {"status": "PAUSED_BY_OWNER"}
+        aid = job["params"]["artifact_id"]
+        store = EvolutionStore(conn, baseline_markets=("XAUUSD", "US30", "BTCUSD"))
+        ledger = ResearchLedger(conn)
+        manifest = json.loads(store.load(aid).manifest_json)
+        sym, prov, tf = manifest["symbol"], manifest["provider"], manifest["timeframe"]
+        w = self.backend.query("SELECT window_start FROM lab_watch_window WHERE artifact_id=?", [aid])
+        if w:
+            start = w[0]["window_start"]
+        else:
+            latest = load_candles(self.backend, sym, prov, tf, limit=PAPER_WINDOW_BARS)
+            if not latest:
+                return {"status": "NO_DATA"}
+            start = latest[0].ts
+            conn.execute("INSERT OR IGNORE INTO lab_watch_window VALUES (?,?)", (aid, start))
+            conn.commit()
+        rows = self.backend.query("SELECT epoch,open,high,low,close FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? "
+                                  "AND epoch>=? ORDER BY epoch LIMIT ?", [sym, prov, tf, start, MAX_CANDLES])
+        candles = [SimpleNamespace(ts=r["epoch"], open=r["open"], high=r["high"], low=r["low"], close=r["close"]) for r in rows]
+        watch = PaperWatch(conn, ledger, store)
+        now = self.clock()
+        if watch.status(aid) is None:
+            watch.start(aid, candles, now=now, spread=SPREAD.get(sym, 0.0), calendar_version=SESSION_MARKETS.get(sym),
+                        session_market=sym in SESSION_MARKETS)
+        result = watch.step(aid, candles, now=now)
+        from_watch(conn, aid, result, watch.status(aid), now=now)
+        conn.commit()
+        return {"status": result}
+
+    # ---- execution ----------------------------------------------------------------------------------
+    def run_one(self):
+        """Claim and execute one job. Returns the job status string, or None if nothing was runnable."""
+        job = self.queue.claim(self.owner, self.clock())
+        if job is None:
+            return None
+        started = self.clock()
+        conn = FencedConnection(self.backend, job, self.clock)
+        try:
+            fn = self.handlers[job["kind"]]
+            result = fn(job, conn)
+            if self.clock() - started > JOB_TIME_LIMIT:
+                raise TimeoutError("JOB_TIME_LIMIT")
+            self.queue.complete(job, result, self.clock())
+            return "DONE"
+        except StaleFence:
+            return "STALE"  # a newer worker owns this job; write nothing
+        except D1QuotaError:
+            raise
+        except Exception as e:  # bounded retry, then dead-letter
+            conn.rollback()
+            self.queue.fail(job, f"{type(e).__name__}: {e}", self.clock())
+            return "FAILED"
+
+    SOURCE = "github-lab-runner"
+
+    def _day(self, now):
+        import datetime
+        return datetime.datetime.fromtimestamp(now, datetime.timezone.utc).strftime("%Y-%m-%d")
+
+    def load_baseline(self, now):
+        """Rows this runner has already used today (other runs). The budget is per UTC day, not per process."""
+        try:
+            r = self.backend.query("SELECT rows_read+rows_written AS n FROM quorum_read_budget WHERE day=? AND source=?", [self._day(now), self.SOURCE])
+        except Exception:
+            r = []
+        self.queue.baseline = r[0]["n"] if r else 0
+        self._flushed = (self.backend.reads, self.backend.writes)
+        self._day_loaded = self._day(now)
+
+    def flush_usage(self, now):
+        dr, dw = self.backend.reads - self._flushed[0], self.backend.writes - self._flushed[1]
+        if not (dr or dw):
+            return
+        try:
+            self.backend.query(
+                "INSERT INTO quorum_read_budget(day,source,rows_read,rows_written,updated_at) VALUES (?,?,?,?,?) "
+                "ON CONFLICT(day,source) DO UPDATE SET rows_read=rows_read+excluded.rows_read,rows_written=rows_written+excluded.rows_written,updated_at=excluded.updated_at",
+                [self._day(now), self.SOURCE, dr, dw, now])
+            self.queue.baseline += dr + dw
+            self._flushed = (self.backend.reads, self.backend.writes)
+        except Exception:
+            pass
+
+    def loop(self, max_seconds):
+        """Run until max_seconds elapse or the daily D1 budget is reached. Heartbeats go to quorum_workers."""
+        end = self.clock() + max_seconds
+        last_tick = 0
+        stats = {"DONE": 0, "FAILED": 0, "STALE": 0}
+        self.load_baseline(self.clock())
+        last_flush = self.clock()
+        while self.clock() < end:
+            now = self.clock()
+            if self._day(now) != self._day_loaded:
+                self.flush_usage(now)
+                self.load_baseline(now)
+            try:
+                self._beat("RUNNING", now)
+                if now - last_tick >= 3600:
+                    self.tick()
+                    last_tick = now
+                out = self.run_one()
+            except D1QuotaError as e:
+                # Budget reached: stay alive and idle (never exit-and-restart in a tight chain) until the UTC day rolls over.
+                stats["paused"] = str(e)
+                self._beat("PAUSED_BUDGET", self.clock())
+                self.sleep(min(600, max(1, end - self.clock())))
+                continue
+            if out:
+                stats[out] += 1
+            else:
+                self.sleep(min(IDLE_SLEEP, max(1, end - self.clock())))
+            if self.clock() - last_flush >= 900:
+                self.flush_usage(self.clock())
+                last_flush = self.clock()
+        self.flush_usage(self.clock())
+        self._beat("STOPPED", self.clock())
+        return stats
+
+    def _beat(self, status, now):
+        try:
+            self.backend.query(
+                "INSERT INTO quorum_workers(worker_id,worker_type,status,heartbeat_at) VALUES (?,?,?,?) "
+                "ON CONFLICT(worker_id) DO UPDATE SET status=excluded.status,heartbeat_at=excluded.heartbeat_at",
+                ["lab-runner", "research", status, now])
+        except Exception:
+            pass  # a heartbeat failure must never stop research or the collectors
+
+
+def main(argv=None):
+    import os, sys
+    from .d1 import RestD1
+    need = ("CF_ACCOUNT_ID", "CF_D1_DATABASE_ID", "CF_API_TOKEN")
+    if any(not os.environ.get(k) for k in need):
+        print("Missing " + ", ".join(k for k in need if not os.environ.get(k)), file=sys.stderr)
+        return 2
+    minutes = float(os.environ.get("LOOP_MINUTES", "300"))
+    owner = "gha-" + os.environ.get("GITHUB_RUN_ID", "local") + "-" + os.environ.get("GITHUB_RUN_ATTEMPT", "1")
+    d1 = RestD1(os.environ["CF_ACCOUNT_ID"], os.environ["CF_D1_DATABASE_ID"], os.environ["CF_API_TOKEN"])
+    stats = Runner(d1, owner).loop(int(minutes * 60))
+    print(json.dumps(stats))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

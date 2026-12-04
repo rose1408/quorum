@@ -15,7 +15,7 @@ const dayWindow=now=>{const m=minuteOfDay(now,PH);return m>=7*60&&m<12*60;};
 export const RULES = Object.freeze([
   {rule:"xau_fusion",symbol:"XAUUSD",tf:900,sources:["BIQUOTE_AGGREGATE"],warmup:250,minBars:300,window:1500,
     run:c=>{const s=fusionSignals(c);return {s,plan:k=>fusionPlan(c,s,k)};}},
-  {rule:"step_q",symbol:"STEP_INDEX",tf:300,warmup:250,minBars:300,window:1500,
+  {rule:"step_q",symbol:"STEP_INDEX",tf:300,sources:["DERIV_PUBLIC"],warmup:250,minBars:300,window:1500,
     run:c=>{const s=stepQSignals(c);return {s,plan:k=>stepQPlan(c,s,k)};}},
   {rule:"us30_weekly_dip",symbol:"US30",tf:300,sources:["BIQUOTE_AGGREGATE"],warmup:0,minBars:3,window:9000,gate:dipWindow,seed:true,
     run:(c,seed)=>{const s=weeklyDipSignals(c,{},undefined,seed);return {s,plan:k=>weeklyDipPlan(c,s,k),warming:s.dailyCloses<25};}},
@@ -59,6 +59,8 @@ export async function evaluateRules(db,now,rules=RULES){
   for(const r of rules){
     let providers;
     if(r.sources){providers=r.sources.map(provider=>({provider}));}
+    // Every rule names its sources: DISTINCT provider over quorum_candles is not a prefix of the primary key, so it scanned every
+    // stored bar of the symbol (about 2,400 rows for Step Index) on every scheduled run. Kept only as a fallback for unnamed sources.
     else try{providers=(await db.prepare("SELECT DISTINCT provider FROM quorum_candles WHERE symbol=? AND timeframe_seconds=?").bind(r.symbol,r.tf).all()).results;}
     catch{done.push([r.rule,"ERROR"]);continue;}
     for(const {provider} of providers){
