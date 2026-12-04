@@ -98,3 +98,17 @@ Production status: Batch 1 NOT merged or deployed (merge action blocked in this 
 - Local: Node 206 pass, Python 309 pass, system evaluations 17/17.
 - LOCAL success is not LIVE acceptance. Not live-verified: Batch 1 production behaviour (not deployed), session calendars against real post-2026-12-07 data, the lab on real XAUUSD history, TradingView parity of exported Pine.
 - Real trading remains disabled everywhere (`orders_enabled` false, no order routing code; scanner passes).
+
+## Batch 1 production acceptance (2026-12-04)
+
+- Merge commit: f6b9f47 (PR #5, merged manually by owner). Deployed Worker version: b820d11d; code verified to contain the exact `cloud/dist/worker.single.mjs` bundle from f6b9f47.
+- Migration: additive `quorum_read_budget` table, applied; first rows observed.
+- Rollback: redeploy previous Worker version 8c9e56bf from the Cloudflare dashboard; or revert the merge; budget table is additive and can be left or dropped (`DROP TABLE quorum_read_budget`). D1 Time Travel bookmark recorded in the release log above.
+- Live results (checked 2026-12-04 ~12:00 Manila):
+  - `/api/health`: ONLINE, DB CONNECTED, `trading_enabled:false`.
+  - `/api/home` (owner-authenticated session) returns `budget` object: level NORMAL, 8,987 rows read (0.2% of 4M soft budget).
+  - `quorum_read_budget` rows: `worker-scheduled` (11,430 read) and `worker-http` (531 read) present.
+  - Collectors github-deriv and github-news ONLINE; US30/XAUUSD/BTCUSD candles fresh.
+  - Warnings 24h: FEED_STALE 8, COLLECTION_ERROR 5 (pre-deploy window not separated). `worker-news-collector` last FAILED_HTTP_429 (idle, ~2.7h old).
+- NOT yet verified: `github-deriv` / `github-news` budget rows (appear after those collectors next run on main); unauthenticated-request rejection on private routes (not tested from this session); post-activation (2026-12-07) session calendar behaviour with real data.
+- Status: Batch 1 deployed and partially accepted; remaining items stay open.
