@@ -195,3 +195,8 @@ every year but is probably a spread artifact; unverified without bid/ask tick da
 - Stages 4-8 done locally: Pine interpreter and Strategy Evolution Lab, persistent paper watch, local dashboard pages, discovery alerts and daily report, security review. Stage 9 regression and Stage 10 handoff: see docs/AUDIT_LEDGER.md (single completion ledger).
 - Verified locally: 206 node tests, 309 Python tests, 17/17 system evaluations.
 - Commands: `python -m quorum.lab submit|research|watch|report` (see quorum/lab.py).
+
+## 2026-12-04 Batch 1 live; cloud lab integration built (audit branch only)
+- Production: Worker b820d11d (Batch 1, merge f6b9f47). Live checks passed: health, auth redirect, budget meter writing. Cloud lab code below is NOT deployed.
+- Built and tested locally on audit/full-repair-2026-12: D1 adapter and fenced job queue, GitHub Actions research runner (workflow added, not yet on main), Pine arrays/loops/request.security, candle and TradingView import with parity workflow, Worker `/lab` routes and page, notification outbox. See docs/AUDIT_LEDGER.md Stage 11 for the implemented / tested / CI / deployed / live table.
+- Blocked on owner: Premium Fusion v1.05 source, a TradingView trade export plus matching candles, Access service token for the automations, authorisation to merge/deploy, and applying `cloud/lab-schema.sql`.

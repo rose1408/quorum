@@ -67,3 +67,9 @@ Added USTEC, DE30, BTCUSD to collection, research and the home dashboard; see PR
 
 ## Update 2026-12-04 (audit branch)
 Read docs/AUDIT_LEDGER.md first; it is the single completion ledger. Order of next actions: (1) owner merges PR #5 or allows the merge, then deploy `cloud/dist/worker.single.mjs` from the merge commit and verify (steps in docs/RELEASE_BATCH1.md); (2) after 2026-12-07 00:00 UTC watch real XAUUSD/US30 weekend data for MISSING or MISMATCH gaps before claiming Stage 3 live acceptance; (3) run the lab on real XAUUSD candles (`python -m quorum.lab research`), compare any exported Pine in TradingView trade by trade; (4) schedule `python -m quorum.lab watch` for any STRESS_TESTED candidate; (5) separate authorization needed to deploy Stages 3-8. Rules unchanged: advisory only, real trading disabled, Step Index paused, USTEC/DE30 retired.
+
+## Update 2026-12-04 (cloud lab)
+- Architecture: GitHub Actions runner (`python -m quorum.lab_runner`, `.github/workflows/lab-runner.yml`) + D1 as the single research store. Decision record: docs/CLOUD_LAB_ARCHITECTURE.md. Worker routes in `cloud/lab.mjs` (`/lab`, `/api/lab/*`), shared tables in `cloud/lab-schema.sql`.
+- To go live (each needs owner authorisation): merge audit branch, apply lab-schema.sql to D1 (additive), deploy Worker bundle (`cloud/dist/worker.single.mjs`), let `lab-runner.yml` start from main, create an Access service token and set `QUORUM_AUTOMATION_CLIENT_ID`, then send a test notification from /lab and confirm it actually arrives.
+- Never claim: TradingView parity (needs real export), delivery (needs a received test), live acceptance of the session calendar (needs post-2026-12-07 data).
+- Rollback for this work: nothing is deployed; deleting the branch or not merging leaves production untouched.

@@ -112,3 +112,28 @@ Production status: Batch 1 NOT merged or deployed (merge action blocked in this 
   - Warnings 24h: FEED_STALE 8, COLLECTION_ERROR 5 (pre-deploy window not separated). `worker-news-collector` last FAILED_HTTP_429 (idle, ~2.7h old).
 - NOT yet verified: `github-deriv` / `github-news` budget rows (appear after those collectors next run on main); unauthenticated-request rejection on private routes (not tested from this session); post-activation (2026-12-07) session calendar behaviour with real data.
 - Status: Batch 1 deployed and partially accepted; remaining items stay open.
+
+### Batch 1 acceptance addendum (2026-12-04, later)
+- `quorum_read_budget` now has `github-deriv` (5,635 read / 334 written), `worker-http` and `worker-scheduled` rows. There is **no** `github-news` row, by design: the standalone news workflow's cron never fires in this repo (its last run was 2026-12-03 21:10 UTC and failed) and the calendar is fetched by the Step Index collector loop every 15 minutes (counted under `github-deriv`). The Worker fallback only runs when the GitHub heartbeat is >20 min stale, so there is one real fetcher, not two. Upserts are keyed, so an overlap could not duplicate rows.
+- Worker news 429: the fallback re-tried the rate-limited public feed with no backoff. Fixed in the audit branch (1-hour backoff, test `news-cycle.test.mjs`); **not deployed** (needs separate authorisation).
+- Unauthenticated requests (no credentials, every private route, POST, an unknown path and `/api/health`) are all redirected to the Cloudflare Access login from the browser. This proves the Access layer; the Worker's own JWT check is covered by `auth.test.mjs` and was not exercised live.
+- Finding: `worker-scheduled` read about 674,000 rows in roughly 4 hours (about 170,000/hour, i.e. about 4M/day if sustained). The meter and shedding exist for this; level was NORMAL (17%) at the time. The dominant reader has not been profiled (the meter is per source, not per query). Follow-up before the budget is relied upon.
+- Calendar acceptance stays pending until the session-aware code is deployed and genuine post-activation (2026-12-07) data exists.
+
+## Stage 11: cloud integration of the Strategy Evolution Lab (2026-12-04)
+Status vocabulary: Implemented = code exists; Locally tested = tests pass here; CI verified = GitHub CI green on the pushed commit; Deployed = running in production; Live verified = observed working in production; Externally blocked = needs something only the owner can provide.
+
+| Capability | Implemented | Locally tested | CI verified | Deployed | Live verified | Externally blocked / notes |
+|---|---|---|---|---|---|---|
+| D1 adapter, atomic batches (`quorum/d1.py`) | yes | yes (ledger + paper suites re-run through it) | see CI below | no | partly: multi-statement request is atomic on the real D1 (probe tables, dropped) | |
+| Job queue: idempotent keys, leases, renewal, fencing tokens, dead-letter | yes | yes | see CI | no | partly: fence guard rolls back a stale batch on the real D1 (probe) | |
+| GitHub Actions runner `lab-runner.yml`, cross-chain restart | yes | runner logic yes; workflow YAML parsed only | no | no (workflows only run from `main`) | no | Actions limits: job max 6 h (loop is 290 min), public repo, concurrency group, GITHUB_TOKEN 1,000 requests/h |
+| Runner cycle: validate upload, research, paper start/step, alert collection, quality reports, pause | yes | yes, end-to-end on synthetic candles | see CI | no | no | no uploaded real strategy has run |
+| Pine: arrays, bounded for-loops, `request.security` (closed HTF bars, safe `lookahead_on` idiom), `var`, session logic | yes | yes, against independent re-implementations | see CI | no | no | **TradingView parity NOT verified**; HTF day alignment is UTC, TradingView's differs for session markets |
+| Candle/trade-list import, hashes, chunked D1 dataset store, parity workflow | yes | yes | see CI | no | no | needs a real TradingView export and the matching candles |
+| Worker routes and `/lab` page, authenticated writes with nonce, same-origin, size limits | yes | yes (10 node tests) | see CI | no | no | deploy needs separate authorisation; `cloud/lab-schema.sql` must be applied first |
+| Notification outbox, dedupe, cooldown, retry, dead-letter | yes | yes | see CI | no | no | delivery channel is the owner's automations; automation auth needs an Access service token and `QUORUM_AUTOMATION_CLIENT_ID`; **no notification has been received** |
+| XAUUSD Premium Fusion v1.05 Pine | no | no | no | no | no | source not supplied; not reconstructed |
+| Real historical candle import (MT5/TradingView exports) | importer only | synthetic only | | | | owner must supply the files |
+
+Known limits: the paper watch re-reads its candle window each step (up to 30,000 bars every 4 hours per watch), so the runner's own daily budget (1M rows) allows about two watches; `PaperWatch` was corrected to hash only bars closed at the freeze (a bar that opened exactly at the freeze was being counted as history). Dashboard data quality gaps are reported raw (unclassified), the session calendar is not applied in Python.

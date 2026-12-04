@@ -41,7 +41,7 @@ class UploadTests(unittest.TestCase):
         self.addCleanup(db.close)
         store = EvolutionStore(db)
         ok = submit(store, "a.pine", SRC.encode(), symbol="XAUUSD", provider="P", timeframe=300)
-        bad = submit(store, "b.pine", b'//@version=5\nstrategy("x")\na = array.new_float()\n', symbol="XAUUSD", provider="P", timeframe=300)
+        bad = submit(store, "b.pine", b'//@version=5\nstrategy("x")\na = matrix.new<float>(2, 2)\n', symbol="XAUUSD", provider="P", timeframe=300)
         self.assertEqual(ok["status"], "READY_FOR_RESEARCH")
         self.assertEqual(bad["status"], "UNSUPPORTED")
         self.assertEqual(store.load(ok["artifact"]).manifest_json.count("len = input.int(10"), 1)
