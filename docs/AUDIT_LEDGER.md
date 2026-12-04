@@ -92,3 +92,9 @@ Stage 6 dashboard: read-only pages "Strategy Evolution Lab" and "Discovery Alert
 Stage 7 alerts: `quorum/research_alerts.py` (three kinds, deduplicated, append-only, daily report). Alerts are recorded locally; no push or email delivery exists yet.
 Tests: Python 304+ pass, 17/17 evaluations; Node 206 pass.
 Production status: Batch 1 NOT merged or deployed (merge action blocked in this session). Stages 3-8 NOT deployed and need separate authorization.
+
+## Stage 9 regression and acceptance (2026-12-04)
+- Audit branch commit 7ae2cba: CI green on Quorum tests (Python 3.10 and 3.12 on Ubuntu and Windows), cloud unit tests, narrow security checks. An earlier commit failed on Windows only (a test left a SQLite file open during temp-folder cleanup); fixed in the test, no product change.
+- Local: Node 206 pass, Python 309 pass, system evaluations 17/17.
+- LOCAL success is not LIVE acceptance. Not live-verified: Batch 1 production behaviour (not deployed), session calendars against real post-2026-12-07 data, the lab on real XAUUSD history, TradingView parity of exported Pine.
+- Real trading remains disabled everywhere (`orders_enabled` false, no order routing code; scanner passes).
