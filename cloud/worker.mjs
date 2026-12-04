@@ -464,27 +464,35 @@ export async function collectArchive(env,now){
  if(Math.floor(now/60)%15!==7)return null;
  const db=env.RESEARCH_DB,gate=await db.prepare("SELECT * FROM quorum_provider_gateway WHERE provider=?").bind(ALT).first();
  if(!gate||gate.status!=="CLOSED"||gate.next_probe_at>now||gate.lease_until>now)return null;
- const candidates=(await db.prepare("SELECT m.symbol,m.timeframe_seconds,c.last_success_at,c.status FROM quorum_markets m LEFT JOIN quorum_collectors c ON c.symbol=m.symbol AND c.provider=m.provider AND c.timeframe_seconds=m.timeframe_seconds WHERE m.enabled=1 AND m.provider=? ORDER BY m.symbol,m.timeframe_seconds").bind(ALT).all()).results;
- if(!candidates.length||candidates.some(m=>m.status!=="ONLINE"||now-(m.last_success_at??0)>240))return null;
- const slot=Math.floor(now/900),m=candidates[slot%candidates.length],round=Math.floor(slot/candidates.length),key=[m.symbol,ALT,m.timeframe_seconds],tf=key[2];
- const checkpoint=await db.prepare("SELECT * FROM quorum_v12_history WHERE symbol=? AND provider=? AND timeframe_seconds=?").bind(...key).first();
- // Gap repair is independent of archive progress: once the archive reaches its boundary, repair must still run. A boundary stream scans
- // a seven day window at most once every six hours (about 2,000 rows), a progressing stream keeps the cheap two day window.
- const atBoundary=!!checkpoint&&["ARCHIVE_BOUNDARY_UNVERIFIED","TARGET_SEARCH_LIMIT_REACHED","HISTORY_REVIEW_REQUIRED"].includes(checkpoint.status);
- if(atBoundary&&round%6!==0)return null;   // each market gets its seven day scan once every six rounds, whatever the market count
+ // Rotation is derived from persistent state, never from a stream count or the clock: the due stream whose last history activity
+// (archive page, repair attempt or "nothing to repair" marker) is oldest goes next, so enabling, disabling, restarts and a
+// failing provider cannot starve a stream. Boundary streams are due at most once per six hours (one marker row each).
+ const states=(await db.prepare("SELECT m.symbol,m.timeframe_seconds,c.last_success_at,c.status,h.status hs,h.updated_at hu,(SELECT MAX(r.attempted_at) FROM quorum_v12_repairs r WHERE r.symbol=m.symbol AND r.provider=m.provider AND r.timeframe_seconds=m.timeframe_seconds) ra,(SELECT MAX(r.attempted_at) FROM quorum_v12_repairs r WHERE r.symbol=m.symbol AND r.provider=m.provider AND r.timeframe_seconds=m.timeframe_seconds AND r.from_epoch=0) scan FROM quorum_markets m LEFT JOIN quorum_collectors c ON c.symbol=m.symbol AND c.provider=m.provider AND c.timeframe_seconds=m.timeframe_seconds LEFT JOIN quorum_v12_history h ON h.symbol=m.symbol AND h.provider=m.provider AND h.timeframe_seconds=m.timeframe_seconds WHERE m.enabled=1 AND m.provider=?").bind(ALT).all()).results;
+ // History must never replace live collection: it only runs while every enabled stream has a fresh successful poll.
+ if(!states.length||states.some(m=>m.status!=="ONLINE"||now-(m.last_success_at??0)>240))return null;
+ const BOUNDARY=["ARCHIVE_BOUNDARY_UNVERIFIED","TARGET_SEARCH_LIMIT_REACHED","HISTORY_REVIEW_REQUIRED"];
+ const due=states.map(m=>({...m,boundary:BOUNDARY.includes(m.hs),last:Math.max(m.hu??0,m.ra??0)})).filter(m=>!m.boundary||now-(m.scan??0)>=6*3600)
+  .sort((x,y)=>x.last-y.last||(x.symbol<y.symbol?-1:x.symbol>y.symbol?1:x.timeframe_seconds-y.timeframe_seconds));
+ if(!due.length)return null;
+ const m=due[0],key=[m.symbol,ALT,m.timeframe_seconds],tf=key[2];
+ const checkpoint=m.hs?await db.prepare("SELECT * FROM quorum_v12_history WHERE symbol=? AND provider=? AND timeframe_seconds=?").bind(...key).first():null;
+ const atBoundary=m.boundary;
+ // A selected stream with nothing to do records that, so rotation moves on instead of re-selecting it every slot.
+ const idle=async()=>{await db.prepare("INSERT INTO quorum_v12_repairs(symbol,provider,timeframe_seconds,from_epoch,end_epoch,attempted_at,status,inserted) VALUES (?,?,?,0,0,?,'GAP_SCAN_NO_ACTION',0) ON CONFLICT(symbol,provider,timeframe_seconds,from_epoch,end_epoch) DO UPDATE SET attempted_at=excluded.attempted_at").bind(...key,now).run();return null;};
  const oldest=(await db.prepare("SELECT MIN(epoch) oldest FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=?").bind(...key).first())?.oldest;
- if(!oldest)return null;
- const lookback=atBoundary?7*86400:2*86400;
- const recent=(await db.prepare("SELECT epoch FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? AND epoch>=? ORDER BY epoch ASC LIMIT ?").bind(...key,now-lookback,atBoundary?2200:600).all()).results;
+ if(!oldest)return idle();
+ // A seven day scan is due for every stream once per six hours (and always for boundary streams); in between a progressing stream only checks two days.
+ const deep=atBoundary||now-(m.scan??0)>=6*3600,lookback=deep?7*86400:2*86400;
+ const recent=(await db.prepare("SELECT epoch FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? AND epoch>=? ORDER BY epoch ASC LIMIT ?").bind(...key,now-lookback,deep?2200:600).all()).results;
  // Targeting uses the session calendar even before its 2026-12-07 research activation: it only avoids asking for bars that cannot exist.
  const holes=Accept.gapRanges(recent,tf,now,calendarFor(key[0],key[1]),lookback);
  // A stored page is re-checked after six hours; an empty answer from the provider is re-asked at most once a day.
  const tried=holes.length?new Set((await db.prepare("SELECT from_epoch,status,attempted_at FROM quorum_v12_repairs WHERE symbol=? AND provider=? AND timeframe_seconds=? AND attempted_at>?").bind(...key,now-86400).all()).results.filter(r=>now-r.attempted_at<(String(r.status).includes("EMPTY")?86400:21600)).map(r=>r.from_epoch)):new Set();
  const gap=holes.find(h=>!tried.has(h.from))??null;
  const repairing=!!gap;
- if(atBoundary&&!repairing)return null;
+ if(!repairing&&deep){const r=await idle();if(atBoundary)return r;}   // a clean deep scan is remembered for six hours; a progressing stream still archives below
  const range=repairing?gap:archiveRange(now,oldest,checkpoint,tf);
- if(!range)return null;
+ if(!range)return idle();
  const claim=await db.prepare("UPDATE quorum_provider_gateway SET lease_until=? WHERE provider=? AND next_probe_at<=? AND lease_until<=?").bind(now+90,ALT,now,now).run();
  if(claim.meta?.changes!==1)return null;
  const save=(end,status,pages,empties)=>db.prepare("INSERT INTO quorum_v12_history(symbol,provider,timeframe_seconds,next_end,status,updated_at,pages,empty_pages) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(symbol,provider,timeframe_seconds) DO UPDATE SET next_end=excluded.next_end,status=excluded.status,updated_at=excluded.updated_at,pages=excluded.pages,empty_pages=excluded.empty_pages").bind(...key,end,status,now,pages,empties);
