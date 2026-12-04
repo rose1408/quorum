@@ -203,3 +203,6 @@ every year but is probably a spread artifact; unverified without bid/ask tick da
 
 ## D1 consumption (2026-12-04)
 Root cause of the ~4M rows/day: a Step Index `SELECT DISTINCT provider` over `quorum_candles` ran every scheduled minute (2,372 rows). Fixed in the audit branch; per-statement profiling (`quorum_query_profile`) added. Live confirmation pending deployment. See AUDIT_LEDGER Stage 12.
+
+## Rollout 2026-12-04
+PR #4 merged (`e6c7106`), schema applied, Worker `71eb4c17` live, lab runner running on GitHub Actions. Rollback: Worker version `b820d11d`; Time Travel bookmark `00000023-00000e8a-00005137-e0908f931bad58fde75bbdd82d90e704`. The application is NOT complete: no real strategy or history is loaded, and notification delivery is unverified. See AUDIT_LEDGER Stage 13.

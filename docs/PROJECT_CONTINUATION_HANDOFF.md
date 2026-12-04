@@ -77,3 +77,7 @@ Read docs/AUDIT_LEDGER.md first; it is the single completion ledger. Order of ne
 ## D1 profiling and Access token (2026-12-04)
 - Read the profile with `SELECT sig,calls,rows_read FROM quorum_query_profile WHERE day=date('now') ORDER BY rows_read DESC LIMIT 12` after the new Worker is live.
 - Service token setup: docs/ACCESS_SERVICE_TOKEN.md. Existing Quorum Discovery Alerts / Daily Research Report automations are not visible from the cloud session; they need the token and the contract in that file.
+
+## After the 2026-12-04 rollout
+- Live: Worker `71eb4c17`, lab tables, `lab-runner.yml` on main (restart chain proven). Check `/api/lab/overview` and `quorum_query_profile` for read cost; confirm a full UTC day in the Cloudflare D1 metrics.
+- Waiting on the owner: Access service token (docs/ACCESS_SERVICE_TOKEN.md), Premium Fusion v1.05 source, TradingView trade export + matching candles, real candle files. Then: upload at `/lab`, import candles, parity report, research, prospective paper.
