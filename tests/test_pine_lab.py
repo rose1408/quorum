@@ -129,7 +129,7 @@ class LabTests(unittest.TestCase):
 
     def test_unsupported_upload_is_reported_not_researched(self):
         _, L, S = fresh(self)
-        rep = research_round(L, S, source='//@version=5\nstrategy("x")\na = array.new_float()\n', candles=walk(1), tf=300,
+        rep = research_round(L, S, source='//@version=5\nstrategy("x")\na = matrix.new<float>(2, 2)\n', candles=walk(1), tf=300,
                              symbol="XAUUSD", provider="P", now=1, spread=0.1)
         self.assertEqual(rep["status"], "UNSUPPORTED")
         self.assertEqual(L.summary()["experiments"], 0)

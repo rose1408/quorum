@@ -143,6 +143,8 @@ def _and_condition(program, extra_for_side, hoists):
 
 
 def _check(program):
+    if not program:
+        return None
     try:
         text = to_pine(program)
         again, info = parse(text)
