@@ -9,7 +9,7 @@ export async function homeData(db,now,strategies,advisory){
   const q=async(sql,...p)=>{try{return (await db.prepare(sql).bind(...p).all()).results??[];}catch{return [];}};
   const markets=[];
   for(const [symbol,label,provider,tf] of MARKETS){
-    const s=(await q("SELECT MIN(epoch) AS first,MAX(epoch) AS last FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=?",symbol,provider,tf))[0]??{};
+    const s=(await q("SELECT (SELECT MIN(epoch) FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=?) AS first,(SELECT MAX(epoch) FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=?) AS last",symbol,provider,tf,symbol,provider,tf))[0]??{};
     const px=(await q("SELECT close FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? ORDER BY epoch DESC LIMIT 1",symbol,provider,tf))[0];
     const adv=(advisory?.markets??[]).find(m=>m.symbol===symbol);
     const live=(adv?.live??[]).find(l=>l.timeframe_seconds===tf&&l.status==="OK")??(adv?.live??[]).find(l=>l.status==="OK")??null;

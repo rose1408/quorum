@@ -185,7 +185,15 @@ export async function fillFredActuals(query,now,fetcher){
 export async function run({query,now=Math.floor(Date.now()/1000),fetcher=globalThis.fetch,workerId=DEFAULT_WORKER}){
   const beat=status=>query("INSERT INTO quorum_workers(worker_id,worker_type,status,heartbeat_at) VALUES (?,?,?,?) ON CONFLICT(worker_id) DO UPDATE SET status=excluded.status,heartbeat_at=excluded.heartbeat_at",[workerId,"collector",status,now]);
   const {events,errors}=await fetchFeeds(fetcher);
-  if(events.length)await storeEvents(query,events,now);
+  if(events.length){
+    try{await storeEvents(query,events,now);}
+    catch(e){
+      // Record the failure with a safe status and diagnostics instead of an unexplained crash. Heartbeat may itself fail (same D1 outage).
+      const code=String(e?.message??"").replace(/[^A-Za-z0-9_]/g,"").slice(0,48)||"STORE_FAILED";
+      try{await beat("FAILED_"+code);}catch{}
+      return {ok:false,status:"FAILED_"+code,events:events.length,actuals:{filled:0,checked:0},errors,detail:e?.detail??null,d1Status:e?.status??null,d1Code:e?.code??null};
+    }
+  }
   let actuals={filled:0,checked:0},actualError=null;
   const clean=e=>String(e?.message??"").replace(/[^A-Za-z0-9_]/g,"").slice(0,48)||"ACTUALS_FAILED";
   try{actuals=await fillActuals(query,now,fetcher);}catch(e){actualError=clean(e);}

@@ -93,3 +93,23 @@ test("fills FRED actuals once per hour window and never overwrites",async()=>{
   assert.match(upd[0],/actual_text IS NULL/);assert.equal(upd[1][0],"192K");
   assert.deepEqual(await fillFredActuals(query,T("2026-12-03T16:30:00Z"),fetcher),{filled:0,checked:0});
 });
+
+import {d1Client,d1Failure} from "./deriv-collector.mjs";
+test("D1 failures keep a bounded, redacted diagnostic and classify the free-tier quota",async()=>{
+  const long="x".repeat(400),tokenish="a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0";
+  const quota=d1Client({accountId:"a",databaseId:"d",token:"SECRET"},async()=>({ok:false,status:400,json:async()=>({success:false,errors:[{code:7500,message:"Your account has exceeded D1's free tier daily row read limit. Upgrade to a paid plan or wait until tomorrow (midnight UTC)."}]})}));
+  await assert.rejects(quota("SELECT 1"),e=>e.message==="D1_QUOTA_EXCEEDED"&&e.status===400&&e.code===7500&&/free tier/.test(e.detail));
+  const other=d1Client({accountId:"a",databaseId:"d",token:"SECRET"},async()=>({ok:false,status:400,json:async()=>({success:false,errors:[{code:7400,message:`bad SQL near SECRET ${tokenish} ${long}`}]})}));
+  await assert.rejects(other("SELECT 1"),e=>e.message==="D1_HTTP_400"&&!e.detail.includes("SECRET")&&!e.detail.includes(tokenish)&&e.detail.length<=200);
+  assert.equal(d1Failure(500,null).detail,null);
+});
+
+test("a failing store is reported as a failed run with a safe status instead of a crash",async()=>{
+  const calls=[];
+  const query=async(sql,params)=>{calls.push(sql);if(/INSERT INTO quorum_news_events/.test(sql)){throw d1Failure(400,{errors:[{code:7500,message:"exceeded D1's free tier daily row read limit"}]});}return [];};
+  const r=await run({query,now:rel-60,fetcher:async url=>url.includes("nextweek")?{ok:false,status:404}:{ok:true,json:async()=>[nfp]}});
+  assert.equal(r.ok,false);assert.equal(r.status,"FAILED_D1_QUOTA_EXCEEDED");assert.equal(r.d1Code,7500);
+  assert.ok(calls.some(s=>/INSERT INTO quorum_workers/.test(s)),"heartbeat records the failure");
+  const dead=await run({query:async()=>{throw d1Failure(400,null);},now:rel-60,fetcher:async url=>url.includes("nextweek")?{ok:false,status:404}:{ok:true,json:async()=>[nfp]}});
+  assert.equal(dead.status,"FAILED_D1_HTTP_400");
+});

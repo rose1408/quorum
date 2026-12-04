@@ -6,12 +6,26 @@ import {derivRequest,parseDeriv,missingClosedBars} from "../worker.mjs";
 
 const SYMBOL="STEP_INDEX",PAIR="stpRNG",PROVIDER="DERIV_PUBLIC",TF=300,WORKER_ID="github-deriv-collector";
 
+// Bounded, sanitized D1 failure. The message stays a short token (D1_HTTP_<status>, or D1_QUOTA_EXCEEDED for the free-tier
+// read/write limit) so heartbeats and logs stay safe; the first API error code/message goes in .detail, with the token and
+// anything long or secret-looking removed. SQL text and bound parameters are never included.
+export function d1Failure(status,body,token=""){
+  const first=Array.isArray(body?.errors)?body.errors[0]:null;
+  let text=String(first?.message??"").replace(/\s+/g," ");
+  if(token)text=text.split(token).join("[redacted]");
+  text=text.replace(/\b[A-Za-z0-9_-]{32,}\b/g,"[redacted]").slice(0,200);
+  const quota=/exceeded[^.]*\b(free tier|daily)[^.]*limit|row (read|written?) limit|rows? (read|written) limit/i.test(text);
+  const error=Error(quota?"D1_QUOTA_EXCEEDED":"D1_HTTP_"+status);
+  error.status=status;error.code=Number.isFinite(first?.code)?first.code:null;error.detail=text||null;
+  return error;
+}
+
 export function d1Client({accountId,databaseId,token},fetcher=globalThis.fetch){
   return async function query(sql,params=[]){
     const r=await fetcher(`https://api.cloudflare.com/client/v4/accounts/${accountId}/d1/database/${databaseId}/query`,
       {method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify({sql,params})});
     const body=await r.json().catch(()=>null);
-    if(!r.ok||!body?.success)throw Error("D1_HTTP_"+r.status);
+    if(!r.ok||!body?.success)throw d1Failure(r.status,body,token);
     return body.result?.[0]?.results??[];
   };
 }
@@ -50,7 +64,7 @@ export async function loop({query,minutes,now=()=>Math.floor(Date.now()/1000),sl
   const deadline=now()+minutes*60;let n=0;
   for(;;){
     const t=now();
-    try{log(JSON.stringify({t,deriv:await run({query,now:t,...(request?{request}:{})})}));}catch(e){log(JSON.stringify({t,deriv_error:String(e?.message??"").replace(/[^A-Za-z0-9_ ]/g,"").slice(0,60)}));}
+    try{log(JSON.stringify({t,deriv:await run({query,now:t,...(request?{request}:{})})}));}catch(e){log(JSON.stringify({t,deriv_error:String(e?.message??"").replace(/[^A-Za-z0-9_ ]/g,"").slice(0,60),...(e?.detail?{detail:e.detail}:{})}));}
     if(newsRun&&n%3===0){try{log(JSON.stringify({t,news:await newsRun({query,now:t})}));}catch(e){log(JSON.stringify({t,news_error:String(e?.message??"").replace(/[^A-Za-z0-9_ ]/g,"").slice(0,60)}));}}
     n++;
     const next=(Math.floor(now()/300)+1)*300+25; // 25 s after the bar closes so the provider has published it

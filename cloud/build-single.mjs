@@ -15,6 +15,8 @@ const stratBlock="// ---- inlined from strategies.mjs ----\n"+strip(rd("./strate
 const homeBlock="// ---- inlined from home.mjs ----\n"+strip(rd("./home.mjs"))+"\n";
 const inlined=parts.map(n=>"// ---- inlined from "+n+".mjs ----\n"+strip(rd("./"+n+".mjs"))).join("\n")+"\n"+newsBlock+advBlock+stratBlock+homeBlock;
 lines.splice(last+1,0,inlined);
-mkdirSync(new URL("./dist/",import.meta.url),{recursive:true});
-writeFileSync(new URL("./dist/worker.single.mjs",import.meta.url),lines.join("\n"));
+const out=process.env.QUORUM_BUNDLE_OUT; // tests build to a temp path to compare against the committed artifact
+if(out)writeFileSync(out,lines.join("\n"));
+else{mkdirSync(new URL("./dist/",import.meta.url),{recursive:true});
+writeFileSync(new URL("./dist/worker.single.mjs",import.meta.url),lines.join("\n"));}
 console.log("ok");
