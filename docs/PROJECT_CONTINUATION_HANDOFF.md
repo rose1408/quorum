@@ -73,3 +73,7 @@ Read docs/AUDIT_LEDGER.md first; it is the single completion ledger. Order of ne
 - To go live (each needs owner authorisation): merge audit branch, apply lab-schema.sql to D1 (additive), deploy Worker bundle (`cloud/dist/worker.single.mjs`), let `lab-runner.yml` start from main, create an Access service token and set `QUORUM_AUTOMATION_CLIENT_ID`, then send a test notification from /lab and confirm it actually arrives.
 - Never claim: TradingView parity (needs real export), delivery (needs a received test), live acceptance of the session calendar (needs post-2026-12-07 data).
 - Rollback for this work: nothing is deployed; deleting the branch or not merging leaves production untouched.
+
+## D1 profiling and Access token (2026-12-04)
+- Read the profile with `SELECT sig,calls,rows_read FROM quorum_query_profile WHERE day=date('now') ORDER BY rows_read DESC LIMIT 12` after the new Worker is live.
+- Service token setup: docs/ACCESS_SERVICE_TOKEN.md. Existing Quorum Discovery Alerts / Daily Research Report automations are not visible from the cloud session; they need the token and the contract in that file.

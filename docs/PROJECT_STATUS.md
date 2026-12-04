@@ -200,3 +200,6 @@ every year but is probably a spread artifact; unverified without bid/ask tick da
 - Production: Worker b820d11d (Batch 1, merge f6b9f47). Live checks passed: health, auth redirect, budget meter writing. Cloud lab code below is NOT deployed.
 - Built and tested locally on audit/full-repair-2026-12: D1 adapter and fenced job queue, GitHub Actions research runner (workflow added, not yet on main), Pine arrays/loops/request.security, candle and TradingView import with parity workflow, Worker `/lab` routes and page, notification outbox. See docs/AUDIT_LEDGER.md Stage 11 for the implemented / tested / CI / deployed / live table.
 - Blocked on owner: Premium Fusion v1.05 source, a TradingView trade export plus matching candles, Access service token for the automations, authorisation to merge/deploy, and applying `cloud/lab-schema.sql`.
+
+## D1 consumption (2026-12-04)
+Root cause of the ~4M rows/day: a Step Index `SELECT DISTINCT provider` over `quorum_candles` ran every scheduled minute (2,372 rows). Fixed in the audit branch; per-statement profiling (`quorum_query_profile`) added. Live confirmation pending deployment. See AUDIT_LEDGER Stage 12.
