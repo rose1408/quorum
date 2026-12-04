@@ -116,11 +116,13 @@ class PaperTests(unittest.TestCase):
             db.commit()
             db.close()
             db2 = sqlite3.connect(path)
-            self.addCleanup(db2.close)
-            w2 = PaperWatch(db2, ResearchLedger(db2), EvolutionStore(db2))
-            self.assertEqual(w2.status(cid), before)
-            w2.step(cid, self.data, now=self.data[-1].ts + 300)
-            self.assertGreaterEqual(w2.status(cid)["trades"], before["trades"])
+            try:
+                w2 = PaperWatch(db2, ResearchLedger(db2), EvolutionStore(db2))
+                self.assertEqual(w2.status(cid), before)
+                w2.step(cid, self.data, now=self.data[-1].ts + 300)
+                self.assertGreaterEqual(w2.status(cid)["trades"], before["trades"])
+            finally:
+                db2.close()
 
     def test_prospective_trades_are_append_only(self):
         db, L, S, cid = passed_candidate(self, self.data[:self.cut])
