@@ -19,10 +19,6 @@ export const RULES = Object.freeze([
     run:c=>{const s=stepQSignals(c);return {s,plan:k=>stepQPlan(c,s,k)};}},
   {rule:"us30_weekly_dip",symbol:"US30",tf:300,sources:["BIQUOTE_AGGREGATE"],warmup:0,minBars:3,window:9000,gate:dipWindow,seed:true,
     run:(c,seed)=>{const s=weeklyDipSignals(c,{},undefined,seed);return {s,plan:k=>weeklyDipPlan(c,s,k),warming:s.dailyCloses<25};}},
-  {rule:"ustec_weekly_dip",symbol:"USTEC",tf:300,sources:["BIQUOTE_AGGREGATE"],warmup:0,minBars:3,window:9000,gate:dipWindow,seed:true,
-    run:(c,seed)=>{const s=weeklyDipSignals(c,{maDays:9},undefined,seed);return {s,plan:k=>weeklyDipPlan(c,s,k),warming:s.dailyCloses<9};}},
-  {rule:"de30_weekly_dip",symbol:"DE30",tf:300,sources:["BIQUOTE_AGGREGATE"],warmup:0,minBars:3,window:9000,gate:dipWindowDE,seed:true,
-    run:(c,seed)=>{const s=weeklyDipSignals(c,{maDays:40,startMinute:15*60+4},undefined,seed);return {s,plan:k=>weeklyDipPlan(c,s,k),warming:s.dailyCloses<40};}},
   {rule:"us30_all_day_long",symbol:"US30",tf:300,sources:["BIQUOTE_AGGREGATE"],warmup:1,minBars:3,window:60,gate:dayWindow,
     run:c=>{const s=allDayLongSignals(c);return {s,plan:k=>allDayLongPlan(c,s,k)};}},
 ]);

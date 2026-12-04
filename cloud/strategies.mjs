@@ -66,9 +66,7 @@ if exitDue and strategy.position_size > 0
 `;
 
 const dipPine=(sym,ma,startMin)=>PINE_DIP.replaceAll("US30",sym).replace("input.int(25,","input.int("+ma+",").replace("mn >= 7 * 60 + 4","mn >= "+startMin).replace("5 minute "+sym+" chart","5 minute "+sym+" chart (Monday window opens at the minute shown in the script)");
-export const PINE={us30_weekly_dip:{file:"quorum-us30-monday-dip.pine",text:PINE_DIP},us30_all_day_long:{file:"quorum-us30-all-day-long.pine",text:PINE_ALLDAY},
-  ustec_weekly_dip:{file:"quorum-ustec-monday-dip.pine",text:dipPine("USTEC",9,"7 * 60 + 4")},
-  de30_weekly_dip:{file:"quorum-de30-monday-dip.pine",text:dipPine("DE30",40,"15 * 60 + 4")}};
+export const PINE={us30_weekly_dip:{file:"quorum-us30-monday-dip.pine",text:PINE_DIP},us30_all_day_long:{file:"quorum-us30-all-day-long.pine",text:PINE_ALLDAY}};
 
 const DEMO_STEPS=(sym,extra)=>[
   `Open a demo account on Exness and find the symbol (usually "${sym}"). Use the smallest lot your broker allows (shown in the symbol specification) while testing.`,
@@ -118,20 +116,6 @@ export const STRATEGIES=[
    rules:{entry:"After the first 15-minute bar of NFP or FOMC, continue or fade it.",stop:"Per variant.",exit:"Per variant.",size:"0.01 lot (1 ounce).",clock:"Release times come from the economic calendar Quorum collects."},
    evidence:["gold_news","news_pipeline"],pine:null,demo:["Nothing to run. Quorum keeps collecting consensus and actual figures so this can be retested when more releases are stored."],
    caveats:["FOMC samples are tiny and flip sign."]},
-  {id:"ustec_weekly_dip",market:"USTEC",name:"Monday-to-Wednesday dip (SellOnWednesday)",ruleId:"ustec_weekly_dip",status:"CANDIDATE",
-   verdict:"Your SellOnWednesday rule on Nasdaq 100: +0.57% per trade after assumed costs on 8 years (172 trades, t 2.5), positive in all three periods. Buying every Monday with no average filter also did well, so the Monday-to-Wednesday window matters more than the dip. Needs a live record before anyone trusts it.",
-   rules:{entry:"From Monday 07:04 Manila time, buy USTEC on the first 5-minute candle that closes below its 9-day average of daily closes. Once per week.",stop:"5% below the entry price.",exit:"Close the trade on Wednesday at 04:55 Manila time.",size:"Smallest lot allowed: 0.05 on your Exness account (steps of 0.01).",
-     clock:"Entry window opens Sunday 23:04 UTC (Monday 07:04 Manila); exit Tuesday 20:55 UTC (Wednesday 04:55 Manila)."},
-   evidence:["ustec_wed","indices_allday"],pine:"ustec_weekly_dip",
-   demo:DEMO_STEPS("USTEC",["TradingView: open a Nasdaq 100 chart on 5 minutes, paste the script below into the Pine Editor and press Add to chart.","Use alert() function calls only. When the alert arrives, place the buy on the Exness demo with the stop it gives and close it by hand on Wednesday 04:55 Manila time.","Quorum's own check is the Live state line on this card."]),
-   caveats:["The test looked once at the Monday open; the live rule keeps checking all Monday, so it may take trades the test did not measure.","About one trade a week: judge it after at least 20 trades.","Holding two nights costs about 11.8 index points of overnight swap per lot on your account (about 0.04% of the price). The test did not include it.","Costs are assumed: confirm the real spread on your demo."]},
-  {id:"de30_weekly_dip",market:"DE30",name:"Monday-to-Wednesday dip (SellOnWednesday)",ruleId:"de30_weekly_dip",status:"CANDIDATE",
-   verdict:"Your SellOnWednesday rule on the DAX: +0.63% per trade after assumed costs on 8 years (153 trades, t 3.0), positive in all three periods but not significant in 2018-2021. Buying every Monday with no filter also averaged +0.28%. Needs a live record before anyone trusts it.",
-   rules:{entry:"From Monday 15:04 Manila time, buy DE30 on the first 5-minute candle that closes below its 40-day average of daily closes. Once per week.",stop:"5% below the entry price.",exit:"Close the trade on Wednesday at 04:55 Manila time.",size:"Smallest lot allowed: 0.07 on your Exness account (steps of 0.01).",
-     clock:"Entry window opens Monday 07:04 UTC (15:04 Manila); exit Tuesday 20:55 UTC (Wednesday 04:55 Manila)."},
-   evidence:["de30_wed","indices_allday"],pine:"de30_weekly_dip",
-   demo:DEMO_STEPS("DE30",["TradingView: open a DAX chart on 5 minutes, paste the script below into the Pine Editor and press Add to chart.","Use alert() function calls only. When the alert arrives, place the buy on the Exness demo with the stop it gives and close it by hand on Wednesday 04:55 Manila time.","A 40-day average needs about two months of daily closes: Quorum was seeded with them, TradingView builds them from the chart."]),
-   caveats:["The test looked once at the Monday open; the live rule keeps checking all Monday.","Only about one trade in two Mondays passes the 40-day filter, so be patient.","Holding two nights costs about 7.4 index points of overnight swap per lot on your account (about 0.03% of the price). The test did not include it.","Costs are assumed: confirm the real spread on your demo."]},
   {id:"btc_zone_break",market:"BTCUSD",name:"Zone Break (your ZoneBreak bot)",ruleId:null,status:"NO_EDGE",
    verdict:"Your ZoneBreak rule on Bitcoin showed nothing after assumed costs on 5 years of history (1,486 trades, about 0.01% per trade, negative in 2022-23). BTCUSD stays in Quorum as a 24/7 market for continuous research; Quorum is collecting and researching it now and will report after a week.",
    rules:{entry:"Zone 11:00 to 15:00 Manila time; buy stop at the top and sell stop at the bottom placed at 15:00. One trade a day.",stop:"Other side of the zone.",exit:"Close at 02:00 Manila time the next morning.",size:"Smallest lot allowed: 0.01 (1 lot = 1 BTC).",clock:"Zone 03:00 to 07:00 UTC; close 18:00 UTC."},

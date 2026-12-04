@@ -12,7 +12,7 @@ function fakeDb(last,recent=false){
 test("quiet when feeds are fresh, loud when one is stale, and not repeated within 30 minutes",async()=>{
   assert.equal(await feedWatchdog(fakeDb(slot-300),slot+5),0);
   const stale=fakeDb(slot-7200);
-  assert.equal(await feedWatchdog(stale,slot+5),7);
+  assert.equal(await feedWatchdog(stale,slot+5),5);
   assert.match(stale.inserted[0][1][1],/minutes old/);
   assert.equal(await feedWatchdog(fakeDb(slot-7200,true),slot+5),0);
 });

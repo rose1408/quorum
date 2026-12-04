@@ -1,7 +1,7 @@
 // Home dashboard: what Quorum has, per market, and where to find the researched strategies. No imports (the Worker inlines it).
 // Built from stored evidence only. Advisory research and paper trading only; nothing here places an order.
 
-const MARKETS=[["US30","US30","BIQUOTE_AGGREGATE",300],["USTEC","USTEC (Nasdaq 100)","BIQUOTE_AGGREGATE",300],["DE30","DE30 (DAX)","BIQUOTE_AGGREGATE",300],["XAUUSD","XAUUSD (gold)","BIQUOTE_AGGREGATE",300],["BTCUSD","BTCUSD (Bitcoin)","BIQUOTE_AGGREGATE",300],["STEP_INDEX","Step Index (paused)","DERIV_PUBLIC",300]];
+const MARKETS=[["US30","US30","BIQUOTE_AGGREGATE",300],["XAUUSD","XAUUSD (gold)","BIQUOTE_AGGREGATE",300],["BTCUSD","BTCUSD (Bitcoin)","BIQUOTE_AGGREGATE",300],["STEP_INDEX","Step Index (paused)","DERIV_PUBLIC",300]];
 const pick=(o,k)=>o?.[k]??null;
 
 // strategies: the library; advisory: result of advisoryData (suggestions, live conditions, news, evidence).
@@ -44,7 +44,7 @@ function pageMain(){
   const when=e=>e?new Date(e*1000).toLocaleString("en-PH",{timeZone:"Asia/Manila",weekday:"short",month:"short",day:"numeric",hour:"2-digit",minute:"2-digit",hour12:false}):"—";
   const ago=s=>s<90?Math.round(s)+"s ago":s<5400?Math.round(s/60)+" min ago":Math.round(s/3600)+" h ago";
   const STATUS={CANDIDATE:["Candidate","cand"],NO_EDGE:["Tested: no edge","none"],WATCH:["To watch","watch"]};
-  const MKT={STEP_INDEX:"Step Index (paused)",XAUUSD:"XAUUSD (gold)",US30:"US30",USTEC:"USTEC (Nasdaq 100)",DE30:"DE30 (DAX)",BTCUSD:"BTCUSD (Bitcoin)"};
+  const MKT={STEP_INDEX:"Step Index (paused)",XAUUSD:"XAUUSD (gold)",US30:"US30",BTCUSD:"BTCUSD (Bitcoin)"};
   let DATA=null,cur="US30";
   function badge(st){const b=STATUS[st]||[st,"watch"];return el("span",b[0],"badge "+b[1]);}
   function row(k,v){const r=el("div",undefined,"row");r.append(el("span",k,"muted"),el("strong",v));return r;}

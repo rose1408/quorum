@@ -11,9 +11,9 @@ const ADV={markets:[{symbol:"US30",stance:"ONE_CANDIDATE",headline:"One candidat
   evidence:[{id:"us30_dip",title:"US30 Monday dip",verdict:"CANDIDATE",summary:"+0.36% per trade"}],news:{total:40,withActual:1,upcoming:[{title:"Non-Farm Employment Change",release_at:NOW+3600,forecast_text:"92K",previous_text:"165K",actual_text:null}]}};
 const DB=()=>fakeDb([[/MIN\(epoch\) AS first,MAX/,[{first:NOW-300*899,last:NOW-300}]],[/ORDER BY epoch DESC LIMIT 1/,[{close:51129.95}]],[/quorum_rule_state/,[{rule:"us30_weekly_dip",status:"OUT_OF_WINDOW",bars:0,last_epoch:NOW-300,last_signal_epoch:null}]],[/quorum_workers/,[{worker_id:"cloud-market-collector",status:"ONLINE",heartbeat_at:NOW-60}]],[/quorum_system_events/,[{event_type:"CANDLE_GAP",component:"x",severity:"WARNING",created_at:NOW-100}]]]);
 
-test("every market has researched strategies and exactly the three Monday-dip candidates are flagged",async()=>{
+test("every market has researched strategies and exactly the US30 Monday-dip candidate are flagged",async()=>{
   const d=await homeData(DB(),NOW,STRATEGIES,ADV);
-  assert.equal(d.markets.length,6);
+  assert.equal(d.markets.length,4);
   const us=d.markets.find(m=>m.symbol==="US30"),gold=d.markets.find(m=>m.symbol==="XAUUSD"),step=d.markets.find(m=>m.symbol==="STEP_INDEX");
   assert.equal(us.candidates,1);assert.equal(gold.candidates,0);assert.equal(step.candidates,0);
   assert.ok(gold.researched>=2&&step.researched>=1);assert.equal(gold.watch,1);
@@ -24,7 +24,7 @@ test("every market has researched strategies and exactly the three Monday-dip ca
   assert.equal(d.health.warnings24h,1);assert.equal(d.health.workersOnline,1);assert.equal(d.workers[0].group,"active");
 });
 test("degrades to an empty but valid answer when tables are missing",async()=>{
-  const d=await homeData(fakeDb([]),NOW,STRATEGIES,null);assert.equal(d.markets.length,6);assert.equal(d.workers.length,0);
+  const d=await homeData(fakeDb([]),NOW,STRATEGIES,null);assert.equal(d.markets.length,4);assert.equal(d.workers.length,0);
 });
 test("pine scripts cover the two US30 rules with the exact rule numbers",()=>{
   assert.ok(strategyPine("us30_weekly_dip").text.includes("maDays   = input.int(25")&&strategyPine("us30_weekly_dip").text.includes("4 * 60 + 55"));
@@ -32,8 +32,8 @@ test("pine scripts cover the two US30 rules with the exact rule numbers",()=>{
   assert.equal(strategyPine("constructor"),null);assert.equal(strategyPine("__proto__"),null);assert.equal(strategyPine("xau_fusion"),null);
   for(const k of Object.keys(PINE))assert.ok(PINE[k].text.startsWith("//@version=5"));
 });
-test("strategy statuses are honest: only the three Monday-dip rules are candidates",()=>{
-  assert.deepEqual(STRATEGIES.filter(s=>s.status==="CANDIDATE").map(s=>s.id),["us30_weekly_dip","ustec_weekly_dip","de30_weekly_dip"]);
+test("strategy statuses are honest: only the US30 Monday-dip rule is a candidate",()=>{
+  assert.deepEqual(STRATEGIES.filter(s=>s.status==="CANDIDATE").map(s=>s.id),["us30_weekly_dip"]);
   for(const s of STRATEGIES){assert.ok(s.demo.length&&s.caveats.length&&s.rules.entry);}
 });
 
@@ -51,7 +51,7 @@ test("the page script runs: matrix, per-market strategy cards, rules, demo steps
   await new Promise(r=>setTimeout(r,30));
   assert.equal(byId.error.textContent,"","no page error: "+byId.error.textContent);
   const top=byId.top.textContent;assert.ok(top.includes("Has Quorum researched a strategy for this pair?"));assert.ok(top.includes("Yes: script and steps on the card"));assert.ok(top.includes("Nothing to run: no rule worth testing"));assert.ok(top.includes("Manual forward test only"));assert.ok(top.includes("1 idea to watch"));
-  assert.equal(byId.tabs.children.length,6);
+  assert.equal(byId.tabs.children.length,4);
   const view=byId.view.textContent;assert.ok(view.includes("Monday dip"));assert.ok(view.includes("How to test it on a demo account"));assert.ok(view.includes("Download TradingView script"));assert.ok(view.includes("Next entry window opens"));assert.ok(view.includes("OUT OF WINDOW"));assert.ok(view.includes("Non-Farm Employment Change"));
   assert.ok(byId.foot.textContent.includes("System health"));
 });
