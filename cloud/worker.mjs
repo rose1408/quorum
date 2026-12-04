@@ -7,6 +7,7 @@ import {run as runNews} from "./news-core.mjs";
 import {advisoryData,answerQuestion,ADVISORY_PAGE,refreshLive} from "./advisory.mjs";
 import {STRATEGIES,strategyPine} from "./strategies.mjs";
 import {homeData,HOME_PAGE} from "./home.mjs";
+import {labRoute} from "./lab.mjs";
 // Quorum cloud V5: bounded research, frozen forward trials, private dashboard.
 const PAIRS = Object.freeze({
   BTCUSD: "BTC/USD", ETHUSD: "ETH/USD",
@@ -817,6 +818,11 @@ export default {
   fetch: withHttpMeter(async function(request, env, ctx) {
     const path = new URL(request.url).pathname;
     if(path.startsWith("/api/ctrader/")){const ct=await ctraderRoute(request,env,ctx,authorizeOwnerRequest);return ct??new Response("Not found",{status:404});}
+    if(path==="/lab"||path.startsWith("/api/lab/")){
+      const lab=await labRoute(request,env,ctx,{authorizeOwner:authorizeOwnerRequest,authorizeAutomation:(rq,e)=>automationAuthorized(rq,e),
+        budget:async()=>{const n=Math.floor(Date.now()/1000);return {...(await readBudgetLevel(env.RESEARCH_DB,n)),softBudget:READ_BUDGET.daily,day:budgetDay(n)};}});
+      return lab??new Response("Not found",{status:404});
+    }
     if (request.method!=="GET") return new Response("Method not allowed",{status:405});
     if (path==="/api/evolution/status") {
       const headers={"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"};
@@ -1085,7 +1091,7 @@ export async function researchCycle(db,key,now){
 }
 // Private routes fail closed without an exact owner, audience, issuer and valid signature.
 function decode64(s){return Uint8Array.from(atob(s.replace(/-/g,"+").replace(/_/g,"/").padEnd(Math.ceil(s.length/4)*4,"=")),c=>c.charCodeAt(0));}
-export async function ownerAuthorized(request,env,fetchKeys=fetch){
+export async function ownerAuthorized(request,env,fetchKeys=fetch,who="owner"){
   let stage="CONFIG";
   const deny=(reason)=>{console.warn("QUORUM_AUTH_DENIED",reason);return false;};
   try{
@@ -1100,7 +1106,11 @@ export async function ownerAuthorized(request,env,fetchKeys=fetch){
     if(h.alg!=="RS256"||typeof h.kid!=="string")return deny("ALGORITHM_OR_KEY_ID");
     if(p.iss!==issuer)return deny("ISSUER_MISMATCH");
     if(!Array.isArray(p.aud)||!p.aud.includes(aud))return deny("AUDIENCE_MISMATCH");
-    if(typeof p.email!=="string"||p.email.toLowerCase()!==email.toLowerCase())return deny("OWNER_MISMATCH");
+    if(who==="automation"){
+      // Access service token: identified by its client id (common_name), never by an email. Absent configuration = denied.
+      const client=env.QUORUM_AUTOMATION_CLIENT_ID;
+      if(typeof client!=="string"||!client||p.common_name!==client)return deny("AUTOMATION_MISMATCH");
+    }else if(typeof p.email!=="string"||p.email.toLowerCase()!==email.toLowerCase())return deny("OWNER_MISMATCH");
     if(!Number.isFinite(p.exp)||p.exp<=now||(p.nbf!==undefined&&(!Number.isFinite(p.nbf)||p.nbf>now)))return deny("TOKEN_TIME");
     stage="JWKS_FETCH";
     // Use a standard AbortController for Workers runtime compatibility.
@@ -1121,6 +1131,7 @@ export async function ownerAuthorized(request,env,fetchKeys=fetch){
     return valid||deny("SIGNATURE_INVALID");
   }catch{return deny(stage+"_EXCEPTION");}
 }
+export async function automationAuthorized(request,env,fetchKeys=fetch){return ownerAuthorized(request,env,fetchKeys,"automation");}
 // Trust only the platform-supplied Access context, never client identity headers.
 export async function authorizeOwnerRequest(request,env,ctx){
   if(!ctx?.access)return ownerAuthorized(request,env);
