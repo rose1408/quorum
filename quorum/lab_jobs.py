@@ -9,7 +9,7 @@
 """
 from __future__ import annotations
 import hashlib, json
-from .d1 import D1QuotaError, render
+from .d1 import D1QuotaError, D1Connection, render
 
 
 class StaleFence(Exception):
@@ -40,6 +40,7 @@ class JobQueue:
     def __init__(self, d1, daily_budget=DAILY_ROW_BUDGET):
         self.d1 = d1
         self.daily_budget = daily_budget
+        self.baseline = 0  # rows this runner already used today in earlier processes (set by the Runner)
         for sql in SCHEMA:
             d1.query(sql)
 
@@ -53,7 +54,7 @@ class JobQueue:
         return jid
 
     def budget_ok(self):
-        return (self.d1.reads + self.d1.writes) < self.daily_budget
+        return self.baseline + self.d1.reads + self.d1.writes < self.daily_budget
 
     def claim(self, owner, now):
         """Atomically take one runnable job (pending, or lease expired). Returns the job (with its fencing token) or None."""
@@ -118,3 +119,28 @@ class JobQueue:
 
     def summary(self):
         return {r["status"]: r["n"] for r in self.d1.query("SELECT status, COUNT(*) n FROM lab_jobs GROUP BY status")}
+
+
+def fence_guard_sql(job, now):
+    return render(
+        "INSERT INTO lab_fence_guard(token) SELECT NULL WHERE NOT EXISTS "
+        "(SELECT 1 FROM lab_jobs WHERE job_id=? AND fence=? AND lease_owner=? AND status='RUNNING' AND lease_until>=?)",
+        [job["job_id"], job["fence"], job["lease_owner"], now])
+
+
+class FencedConnection(D1Connection):
+    """Every commit starts with the fence guard, so a worker whose lease expired or was superseded cannot persist anything."""
+    def __init__(self, backend, job, clock):
+        super().__init__(backend)
+        self.job = job
+        self.clock = clock
+
+    def commit(self):
+        if self._pending:
+            stmts, self._pending = self._pending, []
+            try:
+                self.backend.query(";\n".join([fence_guard_sql(self.job, self.clock())] + stmts), ())
+            except Exception as e:
+                if "lab_fence_guard" in str(e) or "NOT NULL" in str(e):
+                    raise StaleFence("stale fencing token") from None
+                raise

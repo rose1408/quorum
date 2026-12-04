@@ -45,3 +45,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run deriv-collector.yml --ref main --repo "$GITHUB_REPOSITORY"
+      - name: Also nudge the research runner (independent recovery path; failure here never affects collection)
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run lab-runner.yml --ref main --repo "$GITHUB_REPOSITORY"
