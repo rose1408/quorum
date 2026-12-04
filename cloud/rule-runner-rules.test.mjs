@@ -7,17 +7,17 @@ function fakeD1(){const raw=new DatabaseSync(":memory:");
   const db={prepare(sql){let a=[];const st=raw.prepare(sql);return {bind(...x){a=x;return this},async first(){return st.get(...a)??null},async all(){return {results:st.all(...a)}},async run(){const r=st.run(...a);return {meta:{changes:Number(r.changes)}}},_run(){st.run(...a)}}},
     async batch(list){for(const s of list)s._run();}};
   return {raw,db};}
-const put=(raw,symbol,tf,candles)=>{const st=raw.prepare("INSERT OR IGNORE INTO quorum_candles VALUES(?,?,?,?,?,?,?,?,0)");const feed=symbol==="US30"||symbol==="XAUUSD"?"BIQUOTE_AGGREGATE":"TEST_FEED";candles.forEach(([ts,o,h,l,c])=>st.run(symbol,feed,tf,ts,o,h,l,c));};
+const put=(raw,symbol,tf,candles)=>{const st=raw.prepare("INSERT OR IGNORE INTO quorum_candles VALUES(?,?,?,?,?,?,?,?,0)");const feed=symbol==="US30"||symbol==="XAUUSD"?"BIQUOTE_AGGREGATE":symbol==="STEP_INDEX"?"DERIV_PUBLIC":"TEST_FEED";candles.forEach(([ts,o,h,l,c])=>st.run(symbol,feed,tf,ts,o,h,l,c));};
 const signals=(raw,rule)=>raw.prepare("SELECT epoch,side,entry,stop,tp1,exit_epoch FROM quorum_rule_signals WHERE rule=? ORDER BY epoch").all(rule);
 const only=name=>RULES.filter(r=>r.rule===name);
 
 test("Step Q through the runner records exactly the signals the Python engine found",async()=>{
   const j=fx("stepq_real.json"),{raw,db}=fakeD1();put(raw,"STEP_INDEX",300,j.candles.slice(0,1500));
-  assert.deepEqual(await evaluateRules(db,10,only("step_q")),[["TEST_FEED","EVALUATED","step_q"]]);
+  assert.deepEqual(await evaluateRules(db,10,only("step_q")),[["DERIV_PUBLIC","EVALUATED","step_q"]]);
   const want=j.signals.filter(x=>x[0]>=250&&x[0]<1500).map(x=>j.candles[x[0]][0]);
   assert.ok(want.length>5);assert.deepEqual(signals(raw,"step_q").map(r=>r.epoch),want);
   for(const r of signals(raw,"step_q"))assert.ok(r.side>0?r.stop<r.entry&&r.tp1>r.entry:r.stop>r.entry&&r.tp1<r.entry);
-  assert.deepEqual(await evaluateRules(db,20,only("step_q")),[["TEST_FEED","UNCHANGED","step_q"]]);});
+  assert.deepEqual(await evaluateRules(db,20,only("step_q")),[["DERIV_PUBLIC","UNCHANGED","step_q"]]);});
 
 test("the weekly dip records every Python signal, with Wednesday exits, and waits for 25 days of history",async()=>{
   const j=fx("weekly_dip_real.json"),{raw,db}=fakeD1();
@@ -53,7 +53,7 @@ test("one broken rule cannot stop the others",async()=>{
   const j=fx("stepq_real.json"),{raw,db}=fakeD1();put(raw,"STEP_INDEX",300,j.candles.slice(0,1500));
   const rules=[{...only("step_q")[0],rule:"broken",run:()=>{throw new Error("boom");}},only("step_q")[0]];
   const out=await evaluateRules(db,5,rules);
-  assert.deepEqual(out,[["TEST_FEED","ERROR","broken"],["TEST_FEED","EVALUATED","step_q"]]);});
+  assert.deepEqual(out,[["DERIV_PUBLIC","ERROR","broken"],["DERIV_PUBLIC","EVALUATED","step_q"]]);});
 
 test("US30 rules ignore the retired Deriv US30 feed",async()=>{
   const j=fx("weekly_dip_real.json"),{raw,db}=fakeD1();

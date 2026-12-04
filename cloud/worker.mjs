@@ -764,20 +764,43 @@ export async function newsCycle(db,now,runner=runNews){
 // the rows it reads (meta.rows_read), keeps a per-day total, and sheds non-essential work as the total climbs. Candle collection
 // is never shed. Dashboard and API reads and the GitHub collectors are not counted here, so the soft budget is set below the cap.
 export const READ_BUDGET={daily:4_000_000,constrained:0.7,critical:0.95};
-const RAW=Symbol("raw");
+const RAW=Symbol("raw"),SQL=Symbol("sql");
+// Per-statement profile: rows read and call count by normalised SQL, accumulated in memory and flushed at most once per
+// PROFILE_FLUSH_SECONDS so profiling itself costs about 12 writes per ten minutes.
+export const PROFILE_FLUSH_SECONDS=600,PROFILE_TOP=12;
+const PROFILE={sigs:new Map(),flushedAt:0};
+export const sqlSignature=sql=>String(sql).replace(/\s+/g," ").trim().slice(0,160);
+function noteStatement(sql,meta){
+  if(!sql)return;const sig=sqlSignature(sql),e=PROFILE.sigs.get(sig)??{calls:0,rows:0};
+  e.calls++;e.rows+=Number(meta?.rows_read)||0;PROFILE.sigs.set(sig,e);
+  if(PROFILE.sigs.size>200){const keep=[...PROFILE.sigs].sort((a,b)=>b[1].rows-a[1].rows).slice(0,100);PROFILE.sigs=new Map(keep);}
+}
 export function meteredDb(db,tally){
-  const add=m=>{tally.reads+=Number(m?.rows_read)||0;tally.writes+=Number(m?.rows_written)||0;};
-  const wrap=real=>new Proxy({},{get(_,k){
+  const add=(m,sql)=>{tally.reads+=Number(m?.rows_read)||0;tally.writes+=Number(m?.rows_written)||0;noteStatement(sql,m);};
+  const wrap=(real,sql)=>new Proxy({},{get(_,k){
     if(k===RAW)return real;
-    if(k==="bind")return (...a)=>wrap(real.bind(...a));
-    if(k==="all")return async()=>{const r=await real.all();add(r?.meta);return r;};
-    if(k==="run")return async()=>{const r=await real.run();add(r?.meta);return r;};
+    if(k===SQL)return sql;
+    if(k==="bind")return (...a)=>wrap(real.bind(...a),sql);
+    if(k==="all")return async()=>{const r=await real.all();add(r?.meta,sql);return r;};
+    if(k==="run")return async()=>{const r=await real.run();add(r?.meta,sql);return r;};
     if(k==="first")return async(col)=>{ // first() carries no meta, so read through all() to count it
       if(typeof real.all!=="function")return real.first(col);
-      const r=await real.all();add(r?.meta);const row=r?.results?.[0]??null;return col===undefined?row:(row?row[col]:null);};
+      const r=await real.all();add(r?.meta,sql);const row=r?.results?.[0]??null;return col===undefined?row:(row?row[col]:null);};
     const v=real[k];return typeof v==="function"?v.bind(real):v;}});
-  return {prepare:sql=>wrap(db.prepare(sql)),batch:async list=>{const out=await db.batch(list.map(x=>x?.[RAW]??x));for(const r of out)add(r?.meta);return out;},
+  return {prepare:sql=>wrap(db.prepare(sql),sql),batch:async list=>{const out=await db.batch(list.map(x=>x?.[RAW]??x));out.forEach((r,i)=>add(r?.meta,list[i]?.[SQL]));return out;},
     exec:(...a)=>db.exec(...a)};
+}
+// Flushes the heaviest statements into quorum_query_profile (additive table in cloud/lab-schema.sql; a missing table is ignored).
+export async function flushQueryProfile(rawDb,now,force=false){
+  if(!force&&now-PROFILE.flushedAt<PROFILE_FLUSH_SECONDS)return 0;
+  PROFILE.flushedAt=now;
+  const top=[...PROFILE.sigs].sort((a,b)=>b[1].rows-a[1].rows).slice(0,PROFILE_TOP).filter(([,e])=>e.rows>0);
+  PROFILE.sigs=new Map();
+  if(!top.length)return 0;
+  try{
+    await rawDb.batch(top.map(([sig,e])=>rawDb.prepare("INSERT INTO quorum_query_profile(day,sig,calls,rows_read,updated_at) VALUES (?,?,?,?,?) ON CONFLICT(day,sig) DO UPDATE SET calls=calls+excluded.calls,rows_read=rows_read+excluded.rows_read,updated_at=excluded.updated_at").bind(budgetDay(now),sig,e.calls,e.rows,now)));
+    return top.length;
+  }catch{return 0;}
 }
 export const budgetDay=now=>new Date(now*1000).toISOString().slice(0,10);
 export function budgetLevel(rowsRead,budget=READ_BUDGET){
@@ -963,7 +986,7 @@ export default {
         .bind(Math.floor(Date.now()/1000)).run();
       throw error;
     }
-    }finally{await recordReads(env.RESEARCH_DB,Math.floor(Date.now()/1000),tally,"worker-scheduled");}
+    }finally{const fin=Math.floor(Date.now()/1000);await recordReads(env.RESEARCH_DB,fin,tally,"worker-scheduled");await flushQueryProfile(env.RESEARCH_DB,fin);}
   }
 };
 

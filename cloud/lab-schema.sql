@@ -17,3 +17,14 @@ CREATE INDEX IF NOT EXISTS lab_outbox_due ON lab_outbox(status, next_attempt_at)
 CREATE TABLE IF NOT EXISTS lab_outbox_attempts(outbox_id TEXT NOT NULL, attempt_no INTEGER NOT NULL, at INTEGER NOT NULL, outcome TEXT NOT NULL, note TEXT, PRIMARY KEY(outbox_id, attempt_no));
 CREATE TRIGGER IF NOT EXISTS lab_outbox_attempts_no_update BEFORE UPDATE ON lab_outbox_attempts BEGIN SELECT RAISE(ABORT,'delivery attempts are append-only'); END;
 CREATE TRIGGER IF NOT EXISTS lab_outbox_attempts_no_delete BEFORE DELETE ON lab_outbox_attempts BEGIN SELECT RAISE(ABORT,'delivery attempts are append-only'); END;
+
+-- Per-statement read profile (heaviest statements by rows read, flushed every ten minutes by the scheduled Worker).
+-- Rollback: DROP TABLE quorum_query_profile;
+CREATE TABLE IF NOT EXISTS quorum_query_profile(
+  day TEXT NOT NULL,
+  sig TEXT NOT NULL,
+  calls INTEGER NOT NULL DEFAULT 0,
+  rows_read INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY(day,sig)
+);
