@@ -190,3 +190,12 @@ test("the provider answering only part of a hole stores only those bars",async()
   const got=raw.prepare("SELECT epoch FROM quorum_candles WHERE epoch>=? AND epoch<? ORDER BY epoch").all(HOLE_FROM,HOLE_FROM+HOLE_BARS*TF).map(r=>r.epoch);
   assert.deepEqual(got,keep);
   const rep=raw.prepare("SELECT from_epoch,inserted FROM quorum_v12_repairs WHERE from_epoch>0").all();assert.equal(rep.length,1);assert.equal(rep[0].inserted,2);});
+
+test("a market closure does not block repair: streams whose last poll succeeded but returned no newer bar still allow history, failed polls do not",async()=>{
+  const raw=world();seed(raw,STREAMS.slice(0,3));const pv=provider({answer:fullRange});
+  await withFetch(async()=>{
+    fresh(raw,T0);raw.prepare("UPDATE quorum_collectors SET status='STALE_OR_MARKET_CLOSED_UNVERIFIED' WHERE symbol IN ('US30','XAUUSD')").run();
+    assert.equal(typeof await run(raw,T0),"string","weekend or daily break: history runs");
+    fresh(raw,T0+SLOT);raw.prepare("UPDATE quorum_collectors SET status='BIQUOTE_HTTP_429' WHERE symbol='US30'").run();
+    assert.equal(await run(raw,T0+SLOT),null,"a failing collector still blocks history");},pv.handler);
+  assert.equal(pv.calls.length,1);});

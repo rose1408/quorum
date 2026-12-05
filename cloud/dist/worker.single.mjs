@@ -1864,7 +1864,9 @@ export async function collectArchive(env,now){
 // failing provider cannot starve a stream. Boundary streams are due at most once per six hours (one marker row each).
  const states=(await db.prepare("SELECT m.symbol,m.timeframe_seconds,c.last_success_at,c.status,h.status hs,h.updated_at hu,(SELECT MAX(r.attempted_at) FROM quorum_v12_repairs r WHERE r.symbol=m.symbol AND r.provider=m.provider AND r.timeframe_seconds=m.timeframe_seconds) ra,(SELECT MAX(r.attempted_at) FROM quorum_v12_repairs r WHERE r.symbol=m.symbol AND r.provider=m.provider AND r.timeframe_seconds=m.timeframe_seconds AND r.from_epoch=0) scan FROM quorum_markets m LEFT JOIN quorum_collectors c ON c.symbol=m.symbol AND c.provider=m.provider AND c.timeframe_seconds=m.timeframe_seconds LEFT JOIN quorum_v12_history h ON h.symbol=m.symbol AND h.provider=m.provider AND h.timeframe_seconds=m.timeframe_seconds WHERE m.enabled=1 AND m.provider=?").bind(ALT).all()).results;
  // History must never replace live collection: it only runs while every enabled stream has a fresh successful poll.
- if(!states.length||states.some(m=>m.status!=="ONLINE"||now-(m.last_success_at??0)>240))return null;
+ // STALE_OR_MARKET_CLOSED_UNVERIFIED is a successful poll that returned no newer bar (every weekend and daily break): there is no live bar to protect then.
+ const POLLED_OK=["ONLINE","STALE_OR_MARKET_CLOSED_UNVERIFIED"];
+ if(!states.length||states.some(m=>!POLLED_OK.includes(m.status)||now-(m.last_success_at??0)>240))return null;
  const BOUNDARY=["ARCHIVE_BOUNDARY_UNVERIFIED","TARGET_SEARCH_LIMIT_REACHED","HISTORY_REVIEW_REQUIRED"];
  const due=states.map(m=>({...m,boundary:BOUNDARY.includes(m.hs),last:Math.max(m.hu??0,m.ra??0)})).filter(m=>!m.boundary||now-(m.scan??0)>=6*3600)
   .sort((x,y)=>x.last-y.last||(x.symbol<y.symbol?-1:x.symbol>y.symbol?1:x.timeframe_seconds-y.timeframe_seconds));
