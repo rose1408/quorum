@@ -42,3 +42,17 @@ the parser stops at line 33 on an unsupported token. The constructs below are pr
 
 Estimated size: a substantial change to the interpreter (version 6 acceptance, `ta.dmi`, time and timeframe built-ins, tuple assignment,
 order semantics) and not a small patch. It is the first code item in docs/COMPLETION_LEDGER.md.
+
+## Status update (Stage 18): interpreter coverage
+
+Implemented in `quorum/pine.py` (tests: `tests/test_pine_v6.py`, plus the existing suite, 380+ passing):
+- `//@version=6` accepted with strict boolean conditions; tuple assignment; `ta.dmi`; `timeframe.in_seconds`, `timestamp`.
+- Multiple partial exits keyed by exit id, quantities reserved in creation order as a percent of entry quantity, OCO per exit id.
+- TradingView-style intrabar path (open to the nearer extreme first), gap fills at the open, adverse slippage on stops, tick rounding.
+- `strategy.closedtrades.*` bookkeeping and `strategy.position_size`/`opentrades` with history.
+- Presentation statements (table/line/label/box) are skipped only after proving no other statement reads what they define; otherwise the program is rejected. Everything else still runs, so runtime guards (array bounds, security rules) still fail closed.
+- Unsupported settings (pyramiding > 0, commission, slippage without mintick) fail explicitly.
+- HTF `request.security` with `lookahead_on` only in the safe `expr[n]`, n >= 1 form; a test proves changing future bars cannot alter earlier entries.
+- The owner's v1.05 source parses and runs unmodified (gated test, via `QUORUM_PREMIUM_FUSION_SRC`/`_CSV`; the proprietary source is not committed).
+
+Not claimed: parity with TradingView. Known risks: `ta.rma/atr/rsi` seeding differs from TradingView's SMA seed, intrabar path is an assumption, quantity rounding to the instrument step is owner-supplied. Parity needs a genuine TradingView trade list and chart candles for the same period (owner action).
