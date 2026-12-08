@@ -215,3 +215,13 @@ Merged and deployed PR #10 (Worker `7b312d29`, deployment `eeda0731`, rollback `
 Acceptance NOT complete: repair during a real closure, the Friday close, and a full-day D1 reconciliation are scheduled and unobserved (see ledger Stage 16). Calendar acceptance remains partial.
 New docs: HISTORICAL_DATA_SOURCES.md (best free sources: Exness ticks for XAUUSD/US30, Coinbase and Binance for BTC), NOTIFICATION_SETUP.md, PREMIUM_FUSION_BASELINE_PROCEDURE.md.
 Blocked on owner: Access service token and `QUORUM_AUTOMATION_CLIENT_ID`; which type (local or remote) the two notification tasks are; Premium Fusion v1.05 source, TradingView trade list and chart candles; terms review and download of bulk historical files.
+
+## 2026-12-08 PRs #19 and #20; first genuine research blocked on provenance
+- main has PRs #1 to #19; PR #20 (calendar registry, tick import, inventory, notification findings) is awaiting CI/merge. Python and docs only, no Worker deploy since version 68a5a9cb.
+- Premium Fusion v1.05 is in production as an uploaded original (PENDING_VALIDATION). Nothing can be researched until a dataset qualifies: none of the owner's candle files
+  records provider or timezone (docs/OWNER_DATASET_INVENTORY.md), and no Exness session calendar exists (docs/PROVIDER_CALENDARS.md).
+- Indicator seeding and partial-exit accounting are corrected consistently across interpreter, research scoring and paper testing (PR #19); parity with TradingView is unproven.
+- D1 free-tier daily read limit was hit on 2026-12-08 (~05:18 UTC); resets 00:00 UTC. Find the heaviest reader from D1 analytics before adding load.
+- Notifications: ChatGPT scheduled tasks cannot present an Access service token; see docs/NOTIFICATION_SETUP.md. Real trading stays disabled.
+- Owner actions: see the ledger update of 2026-12-08 13:00-14:00.
+
