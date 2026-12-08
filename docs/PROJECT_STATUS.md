@@ -209,3 +209,9 @@ PR #4 merged (`e6c7106`), schema applied, Worker `71eb4c17` live, lab runner run
 
 ## 2026-12-05 Market data integrity (branch fix/data-integrity-gap-repair; awaiting owner authorization to merge/deploy)
 Evidence-based data qualification gate, boundary-aware Worker gap repair and a Python session calendar. Unknown gaps are never treated as closures; affected datasets cannot reach strategy validation until quality requirements pass. See docs/AUDIT_LEDGER.md Stage 14.
+
+## 2026-12-08 PR #10 released; operational acceptance in progress
+Merged and deployed PR #10 (Worker `7b312d29`, deployment `eeda0731`, rollback `766bd69f`; D1 bookmark `00000048-00000424-0000513b-0c446be38128078d5acff21bca85dc97`). PR #11 and #12 (docs only) merged. Bounded repair retry (three empty answers then `PROVIDER_HAS_NO_DATA`), repair allowed during market closures when every collector is fresh, and US30 dip / all-day-long signals labelled OBSERVATIONAL_UNQUALIFIED. Real trading disabled.
+Acceptance NOT complete: repair during a real closure, the Friday close, and a full-day D1 reconciliation are scheduled and unobserved (see ledger Stage 16). Calendar acceptance remains partial.
+New docs: HISTORICAL_DATA_SOURCES.md (best free sources: Exness ticks for XAUUSD/US30, Coinbase and Binance for BTC), NOTIFICATION_SETUP.md, PREMIUM_FUSION_BASELINE_PROCEDURE.md.
+Blocked on owner: Access service token and `QUORUM_AUTOMATION_CLIENT_ID`; which type (local or remote) the two notification tasks are; Premium Fusion v1.05 source, TradingView trade list and chart candles; terms review and download of bulk historical files.
