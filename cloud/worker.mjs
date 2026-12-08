@@ -488,8 +488,14 @@ export async function collectArchive(env,now){
  const recent=(await db.prepare("SELECT epoch FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? AND epoch>=? ORDER BY epoch ASC LIMIT ?").bind(...key,now-lookback,deep?2200:600).all()).results;
  // Targeting uses the session calendar even before its 2026-12-07 research activation: it only avoids asking for bars that cannot exist.
  const holes=Accept.gapRanges(recent,tf,now,calendarFor(key[0],key[1]),lookback);
- // A stored page is re-checked after six hours; an empty answer from the provider is re-asked at most once a day.
- const tried=holes.length?new Set((await db.prepare("SELECT from_epoch,status,attempted_at FROM quorum_v12_repairs WHERE symbol=? AND provider=? AND timeframe_seconds=? AND attempted_at>?").bind(...key,now-86400).all()).results.filter(r=>now-r.attempted_at<(String(r.status).includes("EMPTY")?86400:21600)).map(r=>r.from_epoch)):new Set();
+ // Bounded retry: a stored page is re-checked after six hours; an empty provider answer is re-asked at most once a day and at most
+ // MAX_EMPTY_ASKS times in total, after which the gap is recorded as PROVIDER_HAS_NO_DATA and never requested again (an owner reset is a row delete).
+ const MAX_EMPTY_ASKS=3,emptyAsks=st=>/^GAP_REPAIR_EMPTY_UNVERIFIED/.test(st)?Number(/:(\d+)$/.exec(st)?.[1]??1):0;
+ const priorRepairs=new Map(),tried=new Set();
+ if(holes.length)for(const r of (await db.prepare("SELECT from_epoch,status,attempted_at FROM quorum_v12_repairs WHERE symbol=? AND provider=? AND timeframe_seconds=? AND from_epoch>0").bind(...key).all()).results){
+  priorRepairs.set(r.from_epoch,r);
+  if(r.status==="PROVIDER_HAS_NO_DATA"||now-r.attempted_at<(emptyAsks(r.status)?86400:21600))tried.add(r.from_epoch);
+ }
  const gap=holes.find(h=>!tried.has(h.from))??null;
  const repairing=!!gap;
  if(!repairing&&deep){const r=await idle();if(atBoundary)return r;}   // a clean deep scan is remembered for six hours; a progressing stream still archives below
@@ -514,7 +520,8 @@ export async function collectArchive(env,now){
   const writes=[];
   for(let j=0;j<repair.missing.length;j+=8){const c=repair.missing.slice(j,j+8);writes.push(db.prepare("INSERT OR IGNORE INTO quorum_candles(symbol,provider,timeframe_seconds,epoch,open,high,low,close,volume) VALUES "+c.map(()=>"(?,?,?,?,?,?,?,?,?)").join(",")).bind(...c.flatMap(b=>[...key,...b])));}
   const empties=rows.length?0:empty+1,status=empties>=3?"ARCHIVE_BOUNDARY_UNVERIFIED":range.from<=Math.floor((now-30*86400)/tf)*tf?"TARGET_SEARCH_LIMIT_REACHED":rows.length?"HISTORY_PAGE_STORED":"HISTORY_EMPTY_RANGE_UNVERIFIED";
-  const outcome=repairing?(rows.length?"GAP_REPAIR_PAGE_STORED":"GAP_REPAIR_EMPTY_UNVERIFIED"):status;
+  const asks=repairing&&!rows.length?emptyAsks(priorRepairs.get(range.from)?.status??"")+1:0;
+  const outcome=repairing?(rows.length?"GAP_REPAIR_PAGE_STORED":asks>=MAX_EMPTY_ASKS?"PROVIDER_HAS_NO_DATA":"GAP_REPAIR_EMPTY_UNVERIFIED:"+asks):status;
   if(repairing)writes.push(db.prepare("INSERT INTO quorum_v12_repairs(symbol,provider,timeframe_seconds,from_epoch,end_epoch,attempted_at,status,inserted) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(symbol,provider,timeframe_seconds,from_epoch,end_epoch) DO UPDATE SET attempted_at=excluded.attempted_at,status=excluded.status,inserted=excluded.inserted").bind(...key,range.from,range.end,now,outcome,repair.missing.length));else writes.push(save(range.from,status,pages+1,empties));
   writes.push(settle(outcome,0,now),db.prepare("INSERT INTO quorum_system_events(event_type,component,severity,message) VALUES ('HISTORY_BACKFILL',?,'INFO',?)").bind(key.join(":"),outcome+" | "+repair.missing.length+" immutable new candles"));
   await db.batch(writes);return outcome;

@@ -178,7 +178,7 @@ test("a boundary stream with nothing to repair is not re-scanned for six hours a
 test("the provider returning nothing keeps the defect: nothing is invented and the answer is re-asked at most once a day",async()=>{
   const raw=world();seed(raw,STREAMS.slice(0,1));const pv=provider({answer:()=>null});const before=raw.prepare("SELECT COUNT(*) n FROM quorum_candles").get().n;
   await withFetch(async()=>{
-    fresh(raw,T0);assert.equal(await run(raw,T0),"GAP_REPAIR_EMPTY_UNVERIFIED");
+    fresh(raw,T0);assert.equal(await run(raw,T0),"GAP_REPAIR_EMPTY_UNVERIFIED:1");
     for(let k=1;k<=95;k++){const now=T0+k*SLOT;fresh(raw,now);await run(raw,now);}},pv.handler);
   assert.equal(raw.prepare("SELECT COUNT(*) n FROM quorum_candles").get().n,before);
   assert.ok(pv.calls.length<=2,"asked once, and at most once more after a day");});
@@ -199,3 +199,13 @@ test("a market closure does not block repair: streams whose last poll succeeded 
     fresh(raw,T0+SLOT);raw.prepare("UPDATE quorum_collectors SET status='BIQUOTE_HTTP_429' WHERE symbol='US30'").run();
     assert.equal(await run(raw,T0+SLOT),null,"a failing collector still blocks history");},pv.handler);
   assert.equal(pv.calls.length,1);});
+
+test("bounded retry: after three empty answers a gap is recorded as PROVIDER_HAS_NO_DATA and never requested again",async()=>{
+  const raw=world();seed(raw,STREAMS.slice(0,1));const pv=provider({answer:()=>null});const before=raw.prepare("SELECT COUNT(*) n FROM quorum_candles").get().n;
+  const results=[];
+  await withFetch(async()=>{for(let d=0;d<6;d++){const now=T0+d*86400+3600;                                      // one visit per day, six days
+    fresh(raw,now);results.push(await run(raw,now));}},pv.handler);
+  assert.deepEqual(results.filter(Boolean).slice(0,3),["GAP_REPAIR_EMPTY_UNVERIFIED:1","GAP_REPAIR_EMPTY_UNVERIFIED:2","PROVIDER_HAS_NO_DATA"]);
+  assert.equal(pv.calls.length,3,"exactly three requests in total, then none");
+  assert.equal(raw.prepare("SELECT status FROM quorum_v12_repairs WHERE from_epoch>0").get().status,"PROVIDER_HAS_NO_DATA");
+  assert.equal(raw.prepare("SELECT COUNT(*) n FROM quorum_candles").get().n,before,"nothing invented");});
