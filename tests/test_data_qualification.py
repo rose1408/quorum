@@ -68,6 +68,10 @@ class AssessTests(unittest.TestCase):
         r = assess(cs, "XAUUSD", "BIQUOTE_AGGREGATE", TF, NOW, repairs=repairs)
         self.assertEqual(r["classes"]["PROVIDER_HAS_NO_DATA"], 1)
         self.assertEqual(r["verdict"], "QUALIFIED_TAIL_ONLY")
+        for status in ("GAP_REPAIR_EMPTY_UNVERIFIED:2", "PROVIDER_HAS_NO_DATA"):      # the bounded-retry statuses are recorded the same way
+            again = assess(cs, "XAUUSD", "BIQUOTE_AGGREGATE", TF, NOW, repairs=[dict(repairs[0], status=status)])
+            self.assertEqual(again["classes"]["PROVIDER_HAS_NO_DATA"], 1)
+            self.assertEqual(again["verdict"], "QUALIFIED_TAIL_ONLY")
 
     def test_nearby_collection_errors_are_context_never_an_explanation(self):
         cs = drop(session_series(2500), 300, 4)
