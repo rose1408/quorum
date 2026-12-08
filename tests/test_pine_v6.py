@@ -236,13 +236,16 @@ class WarmupSeeding(unittest.TestCase):
         prog, info = parse(HEAD + "strategy.entry(\"L\", strategy.long)\n")
         self.it = Interpreter(prog, info, self.cs, 900)
 
-    def ref(self, xs, n, alpha):
+    def ref(self, xs, n, alpha, seed="sma"):
         out, prev = [None] * len(xs), None
         for i, x in enumerate(xs):
             if x is None:
                 continue
             valid = [v for v in xs[max(0, i - n + 1):i + 1]]
-            if prev is None:
+            if prev is None and seed == "first":
+                prev = x
+                out[i] = prev
+            elif prev is None:
                 if len(valid) == n and all(v is not None for v in valid):
                     prev = sum(valid) / n
                     out[i] = prev
@@ -257,12 +260,17 @@ class WarmupSeeding(unittest.TestCase):
 
     def test_ema_rma_seed_and_na(self):
         closes = [c.close for c in self.cs]
-        for name, alpha in (("ta.ema", 2 / (self.N + 1)), ("ta.rma", 1 / self.N)):
+        for name, alpha, seed in (("ta.ema", 2 / (self.N + 1), "first"), ("ta.rma", 1 / self.N, "sma")):
             self.setUp()
-            ref = self.ref(closes, self.N, alpha)
+            ref = self.ref(closes, self.N, alpha, seed)
             got = [self.val(name, j) for j in range(len(closes))]
             for j in range(self.N - 1):
-                self.assertIsNone(got[j], f"{name} must be na during warm-up (bar {j})")
+                if seed == "sma":
+                    self.assertIsNone(got[j], f"{name} must be na during warm-up (bar {j})")
+                else:
+                    self.assertIsNotNone(got[j], f"{name} starts at the first bar")
+            if seed == "first":
+                self.assertEqual(got[0], closes[0])
             for g, r in zip(got, ref):
                 if r is None:
                     self.assertIsNone(g)
