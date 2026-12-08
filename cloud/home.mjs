@@ -24,7 +24,7 @@ export async function homeData(db,now,strategies,advisory,budget=null){
   const lib=strategies.map(s=>({id:s.id,market:s.market,name:s.name,status:s.status,verdict:s.verdict,rules:s.rules,demo:s.demo,caveats:s.caveats,
     pine:s.pine?`/api/strategy/${s.pine}.pine`:null,
     evidence:s.evidence.map(id=>evById[id]).filter(Boolean).map(e=>({id:e.id,title:e.title,verdict:e.verdict,summary:e.summary})),
-    live:s.ruleId?{state:ruleState.find(r=>r.rule===s.ruleId)??null,lastSignal:signals.find(x=>x.rule===s.ruleId)??null,signals:signals.filter(x=>x.rule===s.ruleId).length}:null}));
+    live:s.ruleId?{classification:"OBSERVATIONAL_UNQUALIFIED",state:ruleState.find(r=>r.rule===s.ruleId)??null,lastSignal:signals.find(x=>x.rule===s.ruleId)??null,signals:signals.filter(x=>x.rule===s.ruleId).length}:null}));
   const workers=(await q("SELECT worker_id,status,heartbeat_at FROM quorum_workers ORDER BY heartbeat_at DESC LIMIT 30")).map(w=>{const age=now-w.heartbeat_at;return {id:w.worker_id,status:w.status,age,group:age<2700?"active":age<21600?"idle":"retired"};});
   const events=(await q("SELECT event_type,component,severity,created_at FROM quorum_system_events WHERE created_at>? ORDER BY created_at DESC LIMIT 200",now-86400));
   const evCounts={};for(const e of events)evCounts[e.event_type]=(evCounts[e.event_type]||0)+1;
