@@ -161,3 +161,13 @@ Exness session schedule from the platform's symbol specification, or confirmatio
 | Exness documentation | Recorded; no calendar registered; archive terms unstated | docs/EXNESS_DOCUMENTATION_FINDINGS.md |
 | Owner MT5 metadata instructions | Written | docs/OWNER_MT5_METADATA.md |
 Engineering completion is NOT declared: D1 is unreadable until 00:00 UTC Dec 9, production verification, the Worker deploy and the first genuine research all remain.
+
+## Release 2026-12-08 ~17:30 Manila: Email Notifications section (Worker)
+| Item | Evidence |
+|---|---|
+| Before release | Send test notification existed in production only inside the upload row; no Email Notifications section |
+| Recovery point | D1 Time Travel bookmark 0000004b-0000012c-0000513b-1f6e5db74984e33db55609a4cc661de5 (no schema change in this release) |
+| First deploy | version c2cebb8a / deployment 2f867d74 from PR #22: page script quoting error found on live check; ROLLED BACK to 68a5a9cb (deployment 032df0ba). Lesson: tests now parse and render the embedded page script |
+| Final deploy | PR #23 merge da4152f; bundle sha256 4f16b4704f5f... (323,137 bytes) verified equal to main; version a0ab796c / deployment c29ebb12; 4 bindings preserved |
+| Live check | Section renders; button inside it; status shows UNKNOWN until the runner reports (D1 quota still exhausted, so overview reads return empty and the runner line shows NEVER_STARTED until reset) |
+| Not verified | An actual test email: secrets not yet set, D1 writes blocked until 00:00 UTC Dec 9. Rollback target for this version: 68a5a9cb |
