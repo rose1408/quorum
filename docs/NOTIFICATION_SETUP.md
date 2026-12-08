@@ -1,5 +1,29 @@
 # Connecting Quorum Discovery Alerts and Quorum Daily Research Report
 
+## Correction and finding (2026-12-08): these are ChatGPT automations
+The two automations are **ChatGPT scheduled tasks**, not Anthropic scheduled tasks. The Anthropic network-secret mechanism described further down does
+not apply to them, and nothing in this repository can see or edit them. What OpenAI's published help pages say (not a live test, because this account
+cannot see your ChatGPT):
+- A scheduled task is a saved prompt that ChatGPT runs on a schedule or on an event (Gmail, Slack and GitHub pull-request events are listed). Its tools are
+  ChatGPT's own and the apps you connected. I found no setting that lets a task attach a custom request header or a stored secret to an arbitrary web request.
+- Custom actions with API-key authentication (Basic, Bearer or a custom header) exist only for custom GPTs, and the same help pages list GPTs among the
+  things scheduled tasks do not support.
+- So a ChatGPT task **cannot** present the Cloudflare Access service token the Worker's `/api/lab/outbox/pending` route requires. Access is not weakened to
+  make it work, and no secret goes into a prompt.
+
+Secure ways that remain (all need your choice; none is built or enabled yet):
+1. **Email through a connected Gmail**: a private destination you own receives each alert from Quorum, and a Gmail-triggered ChatGPT task formats or relays it.
+   Needs an email sender secret stored as a Worker secret (separate production change under the release gates) and your address.
+2. **Slack channel** with the ChatGPT app added: same shape, needs a webhook secret as a Worker secret.
+3. **Drop the ChatGPT hop**: the Worker emails or pushes the alert to you directly; the ChatGPT tasks stay for summaries only.
+Not acceptable: publishing alerts in this repository (it is **public**, so issues or comments would be world-readable), putting a token in a URL or prompt,
+or opening the routes to Everyone.
+Delivery is **not verified**: no test event can be delivered until one of these channels exists. The labelled test event
+(`Send test notification`, TEST_NOTIFICATION) is ready for the first check.
+
+---
+## Earlier notes (Anthropic-side mechanism, kept for the case you also use it)
+
 Extends `docs/ACCESS_SERVICE_TOKEN.md` (the token steps there are the source of truth for what the token can do). Nobody should ever
 paste a Client Secret into chat, a prompt, a file in the repository, an issue or a workflow. I have not asked for one and will not.
 
