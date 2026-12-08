@@ -1,0 +1,125 @@
+# Quorum AI completion ledger (single authoritative list)
+
+Opened 2026-12-08 under the final completion directive. Updated only from evidence. Classification terms: VERIFIED COMPLETE,
+IMPLEMENTED BUT NOT LIVE VERIFIED, IN PROGRESS, EXTERNALLY BLOCKED, AWAITING GENUINE OBSERVATION, FAILED. Three completion levels stay
+separate: engineering completion, operational acceptance, strategy-specific demo eligibility. No strategy has any level of demo eligibility.
+
+## Starting state audited 2026-12-08 01:20-01:35 UTC
+- Repository: `main` at `3d33a96` (PR #13). PRs #1 to #13 all merged; no open PRs. CI green on every recent commit (Quorum tests, cloud unit
+  tests, narrow security checks).
+- Worker `7b312d29-a81f-4803-a5ae-871688d6d13a` deployed 100% (deployment `eeda0731`), rollback `766bd69f`. Health ONLINE, `orders: DISABLED`,
+  `research: ADVISORY_ONLY`, unauthenticated requests redirect to Access.
+- Runner: `RUNNING`, heartbeat age 105 s, 345 jobs DONE and none failed or dead. Lab holds 0 uploads, 0 strategies, 0 imported datasets, 0
+  experiments, 0 paper watches, empty notification outbox. Quality verdicts: three datasets NOT_QUALIFIED.
+- Collectors: BIQUOTE XAUUSD M5/M15, US30 M5, BTCUSD M5 ONLINE and fresh. Deriv XAUUSD/US30 off since 2026-12-02 (HTTP 429). Step Index
+  paused for research. USTEC and DE30 retired (last bars 2026-12-04).
+- Actions: lab runner and Step Index collector run in a restart chain (a queued run waits behind the active one by design); calendar collector
+  succeeds on schedule. GitHub Actions usage and billing endpoints are blocked from this environment, so Actions minutes/storage usage is
+  UNVERIFIED (the repository is public, which normally means unmetered standard-runner minutes; confirm in the GitHub UI).
+- Cloudflare D1 connector: working.
+
+## Items
+
+### Batch A: reliability and operational acceptance
+| Item | Status | Evidence / blocker |
+|---|---|---|
+| Worker health, D1 connectivity, Access authentication, trading disabled | VERIFIED COMPLETE (snapshot 2026-12-08) | health JSON, opaque redirect for unauthenticated, `orders: DISABLED` |
+| Collector freshness | VERIFIED COMPLETE (snapshot) | `quorum_collectors` last_success within seconds |
+| Runner availability, restart chain | VERIFIED COMPLETE (snapshot) | heartbeat, jobs DONE |
+| Leases, fencing, idempotency, retry limits, dead letter, provider cooldowns | IMPLEMENTED BUT NOT LIVE VERIFIED | unit tests (gap-repair 19 tests, lab/outbox tests); no failure injected in production |
+| Historical repair, Dec 8 daily break | AWAITING GENUINE OBSERVATION | check scheduled 23:30 UTC |
+| Historical repair, weekend closure; Friday-close calendar | AWAITING GENUINE OBSERVATION | Dec 11 22:00 UTC; check Dec 12 00:30 UTC |
+| Repair under outage, rate limit, restart, stream-count change | IMPLEMENTED BUT NOT LIVE VERIFIED | covered by tests only |
+| Historical maintenance cannot starve collection | IMPLEMENTED BUT NOT LIVE VERIFIED | guard requires fresh collectors, runs only at minute 7 |
+| Calendar NY17-v1: daily breaks and Sunday reopen | VERIFIED COMPLETE (observed Dec 1-3, 7) | ledger Stage 14 |
+| Calendar: Friday close | AWAITING GENUINE OBSERVATION | Dec 11 |
+| Rollback readiness | VERIFIED COMPLETE | rollback `766bd69f`, bookmark recorded |
+
+### Batch B: quota
+| Item | Status | Evidence / blocker |
+|---|---|---|
+| Reconcile counters with Cloudflare analytics (weekend, one trading day) | VERIFIED COMPLETE for Dec 5-7 | tracked 65% of analytics on Dec 7 |
+| Full trading-day consumption, Dec 8 | AWAITING GENUINE OBSERVATION | reconciliation scheduled Dec 9 00:30 UTC |
+| Baseline at or under about 2M reads/day | IN PROGRESS | Dec 7 trading day 2.59M; no change shipped yet that would reduce it |
+| Query profiling, indexes, bounded scans, budget-aware scheduling, quota protection | IMPLEMENTED BUT NOT LIVE VERIFIED (profiling live) | profiler flushes top 12 statements; budget level NORMAL |
+| Recovery after quota exhaustion | IMPLEMENTED BUT NOT LIVE VERIFIED | not exercised |
+| GitHub Actions limits and usage | EXTERNALLY BLOCKED (observation) | API blocked from this environment; owner to read Settings, Billing |
+
+### Batch C: historical data
+| Item | Status | Evidence / blocker |
+|---|---|---|
+| Source assessment | IN PROGRESS | docs/HISTORICAL_DATA_SOURCES.md; Exness ticks, Coinbase, Binance verified by retrieval; Dukascopy, Deriv history, cTrader unverified |
+| Select datasets per market | IN PROGRESS | recommendation recorded; terms review needed (owner) |
+| Tick-to-candle adapter for Exness | NOT STARTED | new production code, to be built in the existing import architecture; see next actions |
+| Owner MT5 exports in uploads (XAUUSD M5/M15, US30 M5, BTCUSD M5; 200k rows each, ending 2026-11-27 to 2026-12-03) | IMPLEMENTED BUT NOT LIVE VERIFIED | genuine files, provider/feed not stated in the files; not imported or qualified yet |
+| Biquote gaps | EXTERNALLY BLOCKED | provider has no data; defects remain recorded |
+
+### Batch D: qualification
+| Item | Status | Evidence / blocker |
+|---|---|---|
+| Gap, duplicate, OHLC, order, staleness detection; provider-specific calendar; defects preserved | VERIFIED COMPLETE (live qualification verdicts, unit tests) | NOT_QUALIFIED verdicts in production |
+| Unqualified data cannot enter qualified rounds, paper, promotion, alerts | IMPLEMENTED BUT NOT LIVE VERIFIED | tests; no dataset has reached the gate in production |
+| Observational signals labelled | VERIFIED COMPLETE | `OBSERVATIONAL_UNQUALIFIED` in `/api/home`; notice on `/dashboard/classic` |
+| Nov 27 early closures | EXTERNALLY BLOCKED | needs provider-specific authoritative evidence; left unexplained |
+
+### Batch E to G: Strategy Evolution Lab and methodology
+| Item | Status | Evidence / blocker |
+|---|---|---|
+| Upload, immutability, Pine v5 interpreter (arrays, loops, persistent variables, request.security, multi-timeframe) | IMPLEMENTED BUT NOT LIVE VERIFIED | tests; zero uploads in production |
+| Pine v6 | FAILED (explicit rejection, correct failure mode) | the original Premium Fusion source is `//@version=6`; parser says "only //@version=5 is supported" |
+| Constructs needed by Premium Fusion v1.05 | IN PROGRESS | see PREMIUM_FUSION_V105_GAP.md |
+| Baseline, weakness analysis, optimisation, bounded logic mutations, champion-challenger | IMPLEMENTED BUT NOT LIVE VERIFIED | tests; no production run |
+| Holdout one-use, multiple-testing control, split discipline | IMPLEMENTED BUT NOT LIVE VERIFIED | tests |
+| Strategy research on genuine data | EXTERNALLY BLOCKED | needs a supported strategy plus qualified data |
+
+### Batch F: original strategies
+| Item | Status | Evidence / blocker |
+|---|---|---|
+| Premium Fusion v1.05 source | VERIFIED COMPLETE (located) | `b3804623-attachment.txt` in the owner uploads, 34,845 bytes, SHA-256 `7c33930f3979a724318ea0b58be2db55e72b860d4495b2cd5e461adba540fe93`, Pine v6, XAUUSD M15 with H1 confirmation |
+| Matching TradingView trade list and chart candles | EXTERNALLY BLOCKED | file named `...Exness_Pro_Research_DERIV_XAUUSD_2026-12-02(1).csv` is not among the uploads |
+| TradingView parity | EXTERNALLY BLOCKED | needs the trade list and chart candles |
+| US30 Monday dip, all day long | IMPLEMENTED BUT NOT LIVE VERIFIED as research; observational only | fixtures in `tests/fixtures`; signals unqualified |
+| BTCUSD strategy | EXTERNALLY BLOCKED | no owner-approved BTCUSD strategy exists; none invented |
+
+### Batch H, I: autonomous operation and paper engine
+| Item | Status |
+|---|---|
+| Continuous collection and scheduling | VERIFIED COMPLETE (snapshot) |
+| Autonomous research cycle on genuine data | EXTERNALLY BLOCKED (no qualified dataset and no supported strategy) |
+| Interrupted-job and lease recovery | IMPLEMENTED BUT NOT LIVE VERIFIED |
+| Paper engine: immutability, closed bars, no retroactive trades, replay, append-only, suspension on bad data | IMPLEMENTED BUT NOT LIVE VERIFIED (0 watches in production) |
+| Prospective evidence | AWAITING GENUINE OBSERVATION (cannot start without a qualified candidate) |
+
+### Batch J: notifications
+| Item | Status | Evidence / blocker |
+|---|---|---|
+| Outbox, dedupe, retries, auth, replay protection | IMPLEMENTED BUT NOT LIVE VERIFIED | tests; no item ever delivered |
+| Service token | EXTERNALLY BLOCKED | owner creates it (docs/NOTIFICATION_SETUP.md) |
+| Automation platform compatibility | IN PROGRESS | cloud tasks support header secrets; the two named tasks are not visible from this account |
+| Actual delivery | EXTERNALLY BLOCKED | |
+
+### Batch K to M: dashboard, security, end-to-end
+| Item | Status |
+|---|---|
+| Dashboard accuracy vs persisted state | IN PROGRESS (home and classic spot-checked; full page-by-page audit not done) |
+| Security audit | IN PROGRESS (earlier SECURITY_REVIEW.md; no new full pass today) |
+| End-to-end acceptance on fixtures | NOT STARTED in production (to be labelled fixture-only) |
+| End-to-end on genuine data | EXTERNALLY BLOCKED |
+
+## Next engineering actions, in order
+1. Premium Fusion v1.05: build the missing Pine v6 support only for the constructs the strategy uses, each tested, anything else failing
+   explicitly (gap list in docs/PREMIUM_FUSION_V105_GAP.md). Needs a code PR under the standing authorization and the full release gates.
+2. Exness tick-to-candle adapter (recorded rule, separate provider label), then import and qualify datasets.
+3. Fixture-only end-to-end acceptance, clearly labelled.
+4. Reconcile D1 for Dec 8 and observe the scheduled closures.
+
+## Consolidated owner-action report
+1. Premium Fusion trade list and candles. Needed to establish parity. Export the Strategy Tester "List of trades" and the chart's candles
+   for the same chart and window, note the chart timezone, send them as attachments. Verify: the validation script prints a parity status.
+   Other work continues without it.
+2. Cloudflare Access service token. Needed so the two automations can read the outbox and report. Follow docs/NOTIFICATION_SETUP.md; never paste the
+   secret in chat. Verify with its five checks. Other work continues.
+3. Tell me whether each notification task is Remote or Local. Needed to choose the secret mechanism. Continues without it.
+4. Terms review and permission to store Exness, Dukascopy, Binance and Coinbase data. Other work continues with the owner's own MT5 exports.
+5. State which feed produced the MT5 exports (broker, server, symbol). Needed to label the provider; without it the datasets stay unlabelled.
+6. GitHub Actions usage figures from Settings, Billing. Needed because the API is blocked here.
