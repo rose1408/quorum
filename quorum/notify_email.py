@@ -38,7 +38,8 @@ def compose(row, cfg):
     msg["Subject"] = SUBJECTS.get(row["kind"], "[Quorum] notification")
     msg["From"], msg["To"] = cfg["from"], cfg["to"]
     msg["X-Quorum-Outbox-Id"] = row["outbox_id"]            # lets a duplicate be recognised in the mailbox
-    body = [str(p.get("message", "")), "",
+    test = row["kind"] == "TEST_NOTIFICATION"
+    body = (["*** TEST NOTIFICATION - NOT A STRATEGY DISCOVERY ***", ""] if test else []) + [str(p.get("message", "")), "",
             f"Evidence: {p.get('evidence_ref', 'n/a')}", f"Artifact: {p.get('artifact_id', 'n/a')}",
             "Orders: DISABLED. Independent Quorum research, advisory only. This is not a trading instruction."]
     msg.set_content("\n".join(body))
@@ -63,9 +64,19 @@ def smtp_send(cfg, msg, factory=None):
             pass
 
 
+def record_status(backend, enabled, now):
+    """Publish only 'configured or not' and a time to the dashboard (lab_control); never a host, address or secret."""
+    try:
+        backend.query("INSERT INTO lab_control(k,v,updated_at,updated_by) VALUES ('email_status',?,?,'runner') "
+                      "ON CONFLICT(k) DO UPDATE SET v=excluded.v,updated_at=excluded.updated_at", [json.dumps({"enabled": bool(enabled), "checked_at": int(now)}), int(now)])
+    except Exception:
+        pass            # status is informational; it must never block delivery
+
+
 def deliver(backend, now, env, send=smtp_send):
     """Send due outbox rows. Returns {'enabled': bool, 'sent': n, 'failed': n}. Failures are recorded without secrets."""
     cfg = config(env)
+    record_status(backend, cfg is not None, now)
     if cfg is None:
         return {"enabled": False, "sent": 0, "failed": 0}
     sent = failed = 0
