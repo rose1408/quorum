@@ -1,0 +1,44 @@
+# Premium Fusion v1.05: interpreter gap analysis (2026-12-08)
+
+Source: owner upload `b3804623-attachment.txt` (34,845 bytes, 552 lines), SHA-256
+`7c33930f3979a724318ea0b58be2db55e72b860d4495b2cd5e461adba540fe93`. Pine `//@version=6`, `strategy("XAUUSD Premium Fusion v1.05 | Exness
+Pro Research", ...)`, designed for XAUUSD M15 with H1 confirmation, `process_orders_on_close=false`, slippage 10 ticks, commission 0. The
+original is preserved unmodified; nothing below edits it.
+
+Result of running Quorum's interpreter on it (production-equivalent code, `quorum.pine.parse`): rejected immediately with
+`PineUnsupported: only //@version=5 is supported`. This is the intended fail-closed behaviour. It is a roadmap defect only in the sense
+that the owner's real strategy cannot be researched until support exists.
+
+Probe of what follows version acceptance (the version line replaced locally to see the next failure; no result from it is a baseline):
+the parser stops at line 33 on an unsupported token. The constructs below are present in the source and each needs an explicit decision.
+
+## Constructs that affect trading decisions (must be implemented faithfully or the strategy stays unsupported)
+| Construct | Where | Note |
+|---|---|---|
+| Pine v6 semantics | whole file | v6 changes bool/na handling, integer division and short-circuit evaluation; each difference used must be tested |
+| Tuple destructuring `[diPlus, diMinus, adx] = ta.dmi(14, 14)` | line 88 | `ta.dmi` not implemented |
+| `request.security(syminfo.tickerid, htf, close[1], lookahead=barmerge.lookahead_on)` and `ta.ema(close, n)[1]` inside it | lines 89-90 | the interpreter supports `request.security` in v5 subset; the `[1]` offset plus lookahead_on must reproduce TradingView's confirmed-HTF behaviour exactly |
+| `ta.highest/lowest(...)[1]`, `ta.sma(atr, n)`, `ta.crossover/crossunder`, `ta.atr/rsi/ema` | several | mostly present; indexing a call result needs checking |
+| `var` series with `:=`, `nz`, `na`, `bar_index`, `barstate.isfirst/isconfirmed` | several | check each |
+| `input.time`, `timestamp(...)` with a timezone offset, `hour(t, "Etc/UTC")` | date filter, line 300 | not implemented |
+| `timeframe.in_seconds`, `timeframe.period`, `input.timeframe`, `syminfo.tickerid/mintick/pointvalue` | lines 79, 275 | not implemented |
+| `strategy.entry` with `comment`/`alert_message`, `strategy.exit` with `qty_percent`, `stop`, `limit`, two exits per entry, `strategy.close_all` | lines 369-420 | partial-exit order semantics must match TradingView's fill model, a major parity risk |
+| `strategy.position_size`, `strategy.position_avg_price`, `strategy.opentrades` | many | present in part |
+
+## Constructs that do not constrain trading (display or attribution) but must still be handled explicitly
+- 92 `table.*` calls (diagnostics dashboard) and one `line.*` call. These can be accepted only through a strict, declared display-only
+  allowlist that is reported in the baseline record; they are never silently skipped, and any other `table`/`line` use fails.
+- `alertcondition` (2 lines): display/alert only.
+- `strategy.closedtrades.*` accessors (`exit_id`, `entry_comment`, `profit`, `commission`, `entry_time`, `size`) at lines 220-310 feed
+  attribution counters and a `pendingExtraCost` accumulator ("stress" cost accounting). The source says these buckets do not constrain trading, but this must be
+  verified line by line before treating them as display-only; if any value feeds an order or a condition, they must be implemented.
+- `runtime.error` guards, `str.tostring` formatting.
+
+## Required before any baseline
+1. A decision for each item above, implemented with unit tests against known TradingView behaviour (not fixtures generated from the interpreter alone).
+2. The matching TradingView "List of trades" export and chart candles (owner action). Without them nothing may be called parity or baseline.
+3. The chart feed, timezone and slippage/commission assumptions recorded with the dataset.
+4. Fill-model differences (two exits per entry, 10-tick slippage, `process_orders_on_close=false`) documented as parity risks.
+
+Estimated size: a substantial change to the interpreter (version 6 acceptance, `ta.dmi`, time and timeframe built-ins, tuple assignment,
+order semantics) and not a small patch. It is the first code item in docs/COMPLETION_LEDGER.md.

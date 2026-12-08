@@ -207,3 +207,6 @@ Acceptance status (nothing marked complete without evidence):
 Strategy rule signals are labelled OBSERVATIONAL_UNQUALIFIED in the API and dashboard (PR #10) and remain isolated from qualification, paper testing, discovery alerts and champions; existing signals are preserved for audit.
 
 Historical data: the alternative-source assessment is in `docs/HISTORICAL_DATA_SOURCES.md`. Genuine retrievals: Coinbase BTC-USD M5, Binance BTCUSDT M5 klines (API), Exness tick archive XAUUSD (first rows read, UTC milliseconds) and file existence for US30 (2021 onward) and BTCUSD. Dukascopy and Deriv history retrieval were not achieved today and are recorded as unverified. No data was imported and no dataset was mixed or repaired.
+
+### Stage 17: completion directive audit (2026-12-08)
+Authoritative starting state recorded in docs/COMPLETION_LEDGER.md. Verified live: runner RUNNING (heartbeat 105 s), 345 jobs DONE, orders DISABLED, `OBSERVATIONAL_UNQUALIFIED` present in `/api/home`, observational notice on `/dashboard/classic`. Lab empty (0 uploads, strategies, datasets, experiments, watches; empty outbox). Premium Fusion v1.05 source located in owner uploads and rejected by the interpreter as Pine v6 (expected fail-closed); gap analysis in docs/PREMIUM_FUSION_V105_GAP.md. GitHub Actions usage endpoints are blocked from this environment.
