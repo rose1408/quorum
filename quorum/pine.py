@@ -222,8 +222,21 @@ class Parser:
                 op = ":="
             self.take("nl")
             return ("assign", name, value, False, line) if op == "=" else ("reassign", name, value, line)
-        if tok.val == "[":
-            raise PineUnsupported(f"line {line}: tuple assignment is not supported")
+        if tok.val == "[" and tok.kind == "op":
+            # tuple assignment: [a, b, c] = call(...)
+            self.i += 1
+            names = []
+            while True:
+                names.append(self.take("id").val)
+                if self.peek().val == ",":
+                    self.i += 1
+                    continue
+                break
+            self.take("op", "]")
+            self.take("op", "=")
+            value = self.expr()
+            self.take("nl")
+            return ("tuple", tuple(names), value, line)
         value = self.expr()
         if self.peek().val == "=>":
             raise PineUnsupported(f"line {line}: user-defined functions are not supported")
@@ -345,6 +358,16 @@ class Parser:
             e = self.expr()
             self.take("op", ")")
             return e
+        if tok.kind == "op" and tok.val == "[":
+            items = []
+            while self.peek().val != "]":
+                items.append(self.expr())
+                if self.peek().val == ",":
+                    self.i += 1
+                elif self.peek().val != "]":
+                    raise PineUnsupported(f"line {tok.line}: malformed list literal")
+            self.take("op", "]")
+            return ("list", tuple(items))
         if tok.kind == "id":
             word = tok.val
             if word in KEYWORDS_UNSUPPORTED:
@@ -373,6 +396,9 @@ class Parser:
 
 SUPPORTED_CALLS = {"request.security"} | {"array." + n for n in ("new_float", "new_int", "new_bool", "push", "pop", "get", "set", "size", "clear", "sum", "avg", "min", "max", "shift", "unshift", "first", "last", "slice")}
 UNSUPPORTED_PREFIXES = ("request.", "array.", "matrix.", "map.", "line.", "label.", "box.", "table.", "polyline.", "chart.")
+# Presentation-only namespaces. A call in them is accepted only in a statement the dependency slice proves cannot reach any
+# order, condition or order argument; if such a call is live the program is rejected.
+DISPLAY_PREFIXES = ("line.", "label.", "box.", "table.")
 
 
 def parse(src: str):
@@ -389,8 +415,8 @@ def _parse(src: str):
     m = re.search(r"//@version\s*=\s*(\d+)", src)
     if m:
         version = int(m.group(1))
-    if version != 5:
-        raise PineUnsupported("only //@version=5 is supported")
+    if version not in (5, 6):
+        raise PineUnsupported("only //@version=5 and //@version=6 are supported")
     p = Parser(toks)
     program = p.block(0)
     while p.peek().kind == "nl":
@@ -404,14 +430,41 @@ def _parse(src: str):
     if info["strategy"] is None:
         raise PineUnsupported("a strategy(...) declaration is required (indicators are not strategies)")
     _check(program, False)
+    info["skip"], info["slice_report"] = _slice(program)
+    info["skip_for"] = program          # the slice is valid only for this exact program object
     return program, info
+
+
+KNOWN_CALLS = {
+    "ta.sma", "ta.ema", "ta.rma", "ta.rsi", "ta.atr", "ta.highest", "ta.lowest", "ta.stdev", "ta.change", "ta.crossover",
+    "ta.crossunder", "ta.tr", "ta.dmi", "math.abs", "math.max", "math.min", "math.floor", "math.ceil", "math.round",
+    "math.sqrt", "math.pow", "math.log", "math.sign", "nz", "na", "hour", "minute", "second", "dayofweek", "year", "month",
+    "dayofmonth", "str.tostring", "timeframe.in_seconds", "timestamp", "runtime.error", "strategy", "plot", "plotshape",
+    "plotchar", "bgcolor", "hline", "alert", "alertcondition", "indicator", "request.security", "input.int", "input.float",
+    "input.bool", "input.string", "input.time", "input.timeframe", "input.source", "strategy.entry", "strategy.exit",
+    "strategy.close", "strategy.close_all", "strategy.cancel", "strategy.order", "strategy.closedtrades.exit_id",
+    "strategy.closedtrades.entry_comment", "strategy.closedtrades.entry_id", "strategy.closedtrades.entry_time",
+    "strategy.closedtrades.exit_time", "strategy.closedtrades.entry_price", "strategy.closedtrades.exit_price",
+    "strategy.closedtrades.size", "strategy.closedtrades.profit", "strategy.closedtrades.commission", "color.new", "color.rgb"}
+_NAMESPACES = ("ta", "math", "str", "input", "request", "timeframe", "syminfo", "barstate", "runtime", "strategy", "array",
+               "table", "line", "label", "box", "color", "matrix", "map", "polyline", "chart")
+
+
+def _known_call(name):
+    if name in KNOWN_CALLS or name.startswith(DISPLAY_PREFIXES) or name.startswith("array.") and name in SUPPORTED_CALLS:
+        return True
+    head = name.split(".")[0]
+    return "." in name and head not in _NAMESPACES      # method form on a user array: arr.push(x)
 
 
 def _walk_expr(e, in_cond, line=0):
     kind = e[0]
     if kind == "call":
         name = e[1]
-        if name.startswith(UNSUPPORTED_PREFIXES) and name not in SUPPORTED_CALLS:
+        if not _known_call(name) and not name.startswith(UNSUPPORTED_PREFIXES) and "." in name or \
+                (not _known_call(name) and "." not in name and name not in ("hour",)):
+            raise PineUnsupported(f"line {e[4]}: function {name!r} is not supported")
+        if name.startswith(UNSUPPORTED_PREFIXES) and name not in SUPPORTED_CALLS and not name.startswith(DISPLAY_PREFIXES):
             raise PineUnsupported(f"line {e[4]}: {name} is not supported")
         if name in STATEFUL_TA and in_cond:
             raise PineUnsupported(f"line {e[4]}: stateful {name} inside a condition is not supported")
@@ -431,6 +484,9 @@ def _walk_expr(e, in_cond, line=0):
     elif kind == "idx":
         _walk_expr(e[1], in_cond)
         _walk_expr(e[2], in_cond)
+    elif kind == "list":
+        for x in e[1]:
+            _walk_expr(x, in_cond)
 
 
 def _check(stmts, in_cond):
@@ -441,12 +497,184 @@ def _check(stmts, in_cond):
             _check(st[3], True)
         elif st[0] in ("assign", "reassign"):
             _walk_expr(st[2], in_cond)
+        elif st[0] == "tuple":
+            _walk_expr(st[2], in_cond)
         elif st[0] == "expr":
             _walk_expr(st[1], in_cond)
         elif st[0] == "for":
             for x in (st[2], st[3], st[4]):
                 _walk_expr(x, in_cond)
             _check(st[5], True)
+
+
+# ------------------------------------------------------------------ dependency slice (what can reach an order)
+def _names_in(node, out):
+    """Collect every identifier read inside an expression tree (including the receiver of an array method call)."""
+    if isinstance(node, tuple):
+        if node and node[0] == "name":
+            out.add(node[1])
+            return
+        if node and node[0] == "call" and isinstance(node[1], str) and "." in node[1]:
+            out.add(node[1].split(".")[0])
+        for x in node:
+            _names_in(x, out)
+    elif isinstance(node, (list, tuple)):
+        for x in node:
+            _names_in(x, out)
+
+
+def _writes(st):
+    k = st[0]
+    if k in ("assign", "reassign"):
+        return {st[1]}
+    if k == "tuple":
+        return set(st[1])
+    if k == "expr" and st[1][0] == "call":
+        name, args = st[1][1], st[1][2]
+        if name.startswith("array.") and args and args[0][0] == "name":
+            return {args[0][1]}
+        if "." in name and name.split(".")[0] not in ("strategy", "ta", "math", "str", "input", "array", "request", "timeframe",
+                                                     "syminfo", "barstate", "runtime", "table", "line", "label", "box", "color"):
+            return {name.split(".")[0]}
+    return set()
+
+
+def _is_order_call(st):
+    if st[0] != "expr" or st[1][0] != "call":
+        return False
+    n = st[1][1]
+    return (n.startswith("strategy.") and n not in ("strategy.convert_to_account", "strategy.convert_to_symbol")) or n == "runtime.error"
+
+
+def _influence(program):
+    """Backward slice from every order call and runtime guard. Returns (live statement ids, skipped descriptions).
+
+    A statement is live when it is an order call or guard, when it writes a name a live statement reads, or when it encloses a live
+    statement (its condition or loop bounds are then read too). Everything else cannot influence any order, so the interpreter
+    does not execute it; it is reported, not hidden. Presentation calls (tables, lines, labels) are rejected if they end up live.
+    """
+    flat = []
+
+    def collect(stmts, parents):
+        for st in stmts:
+            flat.append((st, parents))
+            if st[0] == "if":
+                collect(st[2], parents + (st,))
+                collect(st[3], parents + (st,))
+            elif st[0] == "for":
+                collect(st[5], parents + (st,))
+    collect(program, ())
+    live, need = set(), set()
+
+    def own_reads(st):
+        r = set()
+        k = st[0]
+        if k in ("assign", "reassign", "tuple"):
+            _names_in(st[2], r)
+        elif k == "expr":
+            _names_in(st[1], r)
+        elif k == "if":
+            _names_in(st[1], r)
+        elif k == "for":
+            for x in (st[2], st[3], st[4]):
+                _names_in(x, r)
+            r.discard(st[1])
+        return r
+
+    changed = True
+    while changed:
+        changed = False
+        for st, parents in flat:
+            if id(st) in live or st[0] in ("if", "for"):
+                continue
+            if _is_order_call(st) or (_writes(st) & need):
+                live.add(id(st))
+                need |= own_reads(st)
+                for par in parents:
+                    if id(par) not in live:
+                        live.add(id(par))
+                        need |= own_reads(par)
+                changed = True
+    skipped = []
+    for st, parents in flat:
+        if id(st) in live or st[0] in ("if", "for"):
+            continue
+        skipped.append({"line": st[-1], "kind": st[0], "writes": sorted(_writes(st))})
+    return live, skipped
+
+
+def _is_presentation(st):
+    """A statement whose only effect is drawing (table/line/label/box). Declaring `var table t = table.new(...)` counts."""
+    if st[0] == "expr":
+        return st[1][0] == "call" and st[1][1].startswith(DISPLAY_PREFIXES)
+    if st[0] == "assign":
+        return st[2][0] == "call" and st[2][1].startswith(DISPLAY_PREFIXES)
+    return False
+
+
+def _slice(program):
+    """Return (ids of statements the interpreter must not run, report). Only presentation statements are skipped, and only after
+    proving no other statement reads anything they define. Everything else runs, so runtime errors in diagnostics still halt.
+    The report also lists the statements that cannot influence any order (diagnostics/attribution) for the audit trail."""
+    flat = []
+
+    def collect(stmts):
+        for st in stmts:
+            flat.append(st)
+            if st[0] == "if":
+                collect(st[2])
+                collect(st[3])
+            elif st[0] == "for":
+                collect(st[5])
+    collect(program)
+    skip = {id(st) for st in flat if _is_presentation(st)}
+
+    def reads_of(st):
+        r = set()
+        if st[0] in ("assign", "reassign", "tuple"):
+            _names_in(st[2] if st[0] != "tuple" else st[2], r)
+        elif st[0] == "expr":
+            _names_in(st[1], r)
+        elif st[0] == "if":
+            _names_in(st[1], r)
+        elif st[0] == "for":
+            for x in (st[2], st[3], st[4]):
+                _names_in(x, r)
+        return r
+
+    def only_presentation(stmts):
+        return bool(stmts) and all(id(s) in skip for s in stmts)
+
+    changed = True
+    while changed:
+        changed = False
+        for st in flat:
+            if id(st) in skip:
+                continue
+            if st[0] == "if" and only_presentation(st[2]) and (not st[3] or only_presentation(st[3])):
+                skip.add(id(st))
+                changed = True
+            elif st[0] == "for" and only_presentation(st[5]):
+                skip.add(id(st))
+                changed = True
+            elif st[0] in ("assign", "reassign"):
+                # a local that only presentation statements read is itself presentation
+                w = _writes(st)
+                readers_p = any(w & reads_of(o) for o in flat if id(o) in skip)
+                readers_live = any(w & reads_of(o) for o in flat if id(o) not in skip and o is not st)
+                if w and readers_p and not readers_live:
+                    skip.add(id(st))
+                    changed = True
+    defined = {n for st in flat if id(st) in skip for n in _writes(st) if st[0] in ("assign", "reassign") or _is_presentation(st)}
+    reads = set()
+    for st in flat:
+        if id(st) not in skip:
+            reads |= reads_of(st)
+    leaked = defined & reads
+    if leaked:
+        raise PineUnsupported(f"presentation value(s) {sorted(leaked)} are read by non-presentation code")
+    live, nontrading = _influence(program)
+    return skip, {"presentation_statements": len(skip), "non_trading_statements": nontrading}
 
 
 # ------------------------------------------------------------------ unparser (canonical text)
@@ -540,21 +768,30 @@ class Result:
 
 
 class Interpreter:
-    def __init__(self, program, info, candles, tf, *, inputs=None, spread=0.0):
+    def __init__(self, program, info, candles, tf, *, inputs=None, spread=0.0, instrument=None):
         if len(candles) > MAX_BARS:
             raise PineError("too many bars")
         self.prog, self.info, self.c, self.tf = program, info, candles, tf
         self.inputs = dict(inputs or {})
         self.spread = float(spread)
+        self.instrument = dict(instrument or {})   # mintick, pointvalue, qty_step: owner-supplied, never guessed
+        self.v6 = info.get("version") == 6
+        # presentation-only statements are not run; a program changed after parsing (a mutant) is sliced again
+        self.skip = info.get("skip") if info.get("skip_for") is program else _slice(program)[0]
         s = info["strategy"] or {}
         self.on_close = bool(self._const(s.get("process_orders_on_close"), False))
+        self._strategy_settings(s)
+        self.qty_open, self.entry_qty, self.entry_comment = 0.0, 0.0, ""
+        self.closed = []                           # closed fragments, oldest first (strategy.closedtrades)
+        self.pos_hist, self.closed_hist = [], []
+        self.dmi = {}
         self.hist, self.cur, self.var_names, self.memo, self.state = {}, {}, set(), {}, {}
         self.i = 0
         self.pos = 0
         self.entry_price = NA
         self.entry_ts = NA
         self.entry_id = NA
-        self.orders, self.exits = [], {}
+        self.orders, self.exits, self.exits_seq = [], {}, []
         self.res = Result()
         self.input_names = {}
         self.ops = 0
@@ -635,9 +872,30 @@ class Interpreter:
         if n == "timeframe.period":
             return str(self.tf // 60) if self.tf % 60 == 0 and self.tf < 86400 else "D"
         if n == "strategy.position_size":
-            return float(self.pos) if j == self.i else NA
+            if j == self.i:
+                return float(self.pos) * self.qty_open if self.pos else 0.0
+            return self.pos_hist[j] if 0 <= j < len(self.pos_hist) else NA
         if n == "strategy.position_avg_price":
             return self.entry_price if j == self.i else NA
+        if n == "strategy.opentrades":
+            return (1.0 if self.pos else 0.0) if j == self.i else NA
+        if n == "strategy.closedtrades":
+            return float(len(self.closed)) if j == self.i else (self.closed_hist[j] if 0 <= j < len(self.closed_hist) else NA)
+        if n in ("strategy.fixed", "strategy.percent_of_equity", "strategy.cash", "strategy.commission.percent",
+                 "strategy.commission.cash_per_order", "strategy.commission.cash_per_contract"):
+            return n
+        if n.startswith("currency."):
+            return n
+        if n == "syminfo.mintick":
+            return self.instrument.get("mintick", NA) if _num(self.instrument.get("mintick")) else NA
+        if n == "syminfo.pointvalue":
+            return self.instrument.get("pointvalue", NA) if _num(self.instrument.get("pointvalue")) else NA
+        if n == "barstate.isfirst":
+            return j == 0
+        if n in ("barstate.isconfirmed", "barstate.ishistory"):
+            return True      # replay runs on closed historical bars only
+        if n in ("barstate.islast", "barstate.isrealtime", "barstate.isnew") and False:
+            return False
         if n in ("strategy.long", "strategy.short"):
             return n
         if n in _DOW:
@@ -712,6 +970,18 @@ class Interpreter:
             return (ev(args[1]) if len(args) > 1 else 0.0) if not _num(v) else v
         if name.startswith("input."):
             return self.read_input(e, j)
+        if name == "runtime.error":
+            raise PineError("runtime.error: " + str(ev(args[0]) if args else ""))
+        if name == "timeframe.in_seconds":
+            tfv = ev(args[0]) if args else str(self.tf // 60)
+            sec = self._tf_seconds(tfv if isinstance(tfv, str) else str(int(tfv) // 1))
+            if sec is None:
+                raise PineUnsupported(f"line {e[4]}: unsupported timeframe {tfv!r}")
+            return float(sec)
+        if name == "timestamp":
+            return self.timestamp_fn([ev(a) for a in args], e[4])
+        if name == "ta.dmi":
+            raise PineUnsupported(f"line {e[4]}: ta.dmi returns three series and is only valid in a tuple assignment")
         if name in ("strategy", "plot", "plotshape", "plotchar", "bgcolor", "hline", "label.new", "alert", "alertcondition", "indicator"):
             if name == "alert" and j == self.i:
                 self.res.alerts += 1
@@ -745,6 +1015,8 @@ class Interpreter:
             pass
         if "." in name and name.count(".") == 1 and self._is_array_name(name.split(".")[0], j):
             return self.array_fn("array." + name.split(".")[1], (("name", name.split(".")[0]),) + tuple(args), j)
+        if name.startswith("strategy.closedtrades."):
+            return self.closed_field(name.split(".", 2)[2], [ev(a) for a in args])
         if name.startswith("strategy."):
             if j != self.i:
                 return NA
@@ -860,7 +1132,7 @@ class Interpreter:
                     bars.append((b, c.open, c.high, c.low, c.close))
             from types import SimpleNamespace as _N
             cs = [_N(ts=b[0], open=b[1], high=b[2], low=b[3], close=b[4]) for b in bars]
-            sub = Interpreter(self.prog, self.info, cs, htf, inputs=self.inputs)
+            sub = Interpreter(self.prog, self.info, cs, htf, inputs=self.inputs, instrument=self.instrument)
             sub.consts = self.consts_own
             h = self.htf[htf] = (cs, sub, [0])
         cs, sub, ptr = h
@@ -896,6 +1168,75 @@ class Interpreter:
             sub.i = k
             self.sec_cache[key] = sub.ev(expr, k)
         return self.sec_cache[key]
+
+    _MON = {m: i + 1 for i, m in enumerate(("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"))}
+
+    def timestamp_fn(self, a, line):
+        """timestamp("01 Jan 2026 00:00 +0000") or timestamp(year, month, day[, hour, minute]) in UTC; returns milliseconds."""
+        import datetime as dt
+        if len(a) == 1 and isinstance(a[0], str):
+            m = re.fullmatch(r"\s*(\d{1,2})\s+([A-Za-z]{3})\s+(\d{4})(?:\s+(\d{1,2}):(\d{2}))?(?:\s+(?:GMT|UTC)?([+-]\d{2}):?(\d{2}))?\s*", a[0])
+            if not m or m.group(2).lower() not in self._MON:
+                raise PineUnsupported(f"line {line}: unsupported timestamp format {a[0]!r}")
+            off = 0
+            if m.group(6):
+                off = (1 if m.group(6)[0] == "+" else -1) * (abs(int(m.group(6))) * 3600 + int(m.group(7)) * 60)
+            d = dt.datetime(int(m.group(3)), self._MON[m.group(2).lower()], int(m.group(1)), int(m.group(4) or 0),
+                            int(m.group(5) or 0), tzinfo=dt.timezone.utc)
+            return float((int(d.timestamp()) - off) * 1000)
+        if 3 <= len(a) <= 6 and all(_num(x) for x in a):
+            v = [int(x) for x in a] + [0] * (5 - len(a))
+            return float(int(dt.datetime(v[0], v[1], v[2], v[3], v[4], tzinfo=dt.timezone.utc).timestamp()) * 1000)
+        raise PineUnsupported(f"line {line}: unsupported timestamp() arguments")
+
+    def dmi_series(self, di_len, adx_len):
+        """ta.dmi per TradingView: Wilder RMA seeded with the SMA of the first `length` values; computed once, causally."""
+        key = (di_len, adx_len)
+        if key in self.dmi:
+            return self.dmi[key]
+        c, n = self.c, len(self.c)
+        nan = float("nan")
+
+        def rma(src, length):
+            out, prev, buf = [nan] * n, None, []
+            for k in range(n):
+                x = src[k]
+                if x != x:
+                    prev = None if prev is None else prev
+                    continue
+                if prev is None:
+                    buf.append(x)
+                    if len(buf) == length:
+                        prev = sum(buf) / length
+                        out[k] = prev
+                else:
+                    prev = (x + (length - 1) * prev) / length
+                    out[k] = prev
+            return out
+        tr = [c[0].high - c[0].low] + [max(c[k].high - c[k].low, abs(c[k].high - c[k - 1].close), abs(c[k].low - c[k - 1].close))
+                                       for k in range(1, n)]
+        plus_dm, minus_dm = [nan] * n, [nan] * n
+        for k in range(1, n):
+            up, down = c[k].high - c[k - 1].high, -(c[k].low - c[k - 1].low)
+            plus_dm[k] = up if (up > down and up > 0) else 0.0
+            minus_dm[k] = down if (down > up and down > 0) else 0.0
+        trur, pr, mr = rma(tr, di_len), rma(plus_dm, di_len), rma(minus_dm, di_len)
+        plus, minus, last_p, last_m = [nan] * n, [nan] * n, nan, nan
+        for k in range(n):
+            if trur[k] == trur[k] and trur[k] != 0 and pr[k] == pr[k]:
+                last_p = 100.0 * pr[k] / trur[k]
+            if trur[k] == trur[k] and trur[k] != 0 and mr[k] == mr[k]:
+                last_m = 100.0 * mr[k] / trur[k]
+            plus[k], minus[k] = last_p, last_m              # fixnan: carry the last valid value forward
+        ratio = [nan] * n
+        for k in range(n):
+            if plus[k] == plus[k] and minus[k] == minus[k]:
+                s = plus[k] + minus[k]
+                ratio[k] = abs(plus[k] - minus[k]) / (1.0 if s == 0 else s)
+        adx = [100.0 * v if v == v else nan for v in rma(ratio, adx_len)]
+        res = tuple([NA if v != v else v for v in series] for series in (plus, minus, adx))
+        self.dmi[key] = res
+        return res
 
     def read_input(self, e, j):
         name, args, kw = e[1], e[2], dict(e[3])
@@ -973,9 +1314,23 @@ class Interpreter:
         key = (site, j)
         if key in self.memo:
             return self.memo[key]
-        st = self.state.setdefault(site, {"last": -1, "a": None, "b": None})
+        st = self.state.setdefault(site, {"last": -1, "a": None, "b": None, "ba": [], "bb": []})
         if st["last"] > j:
             raise PineError("non-monotonic evaluation")
+        # TradingView seeding: the first value is the SMA of the first `n` valid inputs and is na before that; a na input
+        # after seeding gives na and the next value is seeded again from `n` fresh inputs (Pine: na(prev) ? sma : recursive).
+        alpha = 2.0 / (n + 1) if name == "ta.ema" else 1.0 / n
+
+        def step(prev, buf, x):
+            if prev is None:
+                buf.append(x)
+                if len(buf) < n:
+                    return None
+                s = sum(buf[-n:]) / n
+                del buf[:]
+                return s
+            return alpha * x + (1 - alpha) * prev
+
         for k in range(st["last"] + 1, j + 1):
             if name == "ta.atr":
                 x = self.ta("ta.tr", (), {}, k)
@@ -985,90 +1340,245 @@ class Interpreter:
             else:
                 x = self.ev(args[0], k)
             if not _num(x):
+                st["a"] = st["b"] = None
+                st["ba"], st["bb"] = [], []
                 self.memo[(site, k)] = NA
                 continue
             if name == "ta.rsi":
-                up, dn = max(x, 0.0), max(-x, 0.0)
-                st["a"] = up if st["a"] is None else (st["a"] * (n - 1) + up) / n
-                st["b"] = dn if st["b"] is None else (st["b"] * (n - 1) + dn) / n
-                v = 100.0 if st["b"] == 0 else 100 - 100 / (1 + st["a"] / st["b"])
+                alpha = 1.0 / n
+                st["a"] = step(st["a"], st["ba"], max(x, 0.0))
+                st["b"] = step(st["b"], st["bb"], max(-x, 0.0))
+                if st["a"] is None:
+                    v = NA
+                elif st["b"] == 0:
+                    v = 100.0
+                else:
+                    v = 100 - 100 / (1 + st["a"] / st["b"])
             else:
-                alpha = 2.0 / (n + 1) if name == "ta.ema" else 1.0 / n
-                st["a"] = x if st["a"] is None else alpha * x + (1 - alpha) * st["a"]
-                v = st["a"]
+                st["a"] = step(st["a"], st["ba"], x)
+                v = NA if st["a"] is None else st["a"]
             self.memo[(site, k)] = v
         st["last"] = j
         return self.memo.get((site, j), NA)
 
     # --- strategy
+    def _strategy_settings(self, s):
+        """Read the strategy(...) properties the order engine depends on. Anything it cannot reproduce fails explicitly."""
+        c = self._const
+        if c(s.get("pyramiding"), 0) not in (0, 0.0):
+            raise PineUnsupported("pyramiding above 0 is not supported")
+        qt = s.get("default_qty_type")
+        if qt is not None and qt != ("name", "strategy.fixed"):
+            raise PineUnsupported("only default_qty_type=strategy.fixed is supported")
+        self.default_qty = float(c(s.get("default_qty_value"), 1.0))
+        if not self.default_qty > 0:
+            raise PineUnsupported("default_qty_value must be positive")
+        cv = c(s.get("commission_value"), 0.0)
+        if cv not in (0, 0.0):
+            raise PineUnsupported("a non-zero commission is not supported (no commission model is verified)")
+        self.slip_ticks = float(c(s.get("slippage"), 0.0))
+        if self.slip_ticks and not _num(self.instrument.get("mintick")):
+            raise PineUnsupported("strategy slippage is expressed in ticks: supply instrument metadata (mintick)")
+        self.slip = self.slip_ticks * float(self.instrument.get("mintick", 0.0))
+
+    def _tick(self, x):
+        """TradingView rounds order prices to the instrument's tick; without tick metadata prices are left exact."""
+        mt = self.instrument.get("mintick")
+        return x if not (_num(x) and _num(mt) and mt > 0) else math.floor(x / mt + 0.5) * mt
+
+    def _round_qty(self, q):
+        step = self.instrument.get("qty_step")
+        return q if not _num(step) or step <= 0 else math.floor(q / step + 1e-9) * step
+
     def strategy_call(self, name, args, kw):
         a = [self.ev(x) for x in args]
         k = {n: self.ev(v) for n, v in kw.items()}
         if name == "strategy.entry":
             ident = a[0] if a else k.get("id")
             side = a[1] if len(a) > 1 else k.get("direction")
-            self.orders.append(("entry", ident, 1 if side == "strategy.long" else -1))
+            qty = k.get("qty", a[2] if len(a) > 2 else None)
+            if any(x in k for x in ("limit", "stop", "oca_name", "oca_type", "when")) or (len(a) > 3):
+                raise PineUnsupported("strategy.entry: only market entries (id, direction, qty, comment) are supported")
+            self.orders.append(("entry", ident, 1 if side == "strategy.long" else -1,
+                                float(qty) if _num(qty) else None, k.get("comment") or ""))
         elif name == "strategy.exit":
             ident = a[0] if a else k.get("id")
             frm = a[1] if len(a) > 1 else k.get("from_entry", "")
-            self.exits[frm] = {"id": ident, "stop": k.get("stop"), "limit": k.get("limit"), "from": frm}
+            for bad in ("profit", "loss", "trail_price", "trail_points", "trail_offset", "when", "comment_profit",
+                        "comment_loss", "comment_trailing", "oca_name"):
+                if bad in k:
+                    raise PineUnsupported(f"strategy.exit: {bad} is not supported")
+            pct, qty = k.get("qty_percent"), k.get("qty")
+            if _num(pct) and _num(qty):
+                raise PineUnsupported("strategy.exit: give qty or qty_percent, not both")
+            prior = self.exits.get(ident)
+            self.exits[ident] = {"id": ident, "from": frm or "", "stop": self._tick(k.get("stop")), "limit": self._tick(k.get("limit")),
+                                 "pct": float(pct) if _num(pct) else (None if _num(qty) else 100.0),
+                                 "qty": float(qty) if _num(qty) else None,
+                                 "seq": prior["seq"] if prior else len(self.exits_seq), "comment": k.get("comment") or ""}
+            if not prior:
+                self.exits_seq.append(ident)
         elif name in ("strategy.close", "strategy.close_all"):
-            self.orders.append(("close", a[0] if a else None, 0))
-        elif name == "strategy.cancel" or name == "strategy.order":
-            raise PineUnsupported(f"{name} is not supported")
+            self.orders.append(("close", a[0] if (a and name == "strategy.close") else None, 0, None, k.get("comment") or ""))
+        elif name == "strategy.closedtrades" or name == "strategy.opentrades":
+            return NA
+        elif name.startswith("strategy.closedtrades."):
+            return self.closed_field(name.split(".", 2)[2], a)
         else:
             raise PineUnsupported(f"{name} is not supported")
         return NA
 
-    def fill(self, price, ts, reason):
+    def closed_field(self, field_name, a):
+        n = a[0] if a else NA
+        if not _num(n) or not (0 <= int(n) < len(self.closed)):
+            return NA
+        f = self.closed[int(n)]
+        if field_name == "exit_id":
+            return f["exit_id"]
+        if field_name == "entry_comment":
+            return f["entry_comment"]
+        if field_name == "entry_id":
+            return f["id"]
+        if field_name == "entry_time":
+            return f["entry_ts"] * 1000
+        if field_name == "exit_time":
+            return f["exit_ts"] * 1000
+        if field_name == "entry_price":
+            return f["entry_price"]
+        if field_name == "exit_price":
+            return f["exit_price"]
+        if field_name == "size":
+            return f["qty"] * (1 if f["side"] == "long" else -1)
+        if field_name == "commission":
+            return 0.0
+        if field_name == "profit":
+            pv = self.instrument.get("pointvalue")
+            if not _num(pv):
+                raise PineUnsupported("strategy.closedtrades.profit needs instrument metadata (pointvalue)")
+            return (f["exit_price"] - f["entry_price"]) * (1 if f["side"] == "long" else -1) * f["qty"] * pv
+        raise PineUnsupported(f"strategy.closedtrades.{field_name} is not supported")
+
+    def _record_fragment(self, price, ts, qty, reason, exit_id):
+        side = "long" if self.pos > 0 else "short"
+        gross = (price - self.entry_price) * self.pos
+        frag = {"id": self.entry_id, "side": side, "entry_ts": self.entry_ts, "entry_price": self.entry_price, "exit_ts": ts,
+                "exit_price": price, "reason": reason, "pnl": gross - self.spread, "qty": qty,
+                "ret": (gross - self.spread) / self.entry_price, "exit_id": exit_id or reason,
+                "entry_comment": self.entry_comment}
+        self.res.trades.append(frag)
+        self.closed.append(frag)
+        self.qty_open = round(self.qty_open - qty, 12)
+        if self.qty_open <= 1e-12:
+            self.pos, self.entry_price, self.entry_ts, self.entry_id = 0, NA, NA, NA
+            self.qty_open, self.entry_qty, self.entry_comment = 0.0, 0.0, ""
+            self.exits, self.exits_seq = {}, []     # exit orders die with the position
+
+    def fill(self, price, ts, reason, qty=None, exit_id=None):
         if self.pos == 0:
             return
-        gross = (price - self.entry_price) * self.pos
-        self.res.trades.append({"id": self.entry_id, "side": "long" if self.pos > 0 else "short",
-                                "entry_ts": self.entry_ts, "entry_price": self.entry_price, "exit_ts": ts,
-                                "exit_price": price, "reason": reason, "pnl": gross - self.spread,
-                                "ret": (gross - self.spread) / self.entry_price})
-        self.pos, self.entry_price, self.entry_ts, self.entry_id = 0, NA, NA, NA
+        self._record_fragment(price, ts, self.qty_open if qty is None else min(qty, self.qty_open), reason, exit_id)
 
-    def open_pos(self, side, price, ts, ident):
+    def open_pos(self, side, price, ts, ident, qty=None, comment=""):
+        q = self._round_qty(qty if _num(qty) else self.default_qty)
+        if not q > 0:
+            return
         self.pos, self.entry_price, self.entry_ts, self.entry_id = side, price, ts, ident
+        self.qty_open = self.entry_qty = q
+        self.entry_comment = comment
 
     def run_orders(self, bar, at_open):
-        """Fill queued market orders. at_open: fill at this bar's open; else at its close."""
-        price = bar.open if at_open else bar.close
+        """Fill queued market orders. at_open: fill at this bar's open; else at its close. Slippage is adverse."""
+        base = bar.open if at_open else bar.close
         pending, self.orders = self.orders, []
-        for kind, ident, side in pending:
+        for kind, ident, side, qty, comment in pending:
             if kind == "close":
                 if self.pos and (ident is None or ident == self.entry_id):
-                    self.fill(price, bar.ts, "close")
+                    self.fill(base - self.slip * self.pos, bar.ts, "close", exit_id=comment or "close")
             elif kind == "entry":
                 if self.pos == side:
                     continue
                 if self.pos:
-                    self.fill(price, bar.ts, "reverse")
-                self.open_pos(side, price, bar.ts, ident)
+                    self.fill(base - self.slip * self.pos, bar.ts, "reverse")
+                self.open_pos(side, base + self.slip * side, bar.ts, ident, qty, comment)
 
     def check_exits(self, bar):
-        if not self.pos:
+        """Fill stop/limit exit orders along TradingView's assumed intrabar path (open to the nearer extreme first)."""
+        if not self.pos or not self.exits:
             return
-        ex = self.exits.get(self.entry_id) or self.exits.get("")
-        if not ex:
-            return
-        stop, limit = ex.get("stop"), ex.get("limit")
-        if self.pos > 0:
-            if _num(stop) and bar.low <= stop:
-                return self.fill(min(bar.open, stop), bar.ts, "stop")
-            if _num(limit) and bar.high >= limit:
-                return self.fill(max(bar.open, limit), bar.ts, "limit")
-        else:
-            if _num(stop) and bar.high >= stop:
-                return self.fill(max(bar.open, stop), bar.ts, "stop")
-            if _num(limit) and bar.low <= limit:
-                return self.fill(min(bar.open, limit), bar.ts, "limit")
+        long_ = self.pos > 0
+        o, h, l = bar.open, bar.high, bar.low
+        up_first = (h - o) < (o - l)
+        pts = [o, h, l, bar.close] if up_first else [o, l, h, bar.close]
+        orders = sorted((x for x in self.exits.values() if x["from"] in ("", self.entry_id)), key=lambda x: x["seq"])
+        # reserved quantity per exit order, in creation order, never above what is still open
+        avail, reserved = self.qty_open, {}
+        for x in orders:
+            want = self.entry_qty * x["pct"] / 100.0 if x["pct"] is not None else (x["qty"] or 0.0)
+            if want < self.entry_qty - 1e-12 and not _num(self.instrument.get("qty_step")):
+                raise PineUnsupported("a partial exit needs the instrument's quantity step (qty_step); TradingView rounds the "
+                                      "quantity and the rounding cannot be guessed")
+            q = min(self._round_qty(want), avail)
+            reserved[x["id"]] = q
+            avail = round(avail - q, 12)
+        events = []   # (segment, distance along segment, creation order, kind, order)
+        for x in orders:
+            for kind in ("stop", "limit"):
+                lvl = x[kind]
+                if not _num(lvl) or reserved[x["id"]] <= 0:
+                    continue
+                gap = (o <= lvl) if (kind == "stop") == long_ else (o >= lvl)   # stop below for long, limit above for long
+                if kind == "stop" and long_ and o <= lvl or kind == "stop" and not long_ and o >= lvl:
+                    events.append((0, 0.0, x["seq"], kind, x))
+                    continue
+                if kind == "limit" and long_ and o >= lvl or kind == "limit" and not long_ and o <= lvl:
+                    events.append((0, 0.0, x["seq"], kind, x))
+                    continue
+                for s in range(3):
+                    p0, p1 = pts[s], pts[s + 1]
+                    if min(p0, p1) <= lvl <= max(p0, p1) and p0 != p1:
+                        events.append((s + 1, abs(lvl - p0), x["seq"], kind, x))
+                        break
+        events.sort(key=lambda e: e[:3])
+        done = set()
+        for _, _, _, kind, x in events:
+            if not self.pos or x["id"] in done:
+                continue
+            q = min(reserved[x["id"]], self.qty_open)
+            if q <= 0:
+                continue
+            lvl = x[kind]
+            if kind == "stop":
+                px = (min(o, lvl) if long_ else max(o, lvl)) - self.slip * self.pos
+            else:
+                px = max(o, lvl) if long_ else min(o, lvl)
+            self._record_fragment(px, bar.ts, q, kind, x["id"])
+            done.add(x["id"])
+            self.exits.pop(x["id"], None)
+
+    def cond(self, v, line=0):
+        """Condition value. Pine v6 has no implicit number-to-bool cast and a bool cannot be na (na counts as false)."""
+        if self.v6 and v is not NA and not isinstance(v, bool):
+            raise PineUnsupported(f"line {line}: Pine v6 requires a bool condition, not {type(v).__name__}")
+        return v is not NA and bool(v)
 
     def exec_stmts(self, stmts):
         for st in stmts:
             kind = st[0]
+            if id(st) in self.skip:
+                continue        # presentation only, proven not to feed anything else (see _slice)
+            if kind == "tuple":
+                call = st[2]
+                if call[0] == "call" and call[1] == "ta.dmi":
+                    dl = int(self.ev(call[2][0])) if call[2] else 14
+                    al = int(self.ev(call[2][1])) if len(call[2]) > 1 else dl
+                    series = self.dmi_series(dl, al)
+                    if len(st[1]) != 3:
+                        raise PineUnsupported(f"line {st[3]}: ta.dmi returns three values")
+                    for nm, s in zip(st[1], series):
+                        self.cur[nm] = s[self.i]
+                else:
+                    raise PineUnsupported(f"line {st[3]}: tuple assignment is supported only for ta.dmi")
+                continue
             if kind == "assign":
                 name, value, is_var = st[1], st[2], st[3]
                 if is_var:
@@ -1083,7 +1593,7 @@ class Interpreter:
                 self.name_exists(st[1], st[3])
                 self.cur[st[1]] = self.ev(st[2])
             elif kind == "if":
-                c = self.ev(st[1])
+                c = self.cond(self.ev(st[1]), st[4]) if self.v6 else self.ev(st[1])
                 self.exec_stmts(st[2] if (c is not NA and c) else st[3])
             elif kind == "expr":
                 self.ev(st[1])
@@ -1094,10 +1604,16 @@ class Interpreter:
                 if abs(hi - lo) / abs(step) > MAX_LOOP:
                     raise PineError("for loop exceeds the iteration limit")
                 v = lo
+                guard = 0
                 while (v <= hi) if step > 0 else (v >= hi):
                     self.cur[st[1]] = v
                     self.exec_stmts(st[5])
                     v += step
+                    guard += 1
+                    if self.v6:      # Pine v6 re-evaluates the loop bound on every iteration
+                        hi = self.ev(st[3])
+                        if not _num(hi) or guard > MAX_LOOP:
+                            raise PineError("for loop exceeds the iteration limit" if guard > MAX_LOOP else "loop bound became na")
                 self.cur.pop(st[1], None)
 
     def name_exists(self, n, line):
@@ -1125,6 +1641,8 @@ class Interpreter:
             self.exec_stmts(self.prog)
             if self.on_close:
                 self.run_orders(bar, False)
+            self.pos_hist.append(float(self.pos) * self.qty_open if self.pos else 0.0)
+            self.closed_hist.append(float(len(self.closed)))
             for n, v in self.cur.items():
                 h = self.hist.setdefault(n, [])
                 while len(h) < i:
@@ -1136,9 +1654,9 @@ class Interpreter:
         return self.res
 
 
-def run_pine(source, candles, tf, *, inputs=None, spread=0.0, parsed=None):
+def run_pine(source, candles, tf, *, inputs=None, spread=0.0, parsed=None, instrument=None):
     program, info = parsed or parse(source)
-    return Interpreter(program, info, candles, tf, inputs=inputs, spread=spread).run()
+    return Interpreter(program, info, candles, tf, inputs=inputs, spread=spread, instrument=instrument).run()
 
 
 def parity(interpreted, reference, *, price_tol=1e-6, time_tol=0):
