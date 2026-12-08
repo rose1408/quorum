@@ -28,3 +28,25 @@ CREATE TABLE IF NOT EXISTS quorum_query_profile(
   updated_at INTEGER NOT NULL,
   PRIMARY KEY(day,sig)
 );
+
+-- Chunked data uploads (candle exports, TradingView trade lists). Additive. Rollback: DROP TABLE lab_file_chunks; DROP TABLE lab_files;
+-- The file row describes the upload and is immutable except for its processing status; chunks are transport only and may be
+-- deleted once the file is no longer UPLOADING/PENDING_VALIDATION (the runner records the whole-file SHA-256 as provenance).
+CREATE TABLE IF NOT EXISTS lab_files(
+  file_id TEXT PRIMARY KEY, kind TEXT NOT NULL, filename TEXT NOT NULL, size_bytes INTEGER NOT NULL, sha256 TEXT NOT NULL,
+  chunk_count INTEGER NOT NULL, symbol TEXT NOT NULL, provider TEXT NOT NULL, timeframe_seconds INTEGER, utc_offset_seconds INTEGER NOT NULL,
+  price_convention TEXT, meta_json TEXT NOT NULL, fixture INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, uploaded_by TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'UPLOADING', reason TEXT, dataset_id TEXT, finished_at INTEGER);
+CREATE TRIGGER IF NOT EXISTS lab_files_description_immutable BEFORE UPDATE OF file_id, kind, filename, size_bytes, sha256, chunk_count, symbol, provider, timeframe_seconds, utc_offset_seconds, price_convention, meta_json, fixture, created_at, uploaded_by ON lab_files BEGIN SELECT RAISE(ABORT,'uploaded file descriptions are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS lab_files_delete_only_aborted BEFORE DELETE ON lab_files WHEN OLD.status<>'ABORTED' BEGIN SELECT RAISE(ABORT,'only aborted uploads can be removed'); END;
+CREATE TABLE IF NOT EXISTS lab_file_chunks(
+  file_id TEXT NOT NULL, chunk_no INTEGER NOT NULL, bytes INTEGER NOT NULL, sha256 TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(file_id, chunk_no));
+CREATE TRIGGER IF NOT EXISTS lab_file_chunks_no_update BEFORE UPDATE ON lab_file_chunks BEGIN SELECT RAISE(ABORT,'chunks are write-once'); END;
+CREATE TRIGGER IF NOT EXISTS lab_file_chunks_delete_guard BEFORE DELETE ON lab_file_chunks WHEN (SELECT status FROM lab_files WHERE file_id=OLD.file_id) IN ('UPLOADING','PENDING_VALIDATION') BEGIN SELECT RAISE(ABORT,'chunks of an unprocessed upload cannot be deleted'); END;
+
+-- Parsed TradingView trade lists (from lab_files kind TRADES). Immutable provenance; the raw file hash is recorded.
+CREATE TABLE IF NOT EXISTS lab_trade_lists(
+  file_id TEXT PRIMARY KEY, symbol TEXT NOT NULL, provider TEXT NOT NULL, trade_count INTEGER NOT NULL, open_at_export INTEGER NOT NULL,
+  sha256 TEXT NOT NULL, utc_offset_seconds INTEGER NOT NULL, fixture INTEGER NOT NULL DEFAULT 0, trades_json TEXT NOT NULL, created_at INTEGER NOT NULL);
+CREATE TRIGGER IF NOT EXISTS lab_trade_lists_no_update BEFORE UPDATE ON lab_trade_lists BEGIN SELECT RAISE(ABORT,'trade lists are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS lab_trade_lists_no_delete BEFORE DELETE ON lab_trade_lists BEGIN SELECT RAISE(ABORT,'trade lists are immutable'); END;

@@ -73,8 +73,24 @@ def _quality_context(backend, symbol, provider, tf, now):
     return evidence, repairs, events
 
 
+def is_fixture(symbol):
+    """Fixture data (uploaded test files) is labelled FIXTURE_* end to end and never reaches the genuine discovery channel."""
+    return str(symbol).startswith("FIXTURE_")
+
+
+def load_fixture_candles(backend, symbol, provider, tf):
+    from .data_import import DatasetStore
+    store = DatasetStore(backend)          # creates the tables when no dataset has ever been imported
+    row = backend.query("SELECT dataset_id FROM lab_datasets WHERE symbol=? AND provider=? AND timeframe_seconds=? ORDER BY imported_at DESC LIMIT 1",
+                        [symbol, provider, tf])
+    return store.load(row[0]["dataset_id"])[0] if row else []
+
+
 def qualify(backend, symbol, provider, tf, now, limit=MAX_CANDLES):
     """Load a stream and classify it. Returns (all candles, report). Strategy work must use qualified_candles(candles, report)."""
+    if is_fixture(symbol):
+        candles = load_fixture_candles(backend, symbol, provider, tf)
+        return candles, assess(candles, symbol, provider, tf, now)
     candles = load_candles(backend, symbol, provider, tf, limit=limit)
     evidence, repairs, events = _quality_context(backend, symbol, provider, tf, now)
     return candles, assess(candles, symbol, provider, tf, now, evidence, repairs, events)
@@ -93,7 +109,8 @@ class Runner:
         ResearchLedger(conn)               # idempotent: creates rl_* tables and their append-only triggers
         conn.executescript(PAPER_SCHEMA)   # pp_watch / pp_trades
         self.handlers = handlers or {"DATA_QUALITY": self.h_quality, "RESEARCH_ROUND": self.h_round, "VALIDATE_UPLOAD": self.h_validate,
-                                     "ALERT_CHECK": self.h_alerts, "PAPER_STEP": self.h_paper}
+                                     "ALERT_CHECK": self.h_alerts, "PAPER_STEP": self.h_paper,
+                                     "IMPORT_FILE": self.h_import_file}
 
     # ---- scheduling: idempotent, bucketed, bounded -------------------------------------------------
     def tick(self):
@@ -106,6 +123,17 @@ class Runner:
         for r in self.backend.query("SELECT upload_id FROM lab_uploads WHERE status='PENDING_VALIDATION' ORDER BY uploaded_at LIMIT 20"):
             self.queue.enqueue("VALIDATE_UPLOAD", r["upload_id"], {"upload_id": r["upload_id"]}, now)
             n += 1
+        try:
+            for r in self.backend.query("SELECT file_id FROM lab_files WHERE status='PENDING_VALIDATION' ORDER BY created_at LIMIT 10"):
+                self.queue.enqueue("IMPORT_FILE", r["file_id"], {"file_id": r["file_id"]}, now)
+                n += 1
+        except Exception:
+            pass        # table not applied yet
+        try:
+            from .lab_files import sweep_stale
+            sweep_stale(self.backend, None, now)
+        except Exception:
+            pass        # table not applied yet
         self.queue.enqueue("ALERT_CHECK", f"alerts:{hour}", {}, now)
         n += 1
         if not self.paused():
@@ -167,16 +195,18 @@ class Runner:
         if len(candles) < 1000:
             return {"status": "INSUFFICIENT_DATA", "bars": len(candles)}
         ledger = ResearchLedger(conn)
-        store = EvolutionStore(conn, baseline_markets=("XAUUSD", "US30", "BTCUSD"))
+        store = EvolutionStore(conn, baseline_markets=("XAUUSD", "US30", "BTCUSD") + ((p["symbol"],) if is_fixture(p["symbol"]) else ()))
         if self.paused():
             return {"status": "PAUSED_BY_OWNER"}
         rep = research_round(ledger, store, source=row[0]["source_text"], candles=candles, tf=p["tf"], symbol=p["symbol"],
                              provider=p["provider"], now=self.clock(), spread=SPREAD.get(p["symbol"], 0.0),
                              calendar_version=SESSION_MARKETS.get(p["symbol"]), source_label="cloud-runner")
         from .research_alerts import from_round
-        from_round(conn, rep, now=self.clock())
+        if not is_fixture(p["symbol"]):
+            from_round(conn, rep, now=self.clock())      # fixtures never raise notifications
         conn.commit()
-        return {"status": rep.get("status"), "reason": rep.get("reason"), "spread_assumed": SPREAD.get(p["symbol"], 0.0)}
+        return {"status": rep.get("status"), "reason": rep.get("reason"), "spread_assumed": SPREAD.get(p["symbol"], 0.0),
+                **({"fixture": True} if is_fixture(p["symbol"]) else {})}
 
     def h_validate(self, job, conn):
         from .pine import parse, PineError
@@ -207,6 +237,13 @@ class Runner:
         conn.commit()
         return {"status": "ACCEPTED", "artifact_id": art.artifact_id}
 
+    def h_import_file(self, job, conn):
+        from .lab_files import import_file
+        row = self.backend.query("SELECT * FROM lab_files WHERE file_id=?", [job["params"]["file_id"]])
+        if not row or row[0]["status"] != "PENDING_VALIDATION":
+            return {"status": "NOTHING_TO_DO"}
+        return import_file(self.backend, conn, row[0], self.clock())
+
     def h_alerts(self, job, conn):
         from .lab_outbox import collect_alerts
         res = collect_alerts(self.backend, self.clock())
@@ -220,7 +257,9 @@ class Runner:
         if self.paused():
             return {"status": "PAUSED_BY_OWNER"}
         aid = job["params"]["artifact_id"]
-        store = EvolutionStore(conn, baseline_markets=("XAUUSD", "US30", "BTCUSD"))
+        sym0 = self.backend.query("SELECT symbol FROM lab_strategies WHERE artifact_id=?", [aid])
+        fx = (sym0[0]["symbol"],) if sym0 and is_fixture(sym0[0]["symbol"]) else ()
+        store = EvolutionStore(conn, baseline_markets=("XAUUSD", "US30", "BTCUSD") + fx)
         ledger = ResearchLedger(conn)
         manifest = json.loads(store.load(aid).manifest_json)
         sym, prov, tf = manifest["symbol"], manifest["provider"], manifest["timeframe"]
@@ -235,16 +274,20 @@ class Runner:
             start = latest[0].ts
             conn.execute("INSERT OR IGNORE INTO lab_watch_window VALUES (?,?)", (aid, start))
             conn.commit()
-        rows = self.backend.query("SELECT epoch,open,high,low,close FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? "
-                                  "AND epoch>=? ORDER BY epoch LIMIT ?", [sym, prov, tf, start, MAX_CANDLES])
-        candles = [SimpleNamespace(ts=r["epoch"], open=r["open"], high=r["high"], low=r["low"], close=r["close"]) for r in rows]
+        if is_fixture(sym):
+            candles = [c for c in load_fixture_candles(self.backend, sym, prov, tf) if c.ts >= start][:MAX_CANDLES]
+        else:
+            rows = self.backend.query("SELECT epoch,open,high,low,close FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? "
+                                      "AND epoch>=? ORDER BY epoch LIMIT ?", [sym, prov, tf, start, MAX_CANDLES])
+            candles = [SimpleNamespace(ts=r["epoch"], open=r["open"], high=r["high"], low=r["low"], close=r["close"]) for r in rows]
         watch = PaperWatch(conn, ledger, store)
         now = self.clock()
         if watch.status(aid) is None:
             watch.start(aid, candles, now=now, spread=SPREAD.get(sym, 0.0), calendar_version=SESSION_MARKETS.get(sym),
                         session_market=sym in SESSION_MARKETS)
         result = watch.step(aid, candles, now=now)
-        from_watch(conn, aid, result, watch.status(aid), now=now)
+        if not is_fixture(sym):
+            from_watch(conn, aid, result, watch.status(aid), now=now)
         conn.commit()
         return {"status": result}
 

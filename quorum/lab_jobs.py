@@ -15,7 +15,7 @@ from .d1 import D1QuotaError, D1Connection, render
 class StaleFence(Exception):
     pass
 
-KINDS = ("RESEARCH_ROUND", "PAPER_STEP", "ALERT_CHECK", "DATA_QUALITY", "VALIDATE_UPLOAD")
+KINDS = ("RESEARCH_ROUND", "PAPER_STEP", "ALERT_CHECK", "DATA_QUALITY", "VALIDATE_UPLOAD", "IMPORT_FILE")
 MAX_ATTEMPTS = 3
 LEASE_SECONDS = 900
 DAILY_ROW_BUDGET = 1_000_000  # research runner share of the 5M/day D1 free read allowance
