@@ -53,7 +53,7 @@ def assess(candles, symbol, provider, tf, now, evidence=(), repairs=(), events=(
         if calendar and not cal.is_open(c.ts):
             note("BAR_INSIDE_CLOSED_TIME")
             defects.append((c.ts, "BAR_INSIDE_CLOSED_TIME"))
-    repaired_empty = {(r["from_epoch"], r["end_epoch"]): r for r in repairs if "EMPTY" in str(r["status"])}
+    repaired_empty = {(r["from_epoch"], r["end_epoch"]): r for r in repairs if "EMPTY" in str(r["status"]) or str(r["status"]) == "PROVIDER_HAS_NO_DATA"}
     for a, b in zip(candles, candles[1:]):
         if b.ts <= a.ts:
             note("NON_MONOTONIC")
