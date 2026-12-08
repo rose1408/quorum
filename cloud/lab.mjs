@@ -136,9 +136,21 @@ async function fileRoute(db,path,b,t){
 }
 
 // ---- reads (every table may be absent before the first runner start: degrade, never fail) --------------------------------
+// Email Notifications section. Only sanitized, fixed-vocabulary text reaches the page: no hosts, addresses or secrets exist in D1,
+// and any error text outside a conservative pattern is replaced by a generic label.
+const safeErr=e=>e==null||e===""?null:(/^[A-Za-z0-9_ .:-]{1,60}$/.test(String(e))?String(e):"DELIVERY_ERROR");
+export function emailSection(statusJson,rows,now){
+  let st=null;try{st=statusJson?JSON.parse(statusJson):null;}catch{st=null;}
+  const list=(rows??[]).map(r=>({kind:r.kind,test:r.kind==="TEST_NOTIFICATION",status:r.status,attempts:r.attempts,createdAt:r.created_at,deliveredAt:r.delivered_at??null,error:safeErr(r.last_error)}));
+  const lastDelivered=list.find(r=>r.status==="DELIVERED")??null,lastTest=list.find(r=>r.test)??null,lastError=list.find(r=>r.error)??null;
+  const checkedAt=st&&Number.isInteger(st.checked_at)?st.checked_at:null;
+  const configured=st?st.enabled===true:null;
+  return {configured,configuredNote:configured===null?"Not reported yet: the runner has not checked delivery settings.":configured?"Email delivery is configured (secrets present in the runner).":"Email delivery is NOT configured: add the GitHub Actions secrets listed in docs/EMAIL_NOTIFICATIONS.md.",
+    checkedAt,stale:checkedAt!==null&&now-checkedAt>3*3600,lastDelivered,lastTest,lastError:lastError?{at:lastError.createdAt,error:lastError.error,status:lastError.status}:null,recent:list};
+}
 export async function overview(db,now,budget){
   const all=async(sql,p=[])=>(await safe(()=>db.prepare(sql).bind(...p).all(),{results:[]})).results??[];
-  const [jobs,uploads,strategies,states,rejections,experiments,watches,outbox,datasets,quality,runner,control]=await Promise.all([
+  const [jobs,uploads,strategies,states,rejections,experiments,watches,outbox,datasets,quality,runner,control,mails]=await Promise.all([
     all("SELECT status,COUNT(*) AS n FROM lab_jobs GROUP BY status"),
     all("SELECT upload_id,filename,language,symbol,status,reason,artifact_id,uploaded_at FROM lab_uploads ORDER BY uploaded_at DESC LIMIT 30"),
     all("SELECT artifact_id,root_id,parent_id,filename,symbol,provider,timeframe_seconds,source_sha256,uploaded_at FROM lab_strategies ORDER BY uploaded_at DESC LIMIT 50"),
@@ -150,13 +162,14 @@ export async function overview(db,now,budget){
     all("SELECT dataset_id,symbol,provider,timeframe_seconds,bars,first_ts,last_ts,raw_sha256,imported_at FROM lab_datasets ORDER BY imported_at DESC LIMIT 20"),
     all("SELECT dataset_key,bucket,report_json FROM lab_quality_reports WHERE bucket=(SELECT MAX(bucket) FROM lab_quality_reports) ORDER BY dataset_key"),
     all("SELECT status,heartbeat_at FROM quorum_workers WHERE worker_id='lab-runner'"),
-    all("SELECT v FROM lab_control WHERE k='research_paused'")]);
+    all("SELECT k,v FROM lab_control WHERE k IN ('research_paused','email_status')"),
+    all("SELECT kind,status,attempts,created_at,delivered_at,last_error FROM lab_outbox ORDER BY created_at DESC LIMIT 6")]);
   const parse=s=>{try{return JSON.parse(s);}catch{return null;}};
   const hb=runner[0]?.heartbeat_at??null;
   const stateById=Object.fromEntries(states.map(s=>[s.artifact_id,s.state]));
   return {asOf:now,orders:"DISABLED",research:"ADVISORY_ONLY",
     runner:{status:runner[0]?.status??"NEVER_STARTED",heartbeatAt:hb,ageSeconds:hb?now-hb:null,healthy:hb!==null&&now-hb<900&&runner[0].status!=="STOPPED"},
-    paused:control[0]?.v==="1",jobs:Object.fromEntries(jobs.map(x=>[x.status,x.n])),
+    paused:control.find(c=>c.k==='research_paused')?.v==="1",email:emailSection(control.find(c=>c.k==='email_status')?.v,mails,now),jobs:Object.fromEntries(jobs.map(x=>[x.status,x.n])),
     uploads,strategies:strategies.map(s=>({...s,state:stateById[s.artifact_id]??"DRAFT"})),
     stages:states.map(s=>({artifactId:s.artifact_id,state:s.state,at:s.at,evidence:parse(s.evidence)})),
     rejected:rejections.map(r=>({...r,detail:parse(r.detail)})),experiments:experiments.map(r=>({...r,detail:parse(r.detail)})),
@@ -266,7 +279,7 @@ export async function labRoute(request,env,ctx,{authorizeOwner,authorizeAutomati
       return j({paused:b.action==="pause"});
     }
     if(path==="/api/lab/outbox/test"){
-      const key=await hex("test|"+t+"|"+(request.headers.get("X-Quorum-Nonce")||"")),payload=JSON.stringify({kind:"TEST_NOTIFICATION",message:"Quorum test notification. If you received this, delivery works. No action needed.",orders_enabled:false});
+      const key=await hex("test|"+t+"|"+(request.headers.get("X-Quorum-Nonce")||"")),payload=JSON.stringify({kind:"TEST_NOTIFICATION",message:"TEST NOTIFICATION - NOT A STRATEGY DISCOVERY. Quorum email delivery check only. No strategy, result or action is implied. Orders are disabled.",orders_enabled:false});
       await db.prepare("INSERT OR IGNORE INTO lab_outbox(outbox_id,kind,dedupe_key,cooldown_key,evidence_ref,payload_json,next_attempt_at,created_at) VALUES (?,?,?,?,?,?,?,?)").bind(key.slice(0,24),"TEST_NOTIFICATION",key,"TEST","test",payload,t,t).run();
       return j({queued:key.slice(0,24)},201);
     }
@@ -282,8 +295,11 @@ export const LAB_PAGE=`<!doctype html><html lang="en"><head><meta charset="utf-8
 <style>:root{color-scheme:dark;--bg:#0b1220;--panel:#131f31;--b:#283a52;--m:#a8b9cf;--t:#55dfc4;--g:#f4c77b;--r:#ff8d93}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:#edf4ff;font:15px/1.5 system-ui,sans-serif}main{max-width:1100px;margin:0 auto;padding:20px}h1{font-size:24px;margin:0}h2{font-size:16px;margin:0 0 8px}.p{background:var(--panel);border:1px solid var(--b);border-radius:12px;padding:14px;margin:12px 0}.m{color:var(--m)}.ok{color:var(--t)}.w{color:var(--g)}.bad{color:var(--r)}table{border-collapse:collapse;width:100%;font-size:13px}th,td{border-bottom:1px solid var(--b);padding:6px;text-align:left;vertical-align:top;overflow-wrap:anywhere}th{color:var(--m)}button,input,select,textarea{font:inherit;color:inherit;background:#182a40;border:1px solid var(--b);border-radius:8px;padding:8px}button{cursor:pointer}textarea{width:100%;min-height:120px;font-family:ui-monospace,monospace;font-size:12px}a{color:var(--t)}.row{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}</style></head><body><main>
 <h1>Strategy Evolution Lab</h1><p class="m">Research and paper testing only. No orders are ever placed. <a href="/dashboard">Back to dashboard</a></p>
 <div class="p" id="status">Loading…</div>
-<div class="p"><h2>Upload a strategy</h2><div class="row"><input id="fn" placeholder="file name, e.g. my_rule.pine" size="28"><select id="sym"><option>XAUUSD</option><option>US30</option><option>BTCUSD</option></select><button id="up">Upload</button><button id="pause">Pause research</button><button id="resume">Resume research</button><button id="test">Send test notification</button></div><textarea id="src" placeholder="Paste Pine v5 source (max 256 KB). Only the safe Pine subset is interpreted; anything else is rejected with a reason. Uploaded code is never executed."></textarea><div id="msg" class="m"></div></div>
+<div class="p"><h2>Upload a strategy</h2><div class="row"><input id="fn" placeholder="file name, e.g. my_rule.pine" size="28"><select id="sym"><option>XAUUSD</option><option>US30</option><option>BTCUSD</option></select><button id="up">Upload</button><button id="pause">Pause research</button><button id="resume">Resume research</button></div><textarea id="src" placeholder="Paste Pine v5 source (max 256 KB). Only the safe Pine subset is interpreted; anything else is rejected with a reason. Uploaded code is never executed."></textarea><div id="msg" class="m"></div></div>
 <div class="p"><h2>Upload candle data or a TradingView trade list</h2><p class="m">Large files are sent in small verified pieces. The timezone and price convention are required and never guessed. Tick archives are imported by the runner, not uploaded here.</p><div class="row"><select id="fk"><option>CANDLES</option><option>TRADES</option></select><select id="fs"><option>XAUUSD</option><option>US30</option><option>BTCUSD</option></select><input id="fp" placeholder="provider label, e.g. MT5_EXPORT" size="24"><select id="ft"><option>M5</option><option>M15</option></select><input id="fo" placeholder="UTC offset seconds of the file clock" size="22"><select id="fc"><option>bid</option><option>ask</option><option>mid</option><option>last</option><option>unknown</option></select></div><div class="row"><input type="file" id="ff" accept=".csv,.txt"><button id="fgo">Upload file</button><progress id="fprog" value="0" max="1" style="width:200px"></progress></div><div id="fmsg" class="m" role="status"></div><div id="files"></div></div>
+<div class="p" id="email"><h2>Email Notifications</h2><div id="emailstat" class="m">Loading…</div>
+<div class="row"><button id="test">Send test notification</button></div>
+<p class="m" id="emsg"></p><p class="m">A test is clearly labelled "TEST" in its subject and body and is never a strategy discovery. It is queued and sent by the research runner within about an hour (when email delivery is configured), and counts as delivered only when you actually receive it. Credentials are never shown here.</p></div>
 <div class="p"><h2>Strategies and research stage</h2><div id="strat"></div></div>
 <div class="p"><h2>Uploads and validation</h2><div id="uploads"></div></div>
 <div class="p"><h2>Prospective paper testing</h2><div id="paper"></div></div>
@@ -306,11 +322,14 @@ async function load(){
   $("rej").innerHTML=tbl(["Strategy","Reason","When"],d.rejected.map(x=>[esc(x.artifact_id.slice(0,12)),esc(x.reason),when(x.at)]));
   $("exp").innerHTML=tbl(["Strategy","Kind","Outcome","When"],d.experiments.map(x=>[esc(x.artifact_id.slice(0,12)),esc(x.kind),esc(x.outcome),when(x.at)]));
   $("data").innerHTML=tbl(["Dataset","Market","Bars","Range","SHA-256 (upload)"],d.datasets.map(x=>[esc(x.dataset_id.slice(0,12)),esc(x.symbol),x.bars,when(x.first_ts)+" → "+when(x.last_ts),esc((x.raw_sha256||"").slice(0,12))]))+tbl(["Live data","Bars","Gaps","Unresolved defects","Qualified from","Verdict","Age (s)"],d.quality.map(q=>[esc(q.key),q.report?.bars,q.report?.gap_total??q.report?.gap_count,q.report?.unresolved_total??"",q.report?.qualified_from?when(q.report.qualified_from):"",esc((q.report?.verdict||"")+(q.report?.reason?" ("+q.report.reason+")":"")),q.report?.age_seconds]));
+  const e=d.email,mk=r=>r?(r.test?"TEST ":"")+esc(r.status)+" at "+when(r.deliveredAt||r.createdAt):"none yet";
+  $("emailstat").innerHTML="Configuration: <b class=\""+(e.configured?"ok":e.configured===false?"bad":"w")+"\">"+(e.configured===null?"UNKNOWN":e.configured?"CONFIGURED":"NOT CONFIGURED")+"</b> — "+esc(e.configuredNote)+(e.checkedAt?" (checked "+when(e.checkedAt)+(e.stale?", STALE":"")+")":"")+"<br>Last test: "+mk(e.lastTest)+"<br>Last delivery: "+mk(e.lastDelivered)+"<br>Last error: "+(e.lastError?esc(e.lastError.error)+" ("+esc(e.lastError.status)+", "+when(e.lastError.at)+")":"none")+
+    tbl(["Kind","Status","Attempts","Created"],e.recent.map(r=>[esc(r.kind),esc(r.status),r.attempts,when(r.createdAt)]));
   const b=d.budget;$("ops").innerHTML="Jobs: "+esc(JSON.stringify(d.jobs))+"<br>Notifications: "+esc(JSON.stringify(d.outbox))+"<br>D1 read budget: "+(b?esc(b.level)+" — "+b.rowsRead+" rows read today ("+esc(JSON.stringify(b.bySource))+"). "+esc(b.coverage||""):"unavailable");
 }
 $("up").onclick=async()=>{const r=await post("/api/lab/upload",{filename:$("fn").value,symbol:$("sym").value,source:$("src").value});$("msg").textContent=r.s<300?"Accepted for validation: "+r.b.status:"Refused: "+(r.b.error||r.s);load();};
 $("pause").onclick=async()=>{await post("/api/lab/control",{action:"pause"});load();};$("resume").onclick=async()=>{await post("/api/lab/control",{action:"resume"});load();};
-$("test").onclick=async()=>{const r=await post("/api/lab/outbox/test",{});$("msg").textContent=r.s<300?"Test notification queued. It counts as delivered only once you actually receive it.":"Refused: "+(r.b.error||r.s);load();};
+$("test").onclick=async()=>{const r=await post("/api/lab/outbox/test",{});$("emsg").textContent=r.s<300?"TEST notification queued. It counts as delivered only once you actually receive it.":"Refused: "+(r.b.error||r.s);load();};
 
 const hexOf=async u=>[...new Uint8Array(await crypto.subtle.digest("SHA-256",u))].map(b=>b.toString(16).padStart(2,"0")).join("");
 const b64=u=>{let s="";for(let i=0;i<u.length;i+=8192)s+=String.fromCharCode.apply(null,u.subarray(i,i+8192));return btoa(s);};

@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {DatabaseSync} from "node:sqlite";
-import {labRoute,validateUpload,exportText,LAB_LIMITS,FILE_LIMITS} from "./lab.mjs";
+import {labRoute,emailSection,LAB_PAGE,validateUpload,exportText,LAB_LIMITS,FILE_LIMITS} from "./lab.mjs";
 
 // D1-shaped shim over node:sqlite
 function d1(){
@@ -206,4 +206,29 @@ test("upload timeframe is optional, whitelisted and does not change the default 
   assert.equal(validateUpload({...base,timeframe:"M15"}),null);
   assert.equal(validateUpload({...base,timeframe:"M3"}),"BAD_TIMEFRAME");
   assert.equal(validateUpload({...base,timeframe:"toString"}),"BAD_TIMEFRAME");
+});
+
+test("email section: status, labelled test, sanitized errors, never secrets",async()=>{
+  const now=1_800_000_000;
+  const none=emailSection(null,[],now);
+  assert.equal(none.configured,null);assert.match(none.configuredNote,/Not reported/);
+  const rows=[{kind:"TEST_NOTIFICATION",status:"PENDING",attempts:1,created_at:now-60,delivered_at:null,last_error:"EMAIL_SMTPAuthenticationError"},
+              {kind:"VERIFIED_RESEARCH_DISCOVERY",status:"DELIVERED",attempts:1,created_at:now-900,delivered_at:now-800,last_error:null},
+              {kind:"TEST_NOTIFICATION",status:"DEAD",attempts:5,created_at:now-9000,delivered_at:null,last_error:"login failed for user@example.com <script>"}];
+  const e=emailSection(JSON.stringify({enabled:true,checked_at:now-60}),rows,now);
+  assert.equal(e.configured,true);assert.equal(e.stale,false);
+  assert.equal(e.lastTest.test,true);assert.equal(e.lastDelivered.kind,"VERIFIED_RESEARCH_DISCOVERY");assert.equal(e.lastDelivered.test,false);
+  assert.equal(e.lastError.error,"EMAIL_SMTPAuthenticationError");
+  assert.equal(e.recent[2].error,"DELIVERY_ERROR","free text with addresses or markup is replaced");
+  assert.equal(emailSection(JSON.stringify({enabled:false,checked_at:now-99999}),[],now).stale,true);
+  assert.equal(emailSection("{bad",[],now).configured,null);
+  assert.match(LAB_PAGE,/<h2>Email Notifications<\/h2>/);assert.match(LAB_PAGE,/id="test">Send test notification/);
+});
+test("overview carries the email section and the test message is labelled as a test",async()=>{
+  const db=d1();db.exec(schema());
+  const q=await post(db,"/api/lab/outbox/test",{});assert.equal(q.status,201);
+  const o=await (await ask(db,"/api/lab/overview")).json();
+  assert.equal(o.email.configured,null);assert.equal(o.email.lastTest.test,true);
+  const msg=JSON.parse(db.raw.prepare("SELECT payload_json p FROM lab_outbox").get().p).message;
+  assert.match(msg,/^TEST NOTIFICATION - NOT A STRATEGY DISCOVERY/);
 });

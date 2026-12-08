@@ -1,4 +1,4 @@
-import unittest
+import json, unittest
 from quorum.d1 import SqliteD1
 from quorum import lab_outbox
 from quorum.lab_runner import shared_schema
@@ -33,6 +33,19 @@ class EmailTests(unittest.TestCase):
         self.assertIn("Orders: DISABLED", seen[0].get_content())
         self.assertEqual(deliver(d, T + 1, ENV, send=lambda *a: seen.append(1))["sent"], 0)   # idempotent: delivered rows are not due
         self.assertEqual(len(seen), 1)
+
+    def test_status_is_published_without_secrets_and_test_body_is_labelled(self):
+        d = db()
+        lab_outbox.enqueue(d, "TEST_NOTIFICATION", artifact_id="t", key="1", message="check", evidence_ref="", now=T)
+        seen = []
+        deliver(d, T, ENV, send=lambda cfg, msg: seen.append(msg))
+        v = d.query("SELECT v FROM lab_control WHERE k='email_status'")[0]["v"]
+        self.assertEqual(json.loads(v), {"enabled": True, "checked_at": T})
+        for secret in ("SECRET-PASS", "example.test"):
+            self.assertNotIn(secret, v)
+        self.assertTrue(seen[0].get_content().startswith("*** TEST NOTIFICATION - NOT A STRATEGY DISCOVERY ***"))
+        deliver(d, T + 5, {}, send=lambda *a: 1 / 0)
+        self.assertFalse(json.loads(d.query("SELECT v FROM lab_control WHERE k='email_status'")[0]["v"])["enabled"])
 
     def test_failures_back_off_then_dead_letter_without_leaking_secrets(self):
         d = db()
