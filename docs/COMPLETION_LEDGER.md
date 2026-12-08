@@ -50,7 +50,8 @@ separate: engineering completion, operational acceptance, strategy-specific demo
 |---|---|---|
 | Source assessment | IN PROGRESS | docs/HISTORICAL_DATA_SOURCES.md; Exness ticks, Coinbase, Binance verified by retrieval; Dukascopy, Deriv history, cTrader unverified |
 | Select datasets per market | IN PROGRESS | recommendation recorded; terms review needed (owner) |
-| Tick-to-candle adapter for Exness | NOT STARTED | new production code, to be built in the existing import architecture; see next actions |
+| Tick-to-candle adapter for Exness | IMPLEMENTED BUT NOT LIVE VERIFIED | `quorum/exness_ticks.py`, 17 tests: streaming ZIP, UTC ms, bid/ask kept, explicit bid/ask/mid, spread stats, duplicate/bad-tick counters, hashes, resumable; no real archive month imported yet (terms review pending) |
+| Coinbase BTC-USD / Binance BTCUSDT adapters | IMPLEMENTED BUT NOT LIVE VERIFIED | `quorum/crypto_candles.py`, 6 tests: USD and USDT kept separate, bounded request plans, forming bars dropped |
 | Owner MT5 exports in uploads (XAUUSD M5/M15, US30 M5, BTCUSD M5; 200k rows each, ending 2026-11-27 to 2026-12-03) | IMPLEMENTED BUT NOT LIVE VERIFIED | genuine files, provider/feed not stated in the files; not imported or qualified yet |
 | Biquote gaps | EXTERNALLY BLOCKED | provider has no data; defects remain recorded |
 
@@ -66,7 +67,7 @@ separate: engineering completion, operational acceptance, strategy-specific demo
 | Item | Status | Evidence / blocker |
 |---|---|---|
 | Upload, immutability, Pine v5 interpreter (arrays, loops, persistent variables, request.security, multi-timeframe) | IMPLEMENTED BUT NOT LIVE VERIFIED | tests; zero uploads in production |
-| Pine v6 | FAILED (explicit rejection, correct failure mode) | the original Premium Fusion source is `//@version=6`; parser says "only //@version=5 is supported" |
+| Pine v6 / Premium Fusion v1.05 interpretation | IMPLEMENTED BUT NOT LIVE VERIFIED (merged, PR #15) | original source runs unmodified on owner MT5 XAUUSD M15 (532 fragments); TradingView-compatible indicator seeding; partial exits need an owner-supplied `qty_step`; NO TradingView parity claim |
 | Constructs needed by Premium Fusion v1.05 | IN PROGRESS | see PREMIUM_FUSION_V105_GAP.md |
 | Baseline, weakness analysis, optimisation, bounded logic mutations, champion-challenger | IMPLEMENTED BUT NOT LIVE VERIFIED | tests; no production run |
 | Holdout one-use, multiple-testing control, split discipline | IMPLEMENTED BUT NOT LIVE VERIFIED | tests |
