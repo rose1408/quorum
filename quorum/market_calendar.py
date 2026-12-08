@@ -86,5 +86,54 @@ def closure_kind(a: int, tf: int) -> str:
     return "WEEKEND" if dow in (5, 6, 0) else "DAILY_BREAK"
 
 
+class _NY17:
+    """The NY17-v1 rules behind the generic calendar interface used by data qualification."""
+    version = VERSION
+    is_open = staticmethod(is_open)
+    classify_gap = staticmethod(classify_gap)
+    closure_kind = staticmethod(closure_kind)
+
+
+# Calendar rule sets by version. A version is immutable: a changed schedule gets a NEW version, never an edit in place.
+CALENDARS = {VERSION: _NY17}
+
+# Which provider feed a calendar may be applied to. A calendar describes ONE provider's published or observed session; it is never a
+# default. An assignment needs a calendar version, the exact provider id and symbols, a validity window, and primary-grade evidence.
+# Exness, Coinbase, Binance and owner-uploaded feeds have NO assignment, so every gap in them needs its own evidence (fail closed).
+EVIDENCE_GRADES = ("PRIMARY", "OWNER_CONFIRMED", "OBSERVED")
+ASSIGNMENTS = (
+    {"provider": "BIQUOTE_AGGREGATE", "symbols": ("XAUUSD", "US30"), "calendar": VERSION,
+     "valid_from": "2026-12-07T00:00:00Z", "valid_to": None, "grade": "OBSERVED",
+     "evidence": "docs/AUDIT_LEDGER.md Stage 14: CME Globex schedule used as the model; daily breaks and Sunday reopen matched the collected Biquote "
+                 "bars on 2026-12-01..07. The Friday close is NOT yet verified. Holidays and early closes are not modelled."},
+)
+
+
+def _check_assignment(a):
+    if a["calendar"] not in CALENDARS:
+        raise ValueError(f"unknown calendar {a['calendar']}")
+    if a["grade"] not in EVIDENCE_GRADES or not str(a.get("evidence", "")).strip():
+        raise ValueError("a provider calendar assignment needs graded evidence")
+    if not a["provider"] or not a["symbols"] or not a.get("valid_from"):
+        raise ValueError("assignment needs provider, symbols and validity start")
+
+
+for _a in ASSIGNMENTS:
+    _check_assignment(_a)
+
+
+def assignment_for(symbol: str, provider: str):
+    """The evidence-backed assignment covering this exact (provider, symbol), or None. Providers are matched exactly."""
+    for a in ASSIGNMENTS:
+        if a["provider"] == provider and symbol in a["symbols"]:
+            return a
+    return None
+
+
 def calendar_for(symbol: str, provider: str):
-    return VERSION if provider == "BIQUOTE_AGGREGATE" and symbol in ("XAUUSD", "US30") else None
+    a = assignment_for(symbol, provider)
+    return a["calendar"] if a else None
+
+
+def rules(version: str):
+    return CALENDARS[version]

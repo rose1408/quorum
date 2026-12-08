@@ -37,6 +37,8 @@ def assess(candles, symbol, provider, tf, now, evidence=(), repairs=(), events=(
     """candles: objects with .ts .open .high .low .close, ascending. evidence/repairs/events: rows from lab_calendar_evidence,
     quorum_v12_repairs and quorum_system_events (dict-like). Returns a JSON-serialisable report."""
     calendar = cal.calendar_for(symbol, provider)
+    rules = cal.rules(calendar) if calendar else None
+    assignment = cal.assignment_for(symbol, provider)
     gaps, defects = [], []          # defects: (epoch of first bar after the defect, description) that disqualify earlier windows
     counts = {}
 
@@ -50,7 +52,7 @@ def assess(candles, symbol, provider, tf, now, evidence=(), repairs=(), events=(
         if not (c.low <= min(c.open, c.close) and c.high >= max(c.open, c.close) and c.low > 0):
             note("INVALID_OHLC")
             defects.append((c.ts, "INVALID_OHLC"))
-        if calendar and not cal.is_open(c.ts):
+        if rules and not rules.is_open(c.ts):
             note("BAR_INSIDE_CLOSED_TIME")
             defects.append((c.ts, "BAR_INSIDE_CLOSED_TIME"))
     repaired_empty = {(r["from_epoch"], r["end_epoch"]): r for r in repairs if "EMPTY" in str(r["status"]) or str(r["status"]) == "PROVIDER_HAS_NO_DATA"}
@@ -63,9 +65,9 @@ def assess(candles, symbol, provider, tf, now, evidence=(), repairs=(), events=(
             continue
         missing = (b.ts - a.ts) // tf - 1
         g = {"from": a.ts + tf, "to": b.ts, "bars": missing}
-        verdict = cal.classify_gap(a.ts, b.ts, tf) if calendar else "MISSING"
+        verdict = rules.classify_gap(a.ts, b.ts, tf) if rules else "MISSING"
         if verdict == "CLOSURE":
-            g["class"] = cal.closure_kind(a.ts, tf)
+            g["class"] = rules.closure_kind(a.ts, tf)
         elif verdict == "MISMATCH":
             g["class"] = "TIMESTAMP_OR_CALENDAR_MISMATCH"
         else:
@@ -100,7 +102,8 @@ def assess(candles, symbol, provider, tf, now, evidence=(), repairs=(), events=(
     else:
         verdict, reason = "NOT_QUALIFIED", "UNRESOLVED_DEFECTS_AND_TAIL_TOO_SHORT"
     return {
-        "calendar": calendar or "none (24/7 feed, every gap must be explained by evidence)",
+        "calendar": calendar or "none (no evidence-backed session calendar for this provider; every gap must be explained by evidence)",
+        "calendar_evidence": ({"grade": assignment["grade"], "valid_from": assignment["valid_from"], "note": assignment["evidence"]} if assignment else None),
         "bars": len(candles), "first": candles[0].ts if candles else None, "last": candles[-1].ts if candles else None,
         "age_seconds": (now - candles[-1].ts) if candles else None,
         "classes": counts, "gaps": gaps[-40:], "gap_total": len(gaps),
