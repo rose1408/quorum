@@ -1,0 +1,36 @@
+name: Exness tick archive import (owner-confirmed, manual only)
+# Never scheduled. The owner dispatches it by hand and must type the confirmation phrase; without it nothing is downloaded.
+# One run imports at most 6 consecutive finished months of XAUUSD into one candle dataset (only candles are kept, never raw ticks).
+on:
+  workflow_dispatch:
+    inputs:
+      symbol: {description: 'Symbol (XAUUSD only)', required: true, default: 'XAUUSD'}
+      months: {description: 'Consecutive finished months, comma separated, e.g. 2026-09,2026-10', required: true}
+      price: {description: 'Price convention: bid, ask or mid', required: true}
+      confirm: {description: 'Type I_CONFIRM_THE_ARCHIVE_TERMS_PERMIT_THIS_USE only if you reviewed the archive terms', required: true}
+permissions:
+  contents: read
+concurrency:
+  group: tick-import
+  cancel-in-progress: false
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Import
+        env:
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          CF_D1_DATABASE_ID: ${{ secrets.CF_D1_DATABASE_ID }}
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          IN_SYMBOL: ${{ inputs.symbol }}
+          IN_MONTHS: ${{ inputs.months }}
+          IN_PRICE: ${{ inputs.price }}
+          IN_CONFIRM: ${{ inputs.confirm }}
+        run: python -m quorum.tick_import --symbol "$IN_SYMBOL" --months "$IN_MONTHS" --price "$IN_PRICE" --confirm "$IN_CONFIRM"
