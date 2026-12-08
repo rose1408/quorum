@@ -81,3 +81,8 @@ Read docs/AUDIT_LEDGER.md first; it is the single completion ledger. Order of ne
 ## After the 2026-12-04 rollout
 - Live: Worker `71eb4c17`, lab tables, `lab-runner.yml` on main (restart chain proven). Check `/api/lab/overview` and `quorum_query_profile` for read cost; confirm a full UTC day in the Cloudflare D1 metrics.
 - Waiting on the owner: Access service token (docs/ACCESS_SERVICE_TOKEN.md), Premium Fusion v1.05 source, TradingView trade export + matching candles, real candle files. Then: upload at `/lab`, import candles, parity report, research, prospective paper.
+
+## Update 2026-12-08 (after PR #10)
+Production is Worker `7b312d29` (rollback `766bd69f`). Do not change production code without separate owner authorization. Open verifications, each with a scheduled reminder: Dec 8 daily-break repair (23:30 UTC), Dec 8 full-day D1 reconciliation (Dec 9 00:30 UTC, compare quorum_read_budget with Cloudflare GraphQL), Dec 11 weekend closure and Friday close (Dec 12 00:30 UTC), BTCUSD review (Dec 10 02:00 UTC). Mark acceptance only from evidence; never classify unexplained gaps as closures; never mix provider datasets.
+Owner actions pending: Access service token steps in docs/NOTIFICATION_SETUP.md (no secret in chat); supply Premium Fusion v1.05 source, trade list and candles (docs/PREMIUM_FUSION_BASELINE_PROCEDURE.md); decide on historical sources and review their terms (docs/HISTORICAL_DATA_SOURCES.md).
+Tooling notes: the project shell has no egress to data hosts; use the signed-in Chrome tab for small retrievals and Cloudflare dash APIs; the D1 MCP works again.
