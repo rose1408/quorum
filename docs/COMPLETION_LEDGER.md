@@ -109,6 +109,29 @@ separate: engineering completion, operational acceptance, strategy-specific demo
 | End-to-end acceptance on fixtures | NOT STARTED in production (to be labelled fixture-only) |
 | End-to-end on genuine data | EXTERNALLY BLOCKED |
 
+## Update 2026-12-08 13:00-14:00 Manila (PRs #19, #20)
+Three completion levels stay separate. Nothing here is a profitability, parity or demo-eligibility claim.
+
+| Item | Status | Evidence / blocker |
+|---|---|---|
+| ta.ema seeded from the first source value; ta.rma/rsi/atr SMA-seeded with na handling | VERIFIED COMPLETE (engineering) | PR #19, reference-vector tests; follows the Pine reference rules, NOT compared with a genuine TradingView export |
+| Partial exits are weighted fragments of one position in metrics, regimes, paper testing | VERIFIED COMPLETE (engineering) | PR #19, tests/test_partial_accounting.py |
+| Premium Fusion v1.05 uploaded to production | VERIFIED COMPLETE (upload) | SHA-256 7c33930f... matched in the page before upload; upload `bd2f082b...` accepted 201, status PENDING_VALIDATION; original preserved, not committed |
+| Premium Fusion validated and researched | EXTERNALLY BLOCKED | needs a qualified XAUUSD dataset with provider identity, timezone and instrument metadata (see OWNER_DATASET_INVENTORY.md) |
+| Owner candle files inspected | VERIFIED COMPLETE (inspection) | docs/OWNER_DATASET_INVENTORY.md; none can be qualified: provider and timezone not recorded |
+| Provider session calendars | IMPLEMENTED (PR #20) | evidence-gated registry, exact provider matching, Biquote never applied elsewhere; no Exness calendar because no primary schedule could be retrieved |
+| Exness tick-archive route | IMPLEMENTED BUT NOT LIVE VERIFIED (PR #20) | manual workflow, typed terms confirmation, bounded months/size, ZIPs deleted, provenance and resources recorded; tested on synthetic archives only; no real archive downloaded |
+| Qualified genuine datasets | EXTERNALLY BLOCKED | even a clean Exness import stays NOT_QUALIFIED until an Exness session calendar or per-gap evidence exists |
+| Baseline research, challengers, paper-testing start | EXTERNALLY BLOCKED | no qualified dataset |
+| US30 weekly dip / all day long entering the Lab | AWAITING GENUINE OBSERVATION | enter when a dataset qualifies; nothing forced |
+| Notifications | EXTERNALLY BLOCKED | the automations are ChatGPT tasks; they cannot hold an Access service token (docs/NOTIFICATION_SETUP.md); owner picks a private channel |
+| D1 daily row-read quota | **INCIDENT** | at ~05:18 UTC Dec 8 D1 refused reads (free-tier daily limit); resets 00:00 UTC Dec 9; scheduled checks that need D1 move to after reset; cause not yet attributed (needs D1 analytics after reset) |
+| Scheduled operational checks | PENDING | Dec 8 23:30Z check cannot read D1; Dec 9 00:30Z, Dec 10 02:00Z, Dec 12 00:30Z unchanged |
+
+Owner actions added: (a) provider, server, timezone offset, bid/last and spread unit for each MT5 export, plus mintick/pointvalue/qty step; (b) the
+Exness session schedule from the platform's symbol specification, or confirmation of it; (c) review the Exness archive terms and then dispatch
+`tick-import.yml` with the typed confirmation; (d) choose a private notification channel.
+
 ## Next engineering actions, in order
 1. Premium Fusion v1.05: build the missing Pine v6 support only for the constructs the strategy uses, each tested, anything else failing
    explicitly (gap list in docs/PREMIUM_FUSION_V105_GAP.md). Needs a code PR under the standing authorization and the full release gates.

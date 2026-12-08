@@ -89,3 +89,13 @@ Tooling notes: the project shell has no egress to data hosts; use the signed-in 
 
 ## Update 2026-12-08 (completion directive)
 Single status list: docs/COMPLETION_LEDGER.md. Premium Fusion v1.05 source is in the owner uploads (`b3804623-attachment.txt`, SHA-256 7c33930f...); it is Pine v6 and the interpreter rejects it explicitly; gap list in docs/PREMIUM_FUSION_V105_GAP.md. Next action: implement the listed Pine v6 constructs under the release gates, then the Exness tick-to-candle adapter. Owner MT5 exports (XAUUSD M5/M15, US30 M5, BTCUSD M5) are in the uploads, feed not stated.
+
+## Update 2026-12-08 (afternoon)
+- main has PRs #1 to #19; PR #20 (calendar registry, tick import, inventory, notification findings) is awaiting CI/merge. Python and docs only, no Worker deploy since version 68a5a9cb.
+- Premium Fusion v1.05 is in production as an uploaded original (PENDING_VALIDATION). Nothing can be researched until a dataset qualifies: none of the owner's candle files
+  records provider or timezone (docs/OWNER_DATASET_INVENTORY.md), and no Exness session calendar exists (docs/PROVIDER_CALENDARS.md).
+- Indicator seeding and partial-exit accounting are corrected consistently across interpreter, research scoring and paper testing (PR #19); parity with TradingView is unproven.
+- D1 free-tier daily read limit was hit on 2026-12-08 (~05:18 UTC); resets 00:00 UTC. Find the heaviest reader from D1 analytics before adding load.
+- Notifications: ChatGPT scheduled tasks cannot present an Access service token; see docs/NOTIFICATION_SETUP.md. Real trading stays disabled.
+- Owner actions: see the ledger update of 2026-12-08 13:00-14:00.
+
