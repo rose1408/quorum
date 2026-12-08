@@ -13,7 +13,7 @@ import sqlite3
 
 from .agents.data_quality import DataQualityAgent
 from .pine import parse
-from .pine_lab import metrics, evaluate, jsonable, STRESS_SPREAD_MULT
+from .pine_lab import metrics, evaluate, jsonable, positions, STRESS_SPREAD_MULT
 from .research_ledger import MIN_PROSPECTIVE_TRADES
 
 MAX_DRAWDOWN = 0.08       # cumulative-return drawdown that halts a watch
@@ -40,6 +40,10 @@ class PaperWatch:
     def __init__(self, db: sqlite3.Connection, ledger, store):
         self.db, self.ledger, self.store = db, ledger, store
         db.executescript(SCHEMA)
+
+    def _instrument(self, artifact_id):
+        """Owner-supplied instrument metadata recorded with the strategy at registration (never guessed)."""
+        return json.loads(self.store.load(artifact_id).manifest_json).get("settings", {}).get("instrument")
 
     def _program(self, artifact_id):
         manifest = json.loads(self.store.load(artifact_id).manifest_json)
@@ -94,8 +98,9 @@ class PaperWatch:
             self.db.commit()
             return "PAUSED_DATA_QUALITY"   # fail closed: no new evidence while the data is doubtful
         parsed = self._program(artifact_id)
-        base, _ = evaluate(parsed, closed, tf, spread=spread)
-        stress, _ = evaluate(parsed, closed, tf, spread=spread * STRESS_SPREAD_MULT)
+        # Whole positions only: the exit fragments of one entry are one prospective trade, and a position still partly open waits.
+        base = positions(evaluate(parsed, closed, tf, spread=spread, instrument=self._instrument(artifact_id))[0])
+        stress = positions(evaluate(parsed, closed, tf, spread=spread * STRESS_SPREAD_MULT, instrument=self._instrument(artifact_id))[0])
         stress_by_entry = {t["entry_ts"]: t for t in stress}
         observed = [t for t in base if t["entry_ts"] > frozen]
         stored = {r[0]: r for r in self.db.execute("SELECT entry_ts,exit_ts,exit_price FROM pp_trades WHERE artifact_id=?", (artifact_id,))}

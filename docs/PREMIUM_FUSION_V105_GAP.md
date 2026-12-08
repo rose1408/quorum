@@ -65,3 +65,10 @@ Not claimed: parity with TradingView. Known risks: `ta.rma/atr/rsi` seeding diff
 - **Reviewed, no discrepancy found against documented behaviour:** exit modification by id keeps its creation order; reversal closes at the same price then reopens and drops the old exits; `closedtrades` indexes one entry per exit fragment in fill order.
 - **Unverified (needs real TradingView data):** `exit_id` TradingView reports for `strategy.close_all` (the original only tests `L-TP1`, `S-TP1`, `L-Runner`, `S-Runner`); the intrabar path assumption; the true `qty_step` of the owner's feed.
 - No TradingView trade parity is claimed.
+
+## Indicator initialisation and partial-exit accounting review (2026-12-08)
+
+- `ta.ema` is seeded with the **first source value** (Pine reference: `na(sum[1]) ? src : ...`), so it has no warm-up `na`.
+- `ta.rma`, and therefore `ta.atr` and `ta.rsi`, are `na` until `length` valid inputs exist and are seeded with their SMA. They are not seeded the same way as `ta.ema`.
+- A `na` input yields `na` and the next value is seeded again by the same rule. This is tested on the Pine reference rules only. It has not been compared with a genuine TradingView export.
+- A partial exit is a fragment of one position. Fragment results are weighted by `qty / entry_qty`, and metrics, regime reports and paper-testing count whole positions only. Positions still open are excluded. Spread is charged once per position.

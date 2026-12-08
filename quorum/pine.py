@@ -1317,11 +1317,16 @@ class Interpreter:
         st = self.state.setdefault(site, {"last": -1, "a": None, "b": None, "ba": [], "bb": []})
         if st["last"] > j:
             raise PineError("non-monotonic evaluation")
-        # TradingView seeding: the first value is the SMA of the first `n` valid inputs and is na before that; a na input
-        # after seeding gives na and the next value is seeded again from `n` fresh inputs (Pine: na(prev) ? sma : recursive).
+        # Initialisation differs by indicator (Pine reference pseudo-code):
+        #   ta.ema: sum := na(sum[1]) ? src : alpha*src + (1-alpha)*sum[1]        -> seeded with the FIRST source value, no warm-up na
+        #   ta.rma (and so ta.atr, ta.rsi): sum := na(sum[1]) ? ta.sma(src,len) : (src + (len-1)*sum[1]) / len
+        #                                                                          -> na until `len` valid inputs, seeded with their SMA
+        # A na input gives na and the next value is seeded again by the same rule.
         alpha = 2.0 / (n + 1) if name == "ta.ema" else 1.0 / n
 
         def step(prev, buf, x):
+            if prev is None and name == "ta.ema":
+                return x
             if prev is None:
                 buf.append(x)
                 if len(buf) < n:
@@ -1461,9 +1466,12 @@ class Interpreter:
     def _record_fragment(self, price, ts, qty, reason, exit_id):
         side = "long" if self.pos > 0 else "short"
         gross = (price - self.entry_price) * self.pos
+        # A fragment is only its share of the position: pnl and ret are scaled by qty/entry_qty (the spread cost too), so the
+        # fragments of one position sum to that position's result and a partial exit is never a full-size trade.
+        w = qty / self.entry_qty if self.entry_qty and self.entry_qty > 0 else 1.0
         frag = {"id": self.entry_id, "side": side, "entry_ts": self.entry_ts, "entry_price": self.entry_price, "exit_ts": ts,
-                "exit_price": price, "reason": reason, "pnl": gross - self.spread, "qty": qty,
-                "ret": (gross - self.spread) / self.entry_price, "exit_id": exit_id or reason,
+                "exit_price": price, "reason": reason, "pnl": (gross - self.spread) * w, "qty": qty, "entry_qty": self.entry_qty,
+                "weight": w, "ret": (gross - self.spread) * w / self.entry_price, "exit_id": exit_id or reason,
                 "entry_comment": self.entry_comment}
         self.res.trades.append(frag)
         self.closed.append(frag)

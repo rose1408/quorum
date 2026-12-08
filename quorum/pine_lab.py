@@ -24,15 +24,48 @@ MAX_INPUT_EVALS = 60
 
 
 # ------------------------------------------------------------------ metrics
+def positions(trades, *, complete_only=True):
+    """Collapse exit fragments into whole positions. A partial exit is NOT an independent entry: fragments sharing one entry are
+    one position whose return is the sum of the weighted fragment returns. A position still partly open (fragment weights below 1)
+    is left out. Plain one-fragment trades pass through unchanged."""
+    groups, order = {}, []
+    for n, t in enumerate(trades):
+        key = (t["entry_ts"], t.get("side")) if "entry_ts" in t else ("anon", n)
+        if key not in groups:
+            groups[key] = []
+            order.append(key)
+        groups[key].append(t)
+    out = []
+    for key in order:
+        fr = groups[key]
+        w = sum(f.get("weight", 1.0) for f in fr)
+        if complete_only and w < 1 - 1e-9:
+            continue
+        if "entry_ts" not in fr[0]:
+            out.append(dict(fr[0], fragments=1, weight=1.0))      # a bare {"ret": r} row is already a whole position
+            continue
+        last = max(fr, key=lambda f: f["exit_ts"])
+        ww = sum(f.get("weight", 1.0) for f in fr) or 1.0
+        out.append({**last, "exit_ts": last["exit_ts"], "exit_price": sum(f["exit_price"] * f.get("weight", 1.0) for f in fr) / ww,
+                    "ret": sum(f["ret"] for f in fr), "pnl": sum(f["pnl"] for f in fr), "fragments": len(fr), "weight": w})
+    if all("entry_ts" in p for p in out):
+        out.sort(key=lambda p: (p["exit_ts"], p["entry_ts"]))
+    return out
+
+
 def metrics(trades):
-    rets = [t["ret"] for t in trades]
+    """Statistics over whole positions (see positions): trade counts, win rate, profit factor and drawdown never count a partial
+    exit as a separate trade. `fragments` reports how many exit fills produced them."""
+    pos = positions(trades)
+    rets = [t["ret"] for t in pos]
     gain, loss = sum(r for r in rets if r > 0), -sum(r for r in rets if r < 0)
     eq = peak = dd = 0.0
     for r in rets:
         eq += r
         peak = max(peak, eq)
         dd = max(dd, peak - eq)
-    return {"trades": len(rets), "net": sum(rets), "win_rate": (sum(r > 0 for r in rets) / len(rets)) if rets else 0.0,
+    return {"trades": len(rets), "fragments": sum(t["fragments"] for t in pos) if pos and "fragments" in pos[0] else len(rets), "net": sum(rets),
+            "win_rate": (sum(r > 0 for r in rets) / len(rets)) if rets else 0.0,
             "profit_factor": (gain / loss) if loss > 0 else (math.inf if gain > 0 else 0.0), "max_drawdown": dd,
             "avg": (sum(rets) / len(rets)) if rets else 0.0}
 
@@ -41,9 +74,9 @@ def jsonable(m):
     return {k: (None if isinstance(v, float) and math.isinf(v) else v) for k, v in m.items()}
 
 
-def evaluate(parsed, candles, tf, *, spread=0.0, inputs=None):
+def evaluate(parsed, candles, tf, *, spread=0.0, inputs=None, instrument=None):
     program, info = parsed
-    res = Interpreter(program, info, candles, tf, inputs=inputs, spread=spread).run()
+    res = Interpreter(program, info, candles, tf, inputs=inputs, spread=spread, instrument=instrument).run()
     return res.trades, metrics(res.trades)
 
 
@@ -61,6 +94,7 @@ def regime_report(trades, candles, tf, window=20):
         return {"available": False}
     lo, hi = vals[len(vals) // 3], vals[2 * len(vals) // 3]
     buckets = {}
+    trades = positions(trades)
     for t in trades:
         i = index.get(t["entry_ts"])
         if i is None or i not in ers:
@@ -256,13 +290,13 @@ def neighbour_variants(program, mutation):
 
 
 # ------------------------------------------------------------------ bounded input search (training data only)
-def optimize_inputs(parsed, candles, tf, *, spread=0.0, factors=(0.5, 0.75, 1.0, 1.25, 1.5), max_evals=MAX_INPUT_EVALS):
+def optimize_inputs(parsed, candles, tf, *, spread=0.0, instrument=None, factors=(0.5, 0.75, 1.0, 1.25, 1.5), max_evals=MAX_INPUT_EVALS):
     """One-input-at-a-time search over declared numeric inputs, hard-capped. Returns (best_inputs, evaluations, log)."""
     program, info = parsed
-    probe = Interpreter(program, info, candles[:50], tf)
+    probe = Interpreter(program, info, candles[:50], tf, instrument=instrument)
     probe.run()
     defaults = {k: v for k, v in probe.input_names.items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
-    best_in, (_, bm) = {}, evaluate(parsed, candles, tf, spread=spread)
+    best_in, (_, bm) = {}, evaluate(parsed, candles, tf, spread=spread, instrument=instrument)
     evals, log = 1, [{"inputs": {}, **jsonable(bm)}]
     for name, default in sorted(defaults.items()):
         for f in factors:
@@ -274,7 +308,7 @@ def optimize_inputs(parsed, candles, tf, *, spread=0.0, factors=(0.5, 0.75, 1.0,
             if evals >= max_evals:
                 return best_in, evals, log
             trial = {**best_in, name: value}
-            _, tm = evaluate(parsed, candles, tf, spread=spread, inputs=trial)
+            _, tm = evaluate(parsed, candles, tf, spread=spread, inputs=trial, instrument=instrument)
             evals += 1
             log.append({"inputs": trial, **jsonable(tm)})
             if tm["trades"] >= MIN_TRADES and tm["net"] > bm["net"]:
@@ -292,7 +326,7 @@ def _score(m):
     return m["net"] if m["trades"] >= MIN_TRADES and m["profit_factor"] >= MIN_PROFIT_FACTOR else -math.inf
 
 
-def research_round(ledger, store, *, source, candles, tf, symbol, provider, now, spread, calendar_version=None, source_label="uploaded"):
+def research_round(ledger, store, *, source, candles, tf, symbol, provider, now, spread, calendar_version=None, source_label="uploaded", instrument=None):
     """Run one bounded, auditable research round. Returns a report dict; never raises for ordinary rejections."""
     try:
         parsed = parse(source)
@@ -301,17 +335,17 @@ def research_round(ledger, store, *, source, candles, tf, symbol, provider, now,
     train, hold = split(candles)
     if len(train) < 400 or len(hold) < 200:
         return {"status": "INSUFFICIENT_DATA", "bars": len(candles)}
-    base = register_strategy(source=source, language="pine", symbol=symbol, provider=provider, timeframe=tf, settings={})
+    base = register_strategy(source=source, language="pine", symbol=symbol, provider=provider, timeframe=tf, settings=({"instrument": dict(instrument)} if instrument else {}))
     store.save(base)
     if ledger.state(base.artifact_id) is None:
         ledger.open(base.artifact_id, now=now)
     d_train = ledger.register_dataset(symbol=symbol, provider=provider, timeframe=tf, candles=train, source=source_label, now=now, calendar_version=calendar_version)
     d_hold = ledger.register_dataset(symbol=symbol, provider=provider, timeframe=tf, candles=hold, source=source_label, now=now, calendar_version=calendar_version)
-    base_trades, base_m = evaluate(parsed, train, tf, spread=spread)
+    base_trades, base_m = evaluate(parsed, train, tf, spread=spread, instrument=instrument)
     ledger.record_experiment(base.artifact_id, "baseline_training", "RECORDED", jsonable(base_m), now=now, dataset_id=d_train)
     scored = []
     for mut in generate_mutants(parsed[0]):
-        _, m = evaluate((mut.program, parsed[1]), train, tf, spread=spread)
+        _, m = evaluate((mut.program, parsed[1]), train, tf, spread=spread, instrument=instrument)
         s = _score(m)
         ledger.record_experiment(base.artifact_id, "mutation", "CANDIDATE" if s > base_m["net"] else "NOT_BETTER_THAN_PARENT",
                                  {"mutation": mut.label(), **jsonable(m)}, now=now, dataset_id=d_train)
@@ -326,7 +360,7 @@ def research_round(ledger, store, *, source, candles, tf, symbol, provider, now,
     _, mut, m_train = scored[0]
     text = to_pine(mut.program)
     child = register_strategy(source=text, language="pine", symbol=symbol, provider=provider, timeframe=tf,
-                              settings={"mutation": mut.label()}, parent_id=base.artifact_id)
+                              settings={"mutation": mut.label(), **({"instrument": dict(instrument)} if instrument else {})}, parent_id=base.artifact_id)
     store.save(child)
     cid = child.artifact_id
     if ledger.state(cid) is not None:
@@ -336,8 +370,8 @@ def research_round(ledger, store, *, source, candles, tf, symbol, provider, now,
         return report
     ledger.open(cid, root_id=base.artifact_id, now=now)
     reparsed = parse(text)
-    same, _ = evaluate(reparsed, train, tf, spread=spread)
-    parity_ok = strip_lines(reparsed[0]) == strip_lines(mut.program) and same == evaluate((mut.program, parsed[1]), train, tf, spread=spread)[0]
+    same, _ = evaluate(reparsed, train, tf, spread=spread, instrument=instrument)
+    parity_ok = strip_lines(reparsed[0]) == strip_lines(mut.program) and same == evaluate((mut.program, parsed[1]), train, tf, spread=spread, instrument=instrument)[0]
     report.update({"candidate": cid, "change": mut.label(), "why": mut.explanation, "training": jsonable(m_train)})
     if parity_ok:
         ledger.advance(cid, "VALIDATED", {"parser_ok": True, "parity_ok": True}, now=now)
@@ -352,7 +386,7 @@ def research_round(ledger, store, *, source, candles, tf, symbol, provider, now,
     if variants:
         good = 0
         for variant in variants:
-            _, vm = evaluate((variant.program, parsed[1]), train, tf, spread=spread)
+            _, vm = evaluate((variant.program, parsed[1]), train, tf, spread=spread, instrument=instrument)
             ledger.record_experiment(cid, "neighbour", "POSITIVE" if vm["net"] > 0 else "NEGATIVE", {"mutation": variant.label(), **jsonable(vm)}, now=now, dataset_id=d_train)
             good += vm["net"] > 0
         report["neighbours_positive"] = f"{good}/{len(variants)}"
@@ -366,9 +400,9 @@ def research_round(ledger, store, *, source, candles, tf, symbol, provider, now,
     except ValueError as exc:
         report.update(status="REFUSED", reason=str(exc))
         return report
-    h_trades, h_m = evaluate((mut.program, parsed[1]), hold, tf, spread=spread)
-    bh_trades, bh_m = evaluate(parsed, hold, tf, spread=spread)
-    s_trades, s_m = evaluate((mut.program, parsed[1]), hold, tf, spread=spread * STRESS_SPREAD_MULT)
+    h_trades, h_m = evaluate((mut.program, parsed[1]), hold, tf, spread=spread, instrument=instrument)
+    bh_trades, bh_m = evaluate(parsed, hold, tf, spread=spread, instrument=instrument)
+    s_trades, s_m = evaluate((mut.program, parsed[1]), hold, tf, spread=spread * STRESS_SPREAD_MULT, instrument=instrument)
     regimes = regime_report(h_trades, hold, tf)
     ledger.record_experiment(base.artifact_id, "baseline_holdout", "RECORDED", jsonable(bh_m), now=now, dataset_id=d_hold)
     ledger.record_experiment(cid, "holdout", "RECORDED", jsonable(h_m), now=now, dataset_id=d_hold)
