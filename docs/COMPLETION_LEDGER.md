@@ -149,3 +149,15 @@ Exness session schedule from the platform's symbol specification, or confirmatio
 4. Terms review and permission to store Exness, Dukascopy, Binance and Coinbase data. Other work continues with the owner's own MT5 exports.
 5. State which feed produced the MT5 exports (broker, server, symbol). Needed to label the provider; without it the datasets stay unlabelled.
 6. GitHub Actions usage figures from Settings, Billing. Needed because the API is blocked here.
+
+## Update 2026-12-08 15:00-16:30 Manila (D1 quota day; no D1 queries issued after the error)
+| Item | State | Evidence |
+|---|---|---|
+| Runner quota/transient backoff, heartbeat throttle, drain mode | Engineering done (tests), not yet running in production | tests/test_lab_runner.py; workflow change merges with this PR |
+| qualify() reads genuine imported datasets without bypassing assess() | Engineering done (tests) | tests/test_lab_runner.py BackoffAndDatasets |
+| Upload timeframe (M1/M5/M15) in Worker | Coded and tested; **Worker deploy pending** (needs D1 for the Time Travel bookmark gate) | cloud/lab.test.mjs |
+| Private email delivery via GitHub secrets | Implemented, **disabled until owner adds secrets; delivery unverified** | docs/EMAIL_NOTIFICATIONS.md, tests/test_notify_email.py |
+| +1,000 queries/h from 01:00 UTC Dec 8 | **Not attributed**; post-reset bounded reconciliation required | docs/D1_RESOURCE_AND_RUNNER.md |
+| Exness documentation | Recorded; no calendar registered; archive terms unstated | docs/EXNESS_DOCUMENTATION_FINDINGS.md |
+| Owner MT5 metadata instructions | Written | docs/OWNER_MT5_METADATA.md |
+Engineering completion is NOT declared: D1 is unreadable until 00:00 UTC Dec 9, production verification, the Worker deploy and the first genuine research all remain.

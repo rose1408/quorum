@@ -99,3 +99,9 @@ Single status list: docs/COMPLETION_LEDGER.md. Premium Fusion v1.05 source is in
 - Notifications: ChatGPT scheduled tasks cannot present an Access service token; see docs/NOTIFICATION_SETUP.md. Real trading stays disabled.
 - Owner actions: see the ledger update of 2026-12-08 13:00-14:00.
 
+
+## Handoff 2026-12-08 evening
+1. After 00:00 UTC Dec 9: run only bounded D1 reads (quorum_read_budget by source, quorum_workers, lab_jobs counts, lab_uploads/lab_strategies for upload bd2f082b, collector last candle times).
+2. Confirm the first drain-mode runner run in GitHub Actions; roll back with RUNNER_MODE=continuous if needed.
+3. Deploy the Worker (optional upload timeframe) through the release gates, then re-upload Premium Fusion with timeframe M15 only if the owner wants that binding (new upload id, same source hash).
+4. Owner actions pending: MT5 metadata, email secrets, Exness terms review before any tick import.

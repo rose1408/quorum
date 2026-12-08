@@ -13,13 +13,16 @@ from __future__ import annotations
 import json, time
 from types import SimpleNamespace
 
-from .d1 import D1Connection, D1QuotaError
+from .d1 import D1Connection, D1Error, D1QuotaError
 from .data_qualification import assess, qualified_candles, EVIDENCE_SCHEMA
 from .lab_jobs import JobQueue, FencedConnection, StaleFence, LEASE_SECONDS
 
 MAX_CANDLES = 60000          # bounded read per job (~7 months of M5)
 JOB_TIME_LIMIT = 600         # seconds a single job may run before it is abandoned (lease then expires)
 IDLE_SLEEP = 120
+BACKOFF_QUOTA = (600, 1200, 2400, 3600)     # seconds; capped, and shortened to land just after the UTC-midnight quota reset
+BACKOFF_ERROR = (30, 60, 120, 300, 900)      # transient D1/API failures; capped
+HEARTBEAT_EVERY = 300                        # a heartbeat write is skipped unless the status changed or this many seconds passed
 TARGETS = (("XAUUSD", "BIQUOTE_AGGREGATE", 300), ("US30", "BIQUOTE_AGGREGATE", 300), ("BTCUSD", "BIQUOTE_AGGREGATE", 300))
 
 STRATEGY_SCHEMA = [
@@ -86,14 +89,38 @@ def load_fixture_candles(backend, symbol, provider, tf):
     return store.load(row[0]["dataset_id"])[0] if row else []
 
 
+def load_genuine_dataset(backend, symbol, provider, tf, limit=MAX_CANDLES):
+    """Latest complete imported dataset (owner CSV or tick import) for a stream that has no collector candles.
+
+    This only supplies candles. It grants nothing: the result still goes through assess() with the provider's calendar
+    assignment, evidence and repairs, so an unregistered provider with gaps stays NOT_QUALIFIED/TAIL_ONLY. Datasets are
+    immutable and integrity-checked on load; a missing table or failed check means no data (fail closed)."""
+    try:
+        row = backend.query("SELECT dataset_id FROM lab_datasets WHERE symbol=? AND provider=? AND timeframe_seconds=? "
+                            "ORDER BY imported_at DESC LIMIT 1", [symbol, provider, tf])
+        if not row:
+            return [], None
+        from .data_import import DatasetStore
+        candles, _meta = DatasetStore(backend).load(row[0]["dataset_id"])
+    except Exception:
+        return [], None
+    return candles[-limit:], row[0]["dataset_id"]
+
+
 def qualify(backend, symbol, provider, tf, now, limit=MAX_CANDLES):
     """Load a stream and classify it. Returns (all candles, report). Strategy work must use qualified_candles(candles, report)."""
     if is_fixture(symbol):
         candles = load_fixture_candles(backend, symbol, provider, tf)
         return candles, assess(candles, symbol, provider, tf, now)
     candles = load_candles(backend, symbol, provider, tf, limit=limit)
+    dataset_id = None
+    if not candles:
+        candles, dataset_id = load_genuine_dataset(backend, symbol, provider, tf, limit)
     evidence, repairs, events = _quality_context(backend, symbol, provider, tf, now)
-    return candles, assess(candles, symbol, provider, tf, now, evidence, repairs, events)
+    report = assess(candles, symbol, provider, tf, now, evidence, repairs, events)
+    if dataset_id:
+        report["dataset_id"] = dataset_id      # traceability: which immutable import was assessed
+    return candles, report
 
 
 class Runner:
@@ -247,6 +274,9 @@ class Runner:
     def h_alerts(self, job, conn):
         from .lab_outbox import collect_alerts
         res = collect_alerts(self.backend, self.clock())
+        import os
+        from .notify_email import deliver
+        res["email"] = deliver(self.backend, self.clock(), os.environ)   # disabled (rows stay PENDING) until the owner sets the secrets
         return res
 
     def h_paper(self, job, conn):
@@ -345,11 +375,15 @@ class Runner:
         except Exception:
             pass
 
-    def loop(self, max_seconds):
-        """Run until max_seconds elapse or the daily D1 budget is reached. Heartbeats go to quorum_workers."""
+    def loop(self, max_seconds, drain=False):
+        """Run until max_seconds elapse or the daily D1 budget is reached. Heartbeats go to quorum_workers.
+
+        drain=True (scheduled mode): do the work that is due, then exit as soon as nothing is runnable or D1 refuses
+        (quota). The next scheduled run probes again; nothing idles or polls in between."""
         end = self.clock() + max_seconds
         last_tick = 0
         stats = {"DONE": 0, "FAILED": 0, "STALE": 0}
+        quota_fail = err_fail = 0
         self.load_baseline(self.clock())
         last_flush = self.clock()
         while self.clock() < end:
@@ -364,13 +398,30 @@ class Runner:
                     last_tick = now
                 out = self.run_one()
             except D1QuotaError as e:
-                # Budget reached: stay alive and idle (never exit-and-restart in a tight chain) until the UTC day rolls over.
+                # Quota reached: stay alive and idle (never exit-and-restart in a tight chain). Bounded exponential backoff,
+                # shortened so the next probe lands just after the UTC-midnight reset. Optional research simply waits.
                 stats["paused"] = str(e)
                 self._beat("PAUSED_BUDGET", self.clock())
-                self.sleep(min(600, max(1, end - self.clock())))
+                if drain:
+                    break
+                wait = BACKOFF_QUOTA[min(quota_fail, len(BACKOFF_QUOTA) - 1)]
+                quota_fail += 1
+                to_reset = 86400 - (self.clock() % 86400) + 30
+                self.sleep(min(wait if wait < to_reset else to_reset, max(1, end - self.clock())))
                 continue
+            except D1Error:
+                # Transient D1/API failure outside a job (claim, scheduling): back off, never spin.
+                stats["d1_errors"] = stats.get("d1_errors", 0) + 1
+                if drain and err_fail >= 2:
+                    break
+                self.sleep(min(BACKOFF_ERROR[min(err_fail, len(BACKOFF_ERROR) - 1)], max(1, end - self.clock())))
+                err_fail += 1
+                continue
+            quota_fail = err_fail = 0
             if out:
                 stats[out] += 1
+            elif drain:
+                break
             else:
                 self.sleep(min(IDLE_SLEEP, max(1, end - self.clock())))
             if self.clock() - last_flush >= 900:
@@ -381,6 +432,10 @@ class Runner:
         return stats
 
     def _beat(self, status, now):
+        last = getattr(self, "_last_beat", (None, 0))
+        if last[0] == status and now - last[1] < HEARTBEAT_EVERY:
+            return
+        self._last_beat = (status, now)
         try:
             self.backend.query(
                 "INSERT INTO quorum_workers(worker_id,worker_type,status,heartbeat_at) VALUES (?,?,?,?) "
@@ -400,7 +455,7 @@ def main(argv=None):
     minutes = float(os.environ.get("LOOP_MINUTES", "300"))
     owner = "gha-" + os.environ.get("GITHUB_RUN_ID", "local") + "-" + os.environ.get("GITHUB_RUN_ATTEMPT", "1")
     d1 = RestD1(os.environ["CF_ACCOUNT_ID"], os.environ["CF_D1_DATABASE_ID"], os.environ["CF_API_TOKEN"])
-    stats = Runner(d1, owner).loop(int(minutes * 60))
+    stats = Runner(d1, owner).loop(int(minutes * 60), drain=os.environ.get("RUNNER_MODE", "continuous") == "drain")
     print(json.dumps(stats))
     return 0
 

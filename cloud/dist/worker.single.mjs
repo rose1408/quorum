@@ -1194,7 +1194,7 @@ const CONVENTIONS=["bid","ask","mid","last","unknown"];
 const META_KEYS=["spread","commission","slippage","fillModel","notes","pairedCandlesFileId","chartTimezone","source"];
 const LANGS={".pine":"pine",".mq5":"mq5",".mqh":"mq5",".json":"json"};
 const MARKETS=["XAUUSD","US30","BTCUSD"];
-const TF={M5:300};
+const TF={M1:60,M5:300,M15:900};
 const BACKOFF=[300,1800,7200,43200],MAX_ATTEMPTS=5;
 const H={"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"};
 const j=(o,s=200,extra={})=>Response.json(o,{status:s,headers:{...H,...extra}});
@@ -1232,6 +1232,7 @@ function validateUpload(b){
     if(!/^FIXTURE_[A-Z0-9]{1,12}$/.test(b.symbol))return "FIXTURE_SYMBOL_REQUIRED";
     if(typeof b.provider!=="string"||!/^FIXTURE_[A-Z0-9_]{3,40}$/.test(b.provider))return "BAD_PROVIDER";
   }else if(!MARKETS.includes(b.symbol))return "UNSUPPORTED_MARKET";
+  if(b.timeframe!==undefined&&!Object.prototype.hasOwnProperty.call(TF,b.timeframe))return "BAD_TIMEFRAME";
   if(typeof b.source!=="string"||!b.source.trim())return "EMPTY_SOURCE";
   if(b.source.includes("\u0000")||/[\u0001-\u0008\u000e-\u001f]/.test(b.source))return "BINARY_CONTENT";
   if(new TextEncoder().encode(b.source).length>LAB_LIMITS.upload)return "TOO_LARGE";
@@ -1435,9 +1436,10 @@ async function labRoute(request,env,ctx,{authorizeOwner,authorizeAutomation=asyn
     if(isFile)return await fileRoute(db,path,b,t);
     if(path==="/api/lab/upload"){
       const bad=validateUpload(b);if(bad)return j({error:bad},422);
-      const id=await hex(["pine",b.symbol,b.source].join("\u0000")),language=LANGS[(b.filename.match(/\.[A-Za-z0-9]+$/)[0]).toLowerCase()];
+      const tfName=b.timeframe===undefined?"M5":b.timeframe;   // M5 stays the default so existing upload ids are unchanged
+      const id=await hex(tfName==="M5"?["pine",b.symbol,b.source].join("\u0000"):["pine",b.symbol,b.source,tfName].join("\u0000")),language=LANGS[(b.filename.match(/\.[A-Za-z0-9]+$/)[0]).toLowerCase()];
       const r=await db.prepare("INSERT OR IGNORE INTO lab_uploads(upload_id,filename,language,source_text,symbol,provider,timeframe_seconds,uploaded_at,uploaded_by) VALUES (?,?,?,?,?,?,?,?,?)")
-        .bind(id,b.filename,language,b.source,b.symbol,b.fixture===true?b.provider:"BIQUOTE_AGGREGATE",TF.M5,t,"owner").run();
+        .bind(id,b.filename,language,b.source,b.symbol,b.fixture===true?b.provider:"BIQUOTE_AGGREGATE",TF[tfName],t,"owner").run();
       const fresh=(r.meta?.changes??r.changes??0)===1;
       return j({uploadId:id,status:fresh?"PENDING_VALIDATION":"ALREADY_UPLOADED",note:"Validation and research run in the cloud runner; the original is preserved unmodified."},fresh?201:200);
     }

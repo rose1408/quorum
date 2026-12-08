@@ -225,3 +225,8 @@ Blocked on owner: Access service token and `QUORUM_AUTOMATION_CLIENT_ID`; which 
 - Notifications: ChatGPT scheduled tasks cannot present an Access service token; see docs/NOTIFICATION_SETUP.md. Real trading stays disabled.
 - Owner actions: see the ledger update of 2026-12-08 13:00-14:00.
 
+
+## 2026-12-08 evening
+Runner now has bounded backoff and a scheduled drain mode; qualify() can read imported datasets (still gated by assess()); upload accepts an optional timeframe
+(Worker deploy pending); email delivery implemented but disabled until the owner adds GitHub secrets. See docs/D1_RESOURCE_AND_RUNNER.md and docs/EMAIL_NOTIFICATIONS.md.
+Next after 00:00 UTC Dec 9: bounded D1 verification (collector freshness, runner recovery, upload bd2f082b validation, read reconciliation), then Worker deploy.

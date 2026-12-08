@@ -3,7 +3,9 @@ import unittest
 
 from quorum.d1 import SqliteD1, D1QuotaError
 from quorum.lab_jobs import LEASE_SECONDS, MAX_ATTEMPTS, JobQueue
-from quorum.lab_runner import Runner, load_candles, STRATEGY_SCHEMA
+from types import SimpleNamespace
+from quorum.data_qualification import qualified_candles
+from quorum.lab_runner import Runner, load_candles, qualify, STRATEGY_SCHEMA
 from tests.test_pine_lab import walk, SRC  # synthetic random-walk candles: TEST DATA ONLY, never production evidence
 
 T0 = 1_700_000_000
@@ -159,6 +161,117 @@ class RunnerTests(unittest.TestCase):
 
 
 PINE_OK = SRC
+
+
+class BackoffAndDatasets(unittest.TestCase):
+    def test_quota_backoff_is_bounded_exponential_and_stops_probing(self):
+        d1, clk, r = make()
+        calls = []
+
+        class Quota(Exception):
+            pass
+        from quorum.d1 import D1QuotaError
+        def boom(*a, **k):
+            calls.append(clk.t)
+            raise D1QuotaError("D1_QUOTA_EXCEEDED")
+        r.run_one = boom
+        r.tick = lambda: 0
+        sleeps = []
+        r.sleep = lambda s: (sleeps.append(s), setattr(clk, "t", clk.t + s))
+        clk.t = (clk.t // 86400) * 86400 + 3600       # 01:00 UTC; midnight is far away
+        r.loop(4 * 3600)
+        self.assertEqual(sleeps[:3], [600, 1200, 2400])
+        self.assertLessEqual(len(calls), 6)             # a few probes in four hours, not a retry storm
+
+    def test_quota_backoff_lands_just_after_utc_midnight(self):
+        d1, clk, r = make()
+        from quorum.d1 import D1QuotaError
+        r.tick = lambda: 0
+        def boom(*a, **k): raise D1QuotaError("D1_QUOTA_EXCEEDED")
+        r.run_one = boom
+        sleeps = []
+        r.sleep = lambda s: (sleeps.append(s), setattr(clk, "t", clk.t + s))
+        clk.t = (clk.t // 86400) * 86400 + 86400 - 300  # five minutes before the reset
+        r.loop(1800)
+        self.assertEqual(sleeps[0], 330)
+
+    def test_transient_d1_error_backs_off_instead_of_spinning(self):
+        d1, clk, r = make()
+        from quorum.d1 import D1Error
+        r.tick = lambda: 0
+        n = []
+        def boom(*a, **k):
+            n.append(1)
+            raise D1Error("D1_HTTP_503")
+        r.run_one = boom
+        sleeps = []
+        r.sleep = lambda s: (sleeps.append(s), setattr(clk, "t", clk.t + s))
+        out = r.loop(1800)
+        self.assertEqual(sleeps[:4], [30, 60, 120, 300])
+        self.assertGreaterEqual(out["d1_errors"], 4)
+        self.assertLessEqual(len(n), 8)
+
+    def test_drain_mode_exits_when_idle_or_when_d1_refuses(self):
+        d1, clk, r = make()
+        sleeps = []
+        r.sleep = lambda s: (sleeps.append(s), setattr(clk, "t", clk.t + s))
+        stats = r.loop(3600, drain=True)
+        self.assertEqual(sleeps, [])                       # no idle waiting at all
+        self.assertGreaterEqual(stats["DONE"], 1)          # the due work (scheduling tick jobs) was done first
+        d2, clk2, r2 = make()
+        from quorum.d1 import D1QuotaError
+        def boom(*a, **k): raise D1QuotaError("D1_QUOTA_EXCEEDED")
+        r2.run_one = boom
+        r2.tick = lambda: 0
+        sl2 = []
+        r2.sleep = lambda s: sl2.append(s)
+        self.assertEqual(r2.loop(3600, drain=True)["paused"], "D1_QUOTA_EXCEEDED")
+        self.assertEqual(sl2, [])                          # exits; the next scheduled run probes again
+
+    def test_heartbeat_writes_are_throttled(self):
+        d1, clk, r = make()
+        r._beat("RUNNING", clk.t)
+        w = d1.writes
+        r._beat("RUNNING", clk.t + 120)
+        self.assertEqual(d1.writes, w)
+        r._beat("PAUSED_BUDGET", clk.t + 121)
+        self.assertGreater(d1.writes, w)
+
+    def _dataset(self, d1, symbol, provider, n=1500):
+        from quorum.data_import import DatasetStore
+        cs = [SimpleNamespace(ts=T0 + i * 300, open=1.0, high=1.1, low=0.9, close=1.0) for i in range(n)]
+        DatasetStore(d1).put(symbol=symbol, provider=provider, tf=300, candles=cs, report={"raw_sha256": "x"}, source="test", now=T0, by="test")
+        return cs
+
+    def test_genuine_dataset_is_loaded_when_no_collector_candles_exist(self):
+        d1, clk, r = make()
+        cs = self._dataset(d1, "BTCUSD", "OWNER_TEST_FEED")
+        got, report = qualify(d1, "BTCUSD", "OWNER_TEST_FEED", 300, clk.t)
+        self.assertEqual(len(got), len(cs))
+        self.assertTrue(report.get("dataset_id"))
+
+    def test_dataset_fallback_does_not_bypass_qualification(self):
+        d1, clk, r = make()
+        # a dataset with a gap from a provider that has no registered calendar and no evidence must not qualify
+        from quorum.data_import import DatasetStore
+        cs = [SimpleNamespace(ts=T0 + i * 300, open=1.0, high=1.1, low=0.9, close=1.0) for i in range(1500)]
+        cs = cs[:700] + cs[900:]
+        DatasetStore(d1).put(symbol="XAUUSD", provider="OWNER_TEST_FEED", tf=300, candles=cs, report={"raw_sha256": "y"}, source="test", now=T0, by="test")
+        got, report = qualify(d1, "XAUUSD", "OWNER_TEST_FEED", 300, clk.t)
+        self.assertEqual(len(qualified_candles(got, report)) < len(got), True)
+
+    def test_collector_candles_take_precedence_over_datasets(self):
+        d1, clk, r = make()
+        self._dataset(d1, "BTCUSD", "BIQUOTE_AGGREGATE")
+        put_candles(d1, "BTCUSD", [SimpleNamespace(ts=T0 + i * 300, open=2.0, high=2.1, low=1.9, close=2.0) for i in range(50)])
+        got, report = qualify(d1, "BTCUSD", "BIQUOTE_AGGREGATE", 300, clk.t)
+        self.assertEqual(len(got), 50)
+        self.assertNotIn("dataset_id", report)
+
+    def test_fixture_and_missing_table_fail_closed(self):
+        d1, clk, r = make()
+        got, report = qualify(d1, "BTCUSD", "NO_SUCH", 300, clk.t)
+        self.assertEqual(got, [])
 
 
 class UploadAndOutbox(unittest.TestCase):
