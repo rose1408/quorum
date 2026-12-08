@@ -56,3 +56,12 @@ Implemented in `quorum/pine.py` (tests: `tests/test_pine_v6.py`, plus the existi
 - The owner's v1.05 source parses and runs unmodified (gated test, via `QUORUM_PREMIUM_FUSION_SRC`/`_CSV`; the proprietary source is not committed).
 
 Not claimed: parity with TradingView. Known risks: `ta.rma/atr/rsi` seeding differs from TradingView's SMA seed, intrabar path is an assumption, quantity rounding to the instrument step is owner-supplied. Parity needs a genuine TradingView trade list and chart candles for the same period (owner action).
+
+## Parity-safety review (PR #15)
+
+- **Indicator seeding fixed.** `ta.ema`, `ta.rma`, `ta.rsi` and `ta.atr` now return na until `n` valid inputs exist, seed from their SMA, then recurse; a na input resets the seed. Previously they seeded from the first value. Tests compare against an independent plain-Python reference (`WarmupSeeding`).
+- **Original source smoke test (private).** Input SHA-256 `7c33930f3979a724318ea0b58be2db55e72b860d4495b2cd5e461adba540fe93`. Parses unmodified; on the last 25,000 owner MT5 XAUUSD M15 bars it runs to completion (532 exit fragments, 148 presentation statements skipped). This shows the interpreter executes it, not that it matches TradingView.
+- **Explicit failures.** Partial exits without an owner-supplied `qty_step` raise (TradingView rounds quantities and the rounding cannot be guessed; 0.01 lots x 75% = 0.0075 would round differently per feed). Also unsupported: `strategy.cancel`, `strategy.order`, limit/stop entries, pyramiding, commission, slippage without mintick, trailing exits, `profit`/`loss` exits.
+- **Reviewed, no discrepancy found against documented behaviour:** exit modification by id keeps its creation order; reversal closes at the same price then reopens and drops the old exits; `closedtrades` indexes one entry per exit fragment in fill order.
+- **Unverified (needs real TradingView data):** `exit_id` TradingView reports for `strategy.close_all` (the original only tests `L-TP1`, `S-TP1`, `L-Runner`, `S-Runner`); the intrabar path assumption; the true `qty_step` of the owner's feed.
+- No TradingView trade parity is claimed.

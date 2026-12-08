@@ -628,33 +628,51 @@ def _slice(program):
                 collect(st[5])
     collect(program)
     skip = {id(st) for st in flat if _is_presentation(st)}
-    defined = {n for st in flat if id(st) in skip for n in _writes(st)}
-    reads = set()
-    for st in flat:
-        if id(st) in skip or st[0] in ("if", "for"):
-            continue
+
+    def reads_of(st):
         r = set()
-        _names_in(st[2] if st[0] in ("assign", "reassign", "tuple") else st[1], r)
-        reads |= r
-    for st in flat:
-        if st[0] == "if":
-            _names_in(st[1], reads)
+        if st[0] in ("assign", "reassign", "tuple"):
+            _names_in(st[2] if st[0] != "tuple" else st[2], r)
+        elif st[0] == "expr":
+            _names_in(st[1], r)
+        elif st[0] == "if":
+            _names_in(st[1], r)
         elif st[0] == "for":
             for x in (st[2], st[3], st[4]):
-                _names_in(x, reads)
+                _names_in(x, r)
+        return r
+
+    def only_presentation(stmts):
+        return bool(stmts) and all(id(s) in skip for s in stmts)
+
+    changed = True
+    while changed:
+        changed = False
+        for st in flat:
+            if id(st) in skip:
+                continue
+            if st[0] == "if" and only_presentation(st[2]) and (not st[3] or only_presentation(st[3])):
+                skip.add(id(st))
+                changed = True
+            elif st[0] == "for" and only_presentation(st[5]):
+                skip.add(id(st))
+                changed = True
+            elif st[0] in ("assign", "reassign"):
+                # a local that only presentation statements read is itself presentation
+                w = _writes(st)
+                readers_p = any(w & reads_of(o) for o in flat if id(o) in skip)
+                readers_live = any(w & reads_of(o) for o in flat if id(o) not in skip and o is not st)
+                if w and readers_p and not readers_live:
+                    skip.add(id(st))
+                    changed = True
+    defined = {n for st in flat if id(st) in skip for n in _writes(st) if st[0] in ("assign", "reassign") or _is_presentation(st)}
+    reads = set()
+    for st in flat:
+        if id(st) not in skip:
+            reads |= reads_of(st)
     leaked = defined & reads
     if leaked:
         raise PineUnsupported(f"presentation value(s) {sorted(leaked)} are read by non-presentation code")
-
-    def only_presentation(stmts):
-        return bool(stmts) and all(id(s) in skip or (s[0] == "if" and only_presentation(s[2]) and (not s[3] or only_presentation(s[3])))
-                                   or (s[0] == "for" and only_presentation(s[5])) for s in stmts)
-
-    for st in flat:
-        if st[0] == "if" and only_presentation(st[2]) and (not st[3] or only_presentation(st[3])):
-            skip.add(id(st))
-        elif st[0] == "for" and only_presentation(st[5]):
-            skip.add(id(st))
     live, nontrading = _influence(program)
     return skip, {"presentation_statements": len(skip), "non_trading_statements": nontrading}
 
@@ -1296,9 +1314,23 @@ class Interpreter:
         key = (site, j)
         if key in self.memo:
             return self.memo[key]
-        st = self.state.setdefault(site, {"last": -1, "a": None, "b": None})
+        st = self.state.setdefault(site, {"last": -1, "a": None, "b": None, "ba": [], "bb": []})
         if st["last"] > j:
             raise PineError("non-monotonic evaluation")
+        # TradingView seeding: the first value is the SMA of the first `n` valid inputs and is na before that; a na input
+        # after seeding gives na and the next value is seeded again from `n` fresh inputs (Pine: na(prev) ? sma : recursive).
+        alpha = 2.0 / (n + 1) if name == "ta.ema" else 1.0 / n
+
+        def step(prev, buf, x):
+            if prev is None:
+                buf.append(x)
+                if len(buf) < n:
+                    return None
+                s = sum(buf[-n:]) / n
+                del buf[:]
+                return s
+            return alpha * x + (1 - alpha) * prev
+
         for k in range(st["last"] + 1, j + 1):
             if name == "ta.atr":
                 x = self.ta("ta.tr", (), {}, k)
@@ -1308,17 +1340,23 @@ class Interpreter:
             else:
                 x = self.ev(args[0], k)
             if not _num(x):
+                st["a"] = st["b"] = None
+                st["ba"], st["bb"] = [], []
                 self.memo[(site, k)] = NA
                 continue
             if name == "ta.rsi":
-                up, dn = max(x, 0.0), max(-x, 0.0)
-                st["a"] = up if st["a"] is None else (st["a"] * (n - 1) + up) / n
-                st["b"] = dn if st["b"] is None else (st["b"] * (n - 1) + dn) / n
-                v = 100.0 if st["b"] == 0 else 100 - 100 / (1 + st["a"] / st["b"])
+                alpha = 1.0 / n
+                st["a"] = step(st["a"], st["ba"], max(x, 0.0))
+                st["b"] = step(st["b"], st["bb"], max(-x, 0.0))
+                if st["a"] is None:
+                    v = NA
+                elif st["b"] == 0:
+                    v = 100.0
+                else:
+                    v = 100 - 100 / (1 + st["a"] / st["b"])
             else:
-                alpha = 2.0 / (n + 1) if name == "ta.ema" else 1.0 / n
-                st["a"] = x if st["a"] is None else alpha * x + (1 - alpha) * st["a"]
-                v = st["a"]
+                st["a"] = step(st["a"], st["ba"], x)
+                v = NA if st["a"] is None else st["a"]
             self.memo[(site, k)] = v
         st["last"] = j
         return self.memo.get((site, j), NA)
@@ -1476,6 +1514,9 @@ class Interpreter:
         avail, reserved = self.qty_open, {}
         for x in orders:
             want = self.entry_qty * x["pct"] / 100.0 if x["pct"] is not None else (x["qty"] or 0.0)
+            if want < self.entry_qty - 1e-12 and not _num(self.instrument.get("qty_step")):
+                raise PineUnsupported("a partial exit needs the instrument's quantity step (qty_step); TradingView rounds the "
+                                      "quantity and the rounding cannot be guessed")
             q = min(self._round_qty(want), avail)
             reserved[x["id"]] = q
             avail = round(avail - q, 12)

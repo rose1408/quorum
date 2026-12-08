@@ -8,7 +8,7 @@ from types import SimpleNamespace as C
 from quorum.pine import PineError, PineUnsupported, parse, run_pine
 
 T0 = 1_700_000_000
-INST = {"mintick": 0.01, "pointvalue": 1}
+INST = {"mintick": 0.01, "pointvalue": 1, "qty_step": 0.0001}
 HEAD = '//@version=6\nstrategy("t", overlay=true, default_qty_type=strategy.fixed, default_qty_value=1.0)\n'
 
 
@@ -71,6 +71,41 @@ strategy.exit("RUN", "L", stop=95)
                 run_pine(self.SRC.replace("default_qty_value=1.0", "default_qty_value=1.0, " + bad), self._bars(), 900, instrument=INST)
 
 
+class FailClosedMetadata(unittest.TestCase):
+    def test_partial_exit_without_qty_step_fails(self):
+        src = Exits.SRC
+        cs = Exits._bars(None)
+        with self.assertRaises(PineUnsupported):
+            run_pine(src, cs, 900, instrument={"mintick": 0.01, "pointvalue": 1})
+
+    def test_unsupported_order_calls_fail(self):
+        for call in ('strategy.cancel("L")', 'strategy.order("L", strategy.long)', 'strategy.entry("L", strategy.long, limit=99)'):
+            with self.assertRaises((PineUnsupported, PineError), msg=call):
+                run_pine(HEAD + call + "\n", bars(), 900, instrument=INST)
+
+    def test_reversal_closes_and_reopens_and_drops_exits(self):
+        src = HEAD + '''if bar_index == 2
+    strategy.entry("L", strategy.long)
+if bar_index == 5
+    strategy.entry("S", strategy.short)
+strategy.exit("X", "L", stop=50)
+'''
+        r = run_pine(src, bars(), 900, instrument=INST)
+        self.assertEqual([t["reason"] for t in r.trades], ["reverse"])
+        self.assertEqual(r.open_position["side"], -1)
+
+    def test_closedtrades_indexing(self):
+        src = HEAD + '''if bar_index == 2
+    strategy.entry("L", strategy.long)
+strategy.exit("A", "L", qty_percent=50, limit=105)
+strategy.exit("B", "L", limit=106)
+'''
+        cs = bars()
+        cs[5] = C(ts=cs[5].ts, open=100, high=107, low=99, close=100)
+        r = run_pine(src, cs, 900, instrument=INST)
+        self.assertEqual([(t["exit_id"], t["qty"]) for t in r.trades], [("A", 0.5), ("B", 0.5)])
+
+
 class Semantics(unittest.TestCase):
     def test_tuple_dmi_and_presentation_skipped(self):
         src = HEAD + '''[p, m, a] = ta.dmi(5, 5)
@@ -117,6 +152,25 @@ if strategy.closedtrades > 0 and bar_index == 7
         self.assertTrue(any(t["exit_id"] == "TP1" for t in r.trades))
 
 
+class PresentationBlocks(unittest.TestCase):
+    def test_diagnostic_locals_feeding_only_a_table_are_skipped(self):
+        src = HEAD + '''var table tb = table.new(position.top_right, 2, 2)
+if bar_index == 2
+    strategy.entry("L", strategy.long)
+if barstate.islast
+    if bar_index > 0
+        float avg = close / 2.0
+        table.cell(tb, 0, 0, str.tostring(avg))
+'''
+        r = run_pine(src, bars(), 900, instrument=INST)
+        self.assertIsNotNone(r.open_position)
+
+    def test_local_read_by_logic_still_runs_and_guards_hold(self):
+        src = HEAD + "float q = array.get(array.new_float(1), 5)\nstrategy.entry(\"L\", strategy.long)\n"
+        with self.assertRaises((PineError, PineUnsupported)):
+            run_pine(src, bars(), 900, instrument=INST)
+
+
 class NoLeak(unittest.TestCase):
     """request.security with lookahead_on may only read a completed higher-timeframe bar."""
     SRC = HEAD + '''h = request.security(syminfo.tickerid, "60", close[1], lookahead=barmerge.lookahead_on)
@@ -153,7 +207,89 @@ class OriginalSource(unittest.TestCase):
             self.assertEqual(digest, want)
         prog, info = parse(raw.decode("utf-8"))
         self.assertGreater(info["slice_report"]["presentation_statements"], 0)
+        from quorum.data_import import parse_candles_csv
+        with open(os.environ["QUORUM_PREMIUM_FUSION_CSV"], encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+        if not lines[0][:1].isalpha():
+            lines.insert(0, "time,open,high,low,close,volume")
+        parsed = parse_candles_csv("\n".join([lines[0]] + lines[-6000:]), tf=900)
+        cs = parsed[0] if isinstance(parsed, tuple) else parsed
+        with self.assertRaises(PineUnsupported):     # partial exits need an owner-supplied quantity step
+            run_pine(raw.decode("utf-8"), cs, 900, instrument={"mintick": 0.01, "pointvalue": 100})
+        res = run_pine(raw.decode("utf-8"), cs, 900, instrument={"mintick": 0.01, "pointvalue": 100, "qty_step": 0.0001})
+        self.assertGreater(len(res.trades), 0)
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WarmupSeeding(unittest.TestCase):
+    """ta.ema/rma/rsi/atr seed from the SMA of the first `n` values and are na before it (TradingView), checked against a plain reference."""
+    N = 5
+
+    def setUp(self):
+        import math
+        from quorum.pine import Interpreter
+        self.cs = [C(ts=T0 + i * 900, open=100, high=100 + 2 + math.sin(i), low=100 - 2 - math.cos(i),
+                     close=100 + 3 * math.sin(i / 3) + (i % 4)) for i in range(40)]
+        prog, info = parse(HEAD + "strategy.entry(\"L\", strategy.long)\n")
+        self.it = Interpreter(prog, info, self.cs, 900)
+
+    def ref(self, xs, n, alpha):
+        out, prev = [None] * len(xs), None
+        for i, x in enumerate(xs):
+            if x is None:
+                continue
+            valid = [v for v in xs[max(0, i - n + 1):i + 1]]
+            if prev is None:
+                if len(valid) == n and all(v is not None for v in valid):
+                    prev = sum(valid) / n
+                    out[i] = prev
+            else:
+                prev = alpha * x + (1 - alpha) * prev
+                out[i] = prev
+        return out
+
+    def val(self, name, j, src=("name", "close")):
+        v = self.it.recursive(name, (src,) if name != "ta.atr" else (("num", self.N),), self.N, j)
+        return None if v != v else v
+
+    def test_ema_rma_seed_and_na(self):
+        closes = [c.close for c in self.cs]
+        for name, alpha in (("ta.ema", 2 / (self.N + 1)), ("ta.rma", 1 / self.N)):
+            self.setUp()
+            ref = self.ref(closes, self.N, alpha)
+            got = [self.val(name, j) for j in range(len(closes))]
+            for j in range(self.N - 1):
+                self.assertIsNone(got[j], f"{name} must be na during warm-up (bar {j})")
+            for g, r in zip(got, ref):
+                if r is None:
+                    self.assertIsNone(g)
+                else:
+                    self.assertAlmostEqual(g, r, places=9)
+
+    def test_atr_uses_rma_of_true_range(self):
+        c = self.cs
+        tr = [c[0].high - c[0].low] + [max(c[k].high - c[k].low, abs(c[k].high - c[k - 1].close), abs(c[k].low - c[k - 1].close)) for k in range(1, len(c))]
+        ref = self.ref(tr, self.N, 1 / self.N)
+        for j in range(len(c)):
+            g = self.val("ta.atr", j)
+            self.assertTrue((g is None) == (ref[j] is None))
+            if g is not None:
+                self.assertAlmostEqual(g, ref[j], places=9)
+
+    def test_rsi_first_value_after_n_changes(self):
+        closes = [c.close for c in self.cs]
+        up = [None] + [max(closes[i] - closes[i - 1], 0) for i in range(1, len(closes))]
+        dn = [None] + [max(closes[i - 1] - closes[i], 0) for i in range(1, len(closes))]
+        ru, rd = self.ref(up, self.N, 1 / self.N), self.ref(dn, self.N, 1 / self.N)
+        for j in range(len(closes)):
+            g = self.val("ta.rsi", j)
+            if ru[j] is None:
+                self.assertIsNone(g, f"bar {j}")
+            else:
+                want = 100.0 if rd[j] == 0 else 100 - 100 / (1 + ru[j] / rd[j])
+                self.assertAlmostEqual(g, want, places=9)
+        self.assertIsNone(self.val("ta.rsi", self.N - 1))
+        self.assertIsNotNone(self.val("ta.rsi", self.N))
