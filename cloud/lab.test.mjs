@@ -199,3 +199,11 @@ test("fixture Pine uploads need FIXTURE_ symbol and provider and keep their prov
   const r=await post(db,"/api/lab/upload",{filename:"a.pine",symbol:"FIXTURE_GOLD",source:PINE,fixture:true,provider:"FIXTURE_MT5_EXPORT_BID"});assert.equal(r.status,201);
   assert.equal(db.raw.prepare("SELECT provider FROM lab_uploads").get().provider,"FIXTURE_MT5_EXPORT_BID");
 });
+
+test("upload timeframe is optional, whitelisted and does not change the default upload id",()=>{
+  const base={filename:"a.pine",symbol:"XAUUSD",source:"//@version=5\nstrategy('a')"};
+  assert.equal(validateUpload(base),null);
+  assert.equal(validateUpload({...base,timeframe:"M15"}),null);
+  assert.equal(validateUpload({...base,timeframe:"M3"}),"BAD_TIMEFRAME");
+  assert.equal(validateUpload({...base,timeframe:"toString"}),"BAD_TIMEFRAME");
+});

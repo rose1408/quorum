@@ -1,0 +1,34 @@
+# D1 resource investigation and runner verification (2026-12-08)
+
+## Evidence so far (Cloudflare account analytics; no D1 query was issued after the quota error)
+- D1's free quota (5M rows read/day, reset 00:00 UTC) is **per account**. On Dec 8 another application's database (music-inc-demo-db) read about
+  4.46M rows; Quorum read about 0.74M. Quorum was not the heaviest reader. That application was not touched and is not Quorum's to change.
+- Query **counts** and **rows read** are different measures. Analytics gives both (`readQueries` vs `rowsRead`). A step of about +1,000 queries/hour from
+  01:00 UTC Dec 8 is a count change; Quorum's rows read stayed near 85k/hour. Whether a code change or a workload caused the step is **not yet attributed**.
+  Quorum PRs #15-#20 merged later in the day than 01:00 UTC; the hourly series shows no step at their merge times. No evidence ties the Premium Fusion upload to the load.
+- Attribution after the reset uses only bounded reads: `quorum_read_budget` by source for Dec 7-8, the `quorum_query_profile` signatures, `lab_jobs` counts by kind/hour,
+  `quorum_workers` heartbeats. Until then no cause is claimed.
+
+## Changes made (Python only, merged by the normal gates)
+| Change | Why |
+|---|---|
+| Quota backoff 10 min, 20, 40, 60 (cap), shortened to land 30 s after UTC midnight | no retry storm; one probe per backoff step |
+| Transient D1/API errors outside a job back off 30 s to 15 min | claim/scheduling failures no longer crash or spin |
+| Heartbeat write skipped unless status changed or 5 min passed | removes ~60% of idle-time writes |
+| `RUNNER_MODE=drain` (workflow default): do due work, exit; exit at once on quota | no continuous run, no idle polling, probe once per schedule |
+Optional research is the only thing the runner does; collectors are separate workflows and never shed. The runner cannot reserve D1 capacity
+**against other applications** and does not claim to: its own 1,000,000 rows/day budget limits only itself.
+
+## Runner duration: intentional wait versus computation
+The old loop ran up to 290 minutes by design (stay inside GitHub's 6-hour limit, restart job after 240 s). Its work is short bursts (each job capped at 600 s)
+separated by 120 s idle sleeps, so nearly all of the 4 h 50 min was waiting. Exact compute seconds per run need `lab_jobs` started/finished times
+(after the reset) and are not claimed here. The repository is public, so standard GitHub-hosted runner minutes are free; the saving from drain mode is D1 queries
+and idle processes, not billing. GitHub Actions usage figures themselves are not readable from this environment (owner can read them under Settings, Billing).
+Scheduling after the change: cron 17 and 47 past each hour, concurrency group `lab-runner` (one active run, none cancelled), 55-minute timeout, 45-minute loop.
+Recovery: jobs hold expiring leases and are fenced, so a lost run never loses work; a skipped schedule is covered by the second cron. Rollback: set `RUNNER_MODE` to `continuous`.
+
+## Isolation options (documentation only; nothing migrated, nothing paid)
+1. Separate Cloudflare account for Quorum: gives Quorum its own free quota; needs a new account, token and data move (owner decision, no cost).
+2. Keep one account and accept shared quota: current state; Quorum limits itself, other applications can still exhaust the account.
+3. Paid Workers plan: lifts the limit, but is paid and therefore not enabled.
+4. Reduce other applications' reads: belongs to their owner.
