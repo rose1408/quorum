@@ -67,6 +67,8 @@ separate: engineering completion, operational acceptance, strategy-specific demo
 | Item | Status | Evidence / blocker |
 |---|---|---|
 | Upload, immutability, Pine v5 interpreter (arrays, loops, persistent variables, request.security, multi-timeframe) | IMPLEMENTED BUT NOT LIVE VERIFIED | tests; zero uploads in production |
+| Website upload of candle files and TradingView trade lists (chunked, hashed, budgeted, resumable) | IMPLEMENTED BUT NOT LIVE VERIFIED | `cloud/lab.mjs` file routes, `quorum/lab_files.py`, docs/UPLOAD_WORKFLOW.md; live status updated after deployment evidence |
+| Fixture-only end-to-end acceptance | IMPLEMENTED BUT NOT LIVE VERIFIED | `tests/test_fixture_e2e.py`: upload -> Pine -> import -> qualification -> baseline -> challengers -> validation -> paper start; isolated, no outbox rows; failure paths covered |
 | Pine v6 / Premium Fusion v1.05 interpretation | IMPLEMENTED BUT NOT LIVE VERIFIED (merged, PR #15) | original source runs unmodified on owner MT5 XAUUSD M15 (532 fragments); TradingView-compatible indicator seeding; partial exits need an owner-supplied `qty_step`; NO TradingView parity claim |
 | Constructs needed by Premium Fusion v1.05 | IN PROGRESS | see PREMIUM_FUSION_V105_GAP.md |
 | Baseline, weakness analysis, optimisation, bounded logic mutations, champion-challenger | IMPLEMENTED BUT NOT LIVE VERIFIED | tests; no production run |

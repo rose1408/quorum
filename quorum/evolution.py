@@ -14,7 +14,7 @@ class StrategyArtifact:
 def register_strategy(*, source: str, language: str, symbol: str,
                       provider: str, timeframe: int, settings: dict,
                       parent_id: str | None = None) -> StrategyArtifact:
-    if language not in LANGUAGES or symbol not in MARKETS:
+    if language not in LANGUAGES or not (symbol in MARKETS or (str(symbol).startswith("FIXTURE_") and str(provider).startswith("FIXTURE_"))):
         raise ValueError("Unsupported language or market")
     if not isinstance(source, str) or not source.strip() or len(source.encode()) > 262144:
         raise ValueError("Invalid source size")

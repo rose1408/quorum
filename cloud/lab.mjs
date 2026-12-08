@@ -2,6 +2,13 @@
 // The Worker only stores, authorises and displays. Research runs in the Python runner (GitHub Actions); uploaded strategy
 // text is data and is never executed here. Every route is private and fails closed. Real trading does not exist.
 export const LAB_LIMITS={upload:262144,note:200,nonce:64,nonceWindow:300};
+// Chunked data uploads. A chunk is <=150000 raw bytes (<=200000 base64 characters) so one D1 row stays far below its 2 MB row limit
+// and one request far below the Worker body limit. Pending bytes are capped so uploads can never crowd out the collectors.
+export const FILE_LIMITS={chunk:150000,kinds:{CANDLES:{max:8000000,exts:[".csv",".txt"]},TRADES:{max:2000000,exts:[".csv",".txt"]}},
+  pendingBytes:40000000,activeUploads:5,perDay:20,staleSeconds:86400,metaBytes:2000,maxOffset:50400};
+const TFS={M5:300,M15:900};
+const CONVENTIONS=["bid","ask","mid","last","unknown"];
+const META_KEYS=["spread","commission","slippage","fillModel","notes","pairedCandlesFileId","chartTimezone","source"];
 const LANGS={".pine":"pine",".mq5":"mq5",".mqh":"mq5",".json":"json"};
 const MARKETS=["XAUUSD","US30","BTCUSD"];
 const TF={M5:300};
@@ -38,11 +45,93 @@ export function validateUpload(b){
   const ext=(name.match(/\.[A-Za-z0-9]+$/)||[""])[0].toLowerCase();
   if(!/^[A-Za-z0-9._ -]{1,80}$/.test(name)||name.includes(".."))return "BAD_FILENAME";
   const language=LANGS[ext];if(!language)return "UNSUPPORTED_FILE_TYPE";
-  if(!MARKETS.includes(b.symbol))return "UNSUPPORTED_MARKET";
+  if(b.fixture===true){
+    if(!/^FIXTURE_[A-Z0-9]{1,12}$/.test(b.symbol))return "FIXTURE_SYMBOL_REQUIRED";
+    if(typeof b.provider!=="string"||!/^FIXTURE_[A-Z0-9_]{3,40}$/.test(b.provider))return "BAD_PROVIDER";
+  }else if(!MARKETS.includes(b.symbol))return "UNSUPPORTED_MARKET";
   if(typeof b.source!=="string"||!b.source.trim())return "EMPTY_SOURCE";
   if(b.source.includes("\u0000")||/[\u0001-\u0008\u000e-\u001f]/.test(b.source))return "BINARY_CONTENT";
   if(new TextEncoder().encode(b.source).length>LAB_LIMITS.upload)return "TOO_LARGE";
   return null;
+}
+
+export function validateFileStart(b){
+  const kind=FILE_LIMITS.kinds[b.kind];
+  if(b.kind==="TICKS")return "TICKS_NOT_UPLOADABLE";   // tick archives are far larger than D1 can hold: use /api/lab/tick-import
+  if(!kind)return "UNSUPPORTED_KIND";
+  const name=typeof b.filename==="string"?b.filename:"";
+  const ext=(name.match(/\.[A-Za-z0-9]+$/)||[""])[0].toLowerCase();
+  if(!/^[A-Za-z0-9._ -]{1,80}$/.test(name)||name.includes(".."))return "BAD_FILENAME";
+  if(!kind.exts.includes(ext))return "UNSUPPORTED_FILE_TYPE";
+  if(!Number.isInteger(b.size)||b.size<1)return "EMPTY_FILE";
+  if(b.size>kind.max)return "TOO_LARGE";
+  if(typeof b.sha256!=="string"||!/^[0-9a-f]{64}$/.test(b.sha256))return "BAD_SHA256";
+  if(b.chunkCount!==Math.ceil(b.size/FILE_LIMITS.chunk))return "BAD_CHUNK_COUNT";
+  if(b.fixture===true){if(!/^FIXTURE_[A-Z0-9]{1,12}$/.test(b.symbol))return "FIXTURE_SYMBOL_REQUIRED";}
+  else if(!MARKETS.includes(b.symbol))return "UNSUPPORTED_MARKET";
+  if(typeof b.provider!=="string"||!/^[A-Z0-9_]{3,32}$/.test(b.provider))return "BAD_PROVIDER";
+  if(!Number.isInteger(b.utcOffsetSeconds)||Math.abs(b.utcOffsetSeconds)>FILE_LIMITS.maxOffset)return "TIMEZONE_REQUIRED";
+  if(b.kind==="CANDLES"){
+    if(!TFS[b.timeframe])return "UNSUPPORTED_TIMEFRAME";
+    if(!CONVENTIONS.includes(b.priceConvention))return "PRICE_CONVENTION_REQUIRED";
+  }
+  const m=b.meta??{};
+  if(typeof m!=="object"||Array.isArray(m)||Object.keys(m).some(k=>!META_KEYS.includes(k)||!["string","number"].includes(typeof m[k])))return "BAD_METADATA";
+  if(new TextEncoder().encode(JSON.stringify(m)).length>FILE_LIMITS.metaBytes)return "BAD_METADATA";
+  return null;
+}
+const B64=/^[A-Za-z0-9+/]*={0,2}$/;
+const b64bytes=s=>{if(typeof s!=="string"||s.length%4||!B64.test(s))return null;try{const bin=atob(s),u=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)u[i]=bin.charCodeAt(i);return u;}catch{return null;}};
+const hexBytes=async u=>[...new Uint8Array(await crypto.subtle.digest("SHA-256",u))].map(b=>b.toString(16).padStart(2,"0")).join("");
+const changes=r=>r.meta?.changes??r.changes??0;
+async function fileRoute(db,path,b,t){
+  if(path==="/api/lab/file/start"){
+    const bad=validateFileStart(b);if(bad)return j({error:bad},bad==="TICKS_NOT_UPLOADABLE"?422:422);
+    const id=(await hex(["file",b.kind,b.sha256,b.symbol,b.provider,b.timeframe||"",b.utcOffsetSeconds,b.priceConvention||"",b.fixture===true?"F":"R"].join("\u0000"))).slice(0,32);
+    const prior=await db.prepare("SELECT status FROM lab_files WHERE file_id=?").bind(id).first();
+    if(prior&&prior.status!=="ABORTED")return j({fileId:id,status:"ALREADY_UPLOADED",state:prior.status,chunkSize:FILE_LIMITS.chunk},200);
+    const pend=await db.prepare("SELECT COALESCE(SUM(size_bytes),0) AS n, COUNT(*) AS c FROM lab_files WHERE status IN ('UPLOADING','PENDING_VALIDATION','REJECTED')").bind().first();
+    if((pend?.n??0)+b.size>FILE_LIMITS.pendingBytes)return j({error:"STORAGE_BUDGET_EXHAUSTED",pendingBytes:pend?.n??0,limit:FILE_LIMITS.pendingBytes},507);
+    const act=await db.prepare("SELECT COUNT(*) AS c FROM lab_files WHERE status='UPLOADING'").bind().first();
+    if((act?.c??0)>=FILE_LIMITS.activeUploads)return j({error:"TOO_MANY_ACTIVE_UPLOADS"},429);
+    const day=await db.prepare("SELECT COUNT(*) AS c FROM lab_files WHERE created_at>?").bind(t-86400).first();
+    if((day?.c??0)>=FILE_LIMITS.perDay)return j({error:"DAILY_UPLOAD_LIMIT"},429);
+    if(prior){await db.prepare("DELETE FROM lab_files WHERE file_id=? AND status='ABORTED'").bind(id).run();}
+    await db.prepare("INSERT INTO lab_files(file_id,kind,filename,size_bytes,sha256,chunk_count,symbol,provider,timeframe_seconds,utc_offset_seconds,price_convention,meta_json,fixture,created_at,uploaded_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+      .bind(id,b.kind,b.filename,b.size,b.sha256,b.chunkCount,b.symbol,b.provider,TFS[b.timeframe]??null,b.utcOffsetSeconds,b.priceConvention??null,JSON.stringify(b.meta??{}),b.fixture===true?1:0,t,"owner").run();
+    return j({fileId:id,status:"UPLOADING",chunkSize:FILE_LIMITS.chunk,chunkCount:b.chunkCount},201);
+  }
+  const fid=typeof b.fileId==="string"&&/^[0-9a-f]{32}$/.test(b.fileId)?b.fileId:null;
+  if(!fid)return j({error:"BAD_FILE_ID"},422);
+  const f=await db.prepare("SELECT * FROM lab_files WHERE file_id=?").bind(fid).first();
+  if(!f)return j({error:"NOT_FOUND"},404);
+  if(path==="/api/lab/file/chunk"){
+    if(f.status!=="UPLOADING")return j({error:"NOT_UPLOADING",state:f.status},409);
+    if(!Number.isInteger(b.n)||b.n<0||b.n>=f.chunk_count)return j({error:"BAD_CHUNK_NUMBER"},422);
+    const raw=b64bytes(b.data);if(!raw)return j({error:"BAD_BASE64"},422);
+    const want=b.n<f.chunk_count-1?FILE_LIMITS.chunk:f.size_bytes-(f.chunk_count-1)*FILE_LIMITS.chunk;
+    if(raw.length!==want)return j({error:"BAD_CHUNK_LENGTH",expected:want},422);
+    if(typeof b.sha256!=="string"||await hexBytes(raw)!==b.sha256)return j({error:"CHUNK_HASH_MISMATCH"},422);
+    const r=await db.prepare("INSERT OR IGNORE INTO lab_file_chunks(file_id,chunk_no,bytes,sha256,data) VALUES (?,?,?,?,?)").bind(fid,b.n,raw.length,b.sha256,b.data).run();
+    if(changes(r)===1)return j({chunk:b.n,status:"STORED"},201);
+    const have=await db.prepare("SELECT sha256 FROM lab_file_chunks WHERE file_id=? AND chunk_no=?").bind(fid,b.n).first();
+    return have?.sha256===b.sha256?j({chunk:b.n,status:"DUPLICATE"}):j({error:"CHUNK_CONFLICT"},409);
+  }
+  if(path==="/api/lab/file/finish"){
+    if(f.status==="PENDING_VALIDATION")return j({fileId:fid,status:"PENDING_VALIDATION"});
+    if(f.status!=="UPLOADING")return j({error:"NOT_UPLOADING",state:f.status},409);
+    const s=await db.prepare("SELECT COUNT(*) AS c, COALESCE(SUM(bytes),0) AS n FROM lab_file_chunks WHERE file_id=?").bind(fid).first();
+    if(s.c!==f.chunk_count||s.n!==f.size_bytes)return j({error:"INCOMPLETE",received:s.c,expected:f.chunk_count,bytes:s.n},409);
+    await db.prepare("UPDATE lab_files SET status='PENDING_VALIDATION',finished_at=? WHERE file_id=? AND status='UPLOADING'").bind(t,fid).run();
+    return j({fileId:fid,status:"PENDING_VALIDATION",note:"The runner re-checks the SHA-256 over the whole file, parses it, and records provenance. Nothing is trusted until then."},202);
+  }
+  if(path==="/api/lab/file/abort"){
+    if(f.status!=="UPLOADING")return j({error:"NOT_UPLOADING",state:f.status},409);
+    await db.prepare("UPDATE lab_files SET status='ABORTED',reason='aborted by owner',finished_at=? WHERE file_id=?").bind(t,fid).run();
+    await db.prepare("DELETE FROM lab_file_chunks WHERE file_id=?").bind(fid).run();
+    return j({fileId:fid,status:"ABORTED"});
+  }
+  return j({error:"NOT_FOUND"},404);
 }
 
 // ---- reads (every table may be absent before the first runner start: degrade, never fail) --------------------------------
@@ -143,6 +232,10 @@ export async function labRoute(request,env,ctx,{authorizeOwner,authorizeAutomati
         const text=exportText(d);if(!text)return j({error:"NO_SOURCE"},404);
         return new Response(text,{headers:{...H,"Content-Type":"text/plain; charset=utf-8","Content-Disposition":"attachment; filename=\"quorum-"+d.artifactId.slice(0,12)+".pine\""}});
       }
+      if(path==="/api/lab/files"){
+        const rows=(await safe(()=>db.prepare("SELECT f.file_id,f.kind,f.filename,f.size_bytes,f.chunk_count,f.symbol,f.provider,f.timeframe_seconds,f.price_convention,f.status,f.reason,f.dataset_id,f.fixture,f.created_at,(SELECT COUNT(*) FROM lab_file_chunks c WHERE c.file_id=f.file_id) AS chunks_received FROM lab_files f ORDER BY f.created_at DESC LIMIT 30").bind().all(),{results:[]})).results??[];
+        return j({files:rows,limits:{chunk:FILE_LIMITS.chunk,pendingBytes:FILE_LIMITS.pendingBytes,kinds:FILE_LIMITS.kinds},asOf:t});
+      }
       if(path==="/api/lab/outbox/pending")return j({items:await outboxDue(db,t),asOf:t});
       if(path==="/api/lab/report/daily")return j(await dailyReport(db,t));
       return j({error:"NOT_FOUND"},404);
@@ -151,15 +244,17 @@ export async function labRoute(request,env,ctx,{authorizeOwner,authorizeAutomati
     // Writes: same-origin browser calls only (owner), or the authenticated automation for outbox acknowledgements.
     const isAck=path==="/api/lab/outbox/ack";
     if(!isAck&&!sameOrigin(request))return j({error:"CROSS_ORIGIN_REFUSED"},403);
-    const body=await readJson(request,path==="/api/lab/upload"?LAB_LIMITS.upload+4096:4096);
+    const isFile=path.startsWith("/api/lab/file/");
+    const body=await readJson(request,path==="/api/lab/upload"?LAB_LIMITS.upload+4096:path==="/api/lab/file/chunk"?Math.ceil(FILE_LIMITS.chunk*4/3)+1024:isFile?8192:4096);
     if(body.error)return j({error:body.error},body.status);
     const b=body.value;
     if(!isAck&&!await consumeNonce(db,request.headers.get("X-Quorum-Nonce"),t))return j({error:"REPLAY_OR_MISSING_NONCE"},409);
+    if(isFile)return await fileRoute(db,path,b,t);
     if(path==="/api/lab/upload"){
       const bad=validateUpload(b);if(bad)return j({error:bad},422);
       const id=await hex(["pine",b.symbol,b.source].join("\u0000")),language=LANGS[(b.filename.match(/\.[A-Za-z0-9]+$/)[0]).toLowerCase()];
       const r=await db.prepare("INSERT OR IGNORE INTO lab_uploads(upload_id,filename,language,source_text,symbol,provider,timeframe_seconds,uploaded_at,uploaded_by) VALUES (?,?,?,?,?,?,?,?,?)")
-        .bind(id,b.filename,language,b.source,b.symbol,"BIQUOTE_AGGREGATE",TF.M5,t,"owner").run();
+        .bind(id,b.filename,language,b.source,b.symbol,b.fixture===true?b.provider:"BIQUOTE_AGGREGATE",TF.M5,t,"owner").run();
       const fresh=(r.meta?.changes??r.changes??0)===1;
       return j({uploadId:id,status:fresh?"PENDING_VALIDATION":"ALREADY_UPLOADED",note:"Validation and research run in the cloud runner; the original is preserved unmodified."},fresh?201:200);
     }
@@ -186,6 +281,7 @@ export const LAB_PAGE=`<!doctype html><html lang="en"><head><meta charset="utf-8
 <h1>Strategy Evolution Lab</h1><p class="m">Research and paper testing only. No orders are ever placed. <a href="/dashboard">Back to dashboard</a></p>
 <div class="p" id="status">Loading…</div>
 <div class="p"><h2>Upload a strategy</h2><div class="row"><input id="fn" placeholder="file name, e.g. my_rule.pine" size="28"><select id="sym"><option>XAUUSD</option><option>US30</option><option>BTCUSD</option></select><button id="up">Upload</button><button id="pause">Pause research</button><button id="resume">Resume research</button><button id="test">Send test notification</button></div><textarea id="src" placeholder="Paste Pine v5 source (max 256 KB). Only the safe Pine subset is interpreted; anything else is rejected with a reason. Uploaded code is never executed."></textarea><div id="msg" class="m"></div></div>
+<div class="p"><h2>Upload candle data or a TradingView trade list</h2><p class="m">Large files are sent in small verified pieces. The timezone and price convention are required and never guessed. Tick archives are imported by the runner, not uploaded here.</p><div class="row"><select id="fk"><option>CANDLES</option><option>TRADES</option></select><select id="fs"><option>XAUUSD</option><option>US30</option><option>BTCUSD</option></select><input id="fp" placeholder="provider label, e.g. MT5_EXPORT" size="24"><select id="ft"><option>M5</option><option>M15</option></select><input id="fo" placeholder="UTC offset seconds of the file clock" size="22"><select id="fc"><option>bid</option><option>ask</option><option>mid</option><option>last</option><option>unknown</option></select></div><div class="row"><input type="file" id="ff" accept=".csv,.txt"><button id="fgo">Upload file</button><progress id="fprog" value="0" max="1" style="width:200px"></progress></div><div id="fmsg" class="m" role="status"></div><div id="files"></div></div>
 <div class="p"><h2>Strategies and research stage</h2><div id="strat"></div></div>
 <div class="p"><h2>Uploads and validation</h2><div id="uploads"></div></div>
 <div class="p"><h2>Prospective paper testing</h2><div id="paper"></div></div>
@@ -213,5 +309,30 @@ async function load(){
 $("up").onclick=async()=>{const r=await post("/api/lab/upload",{filename:$("fn").value,symbol:$("sym").value,source:$("src").value});$("msg").textContent=r.s<300?"Accepted for validation: "+r.b.status:"Refused: "+(r.b.error||r.s);load();};
 $("pause").onclick=async()=>{await post("/api/lab/control",{action:"pause"});load();};$("resume").onclick=async()=>{await post("/api/lab/control",{action:"resume"});load();};
 $("test").onclick=async()=>{const r=await post("/api/lab/outbox/test",{});$("msg").textContent=r.s<300?"Test notification queued. It counts as delivered only once you actually receive it.":"Refused: "+(r.b.error||r.s);load();};
-load();setInterval(load,60000);
+
+const hexOf=async u=>[...new Uint8Array(await crypto.subtle.digest("SHA-256",u))].map(b=>b.toString(16).padStart(2,"0")).join("");
+const b64=u=>{let s="";for(let i=0;i<u.length;i+=8192)s+=String.fromCharCode.apply(null,u.subarray(i,i+8192));return btoa(s);};
+async function sendFile(){
+  const f=$("ff").files[0],say=m=>$("fmsg").textContent=m;
+  if(!f){say("Choose a file first.");return;}
+  const off=Number($("fo").value);if($("fo").value.trim()===""||!Number.isInteger(off)){say("Enter the file clock's UTC offset in seconds (0 for UTC). It is required.");return;}
+  const buf=new Uint8Array(await f.arrayBuffer()),CH=150000,count=Math.ceil(buf.length/CH),kind=$("fk").value;
+  const st=await post("/api/lab/file/start",{kind:kind,filename:f.name,size:buf.length,sha256:await hexOf(buf),chunkCount:count,symbol:$("fs").value,provider:$("fp").value.trim().toUpperCase(),
+    timeframe:kind==="CANDLES"?$("ft").value:undefined,utcOffsetSeconds:off,priceConvention:kind==="CANDLES"?$("fc").value:undefined});
+  if(st.s>=300){say("Refused: "+(st.b.error||st.s));return;}
+  if(st.b.status==="ALREADY_UPLOADED"){say("Already uploaded ("+st.b.state+").");load();return;}
+  $("fprog").max=count;$("fprog").value=0;
+  for(let n=0;n<count;n++){
+    const part=buf.subarray(n*CH,Math.min(buf.length,(n+1)*CH));let ok=false,last="";
+    for(let a=0;a<4&&!ok;a++){const r=await post("/api/lab/file/chunk",{fileId:st.b.fileId,n:n,sha256:await hexOf(part),data:b64(part)});ok=r.s<300;last=r.b.error||r.s;if(!ok)await new Promise(res=>setTimeout(res,500*(a+1)));}
+    if(!ok){say("Stopped at piece "+(n+1)+" of "+count+": "+last+". Re-select the same file and upload again; finished pieces are kept.");return;}
+    $("fprog").value=n+1;say("Sent "+(n+1)+" of "+count+" pieces");
+  }
+  const fin=await post("/api/lab/file/finish",{fileId:st.b.fileId});
+  say(fin.s<300?"Uploaded. The runner will verify, parse and qualify it; the result appears below.":"Not finished: "+(fin.b.error||fin.s));load();
+}
+$("fgo").onclick=sendFile;
+async function loadFiles(){const r=await fetch("/api/lab/files");if(!r.ok)return;const d=await r.json();
+  $("files").innerHTML=tbl(["File","Kind","Market","Provider","Pieces","Status","Reason"],d.files.map(x=>[esc(x.filename),esc(x.kind+(x.fixture?" (FIXTURE)":"")),esc(x.symbol),esc(x.provider),x.chunks_received+"/"+x.chunk_count,esc(x.status),esc(x.reason||"")]));}
+load();loadFiles();setInterval(()=>{load();loadFiles();},60000);
 </script></main></body></html>`;

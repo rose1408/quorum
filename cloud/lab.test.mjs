@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {DatabaseSync} from "node:sqlite";
-import {labRoute,validateUpload,exportText,LAB_LIMITS} from "./lab.mjs";
+import {labRoute,validateUpload,exportText,LAB_LIMITS,FILE_LIMITS} from "./lab.mjs";
 
 // D1-shaped shim over node:sqlite
 function d1(){
@@ -115,4 +115,87 @@ test("overview HTML escapes and exposes no write capability without a nonce (pag
   const r=await ask(d1(),"/lab");assert.equal(r.status,200);const h=await r.text();
   assert.match(r.headers.get("Content-Security-Policy"),/default-src 'none'/);assert.doesNotMatch(h,/eval\(|innerHTML\s*=\s*[a-z]+\.[a-z]+\s*;/);
   assert.match(h,/X-Quorum-Nonce/);
+});
+
+// ---- chunked data uploads ------------------------------------------------------------------------------------------------
+const sha=async u=>[...new Uint8Array(await crypto.subtle.digest("SHA-256",u))].map(b=>b.toString(16).padStart(2,"0")).join("");
+const b64of=u=>Buffer.from(u).toString("base64");
+const CSV=new TextEncoder().encode("time,open,high,low,close\n"+Array.from({length:30000},(_,i)=>`2026-01-05 ${String(i%24).padStart(2,"0")}:00,100,101,99,100.5`).join("\n"));
+const startBody=async(over={})=>({kind:"CANDLES",filename:"x.csv",size:CSV.length,sha256:await sha(CSV),chunkCount:Math.ceil(CSV.length/FILE_LIMITS.chunk),symbol:"XAUUSD",provider:"MT5_EXPORT",timeframe:"M5",utcOffsetSeconds:0,priceConvention:"bid",...over});
+const sendChunks=async(db,id,only)=>{for(let n=0;n*FILE_LIMITS.chunk<CSV.length;n++){if(only&&!only.includes(n))continue;const part=CSV.subarray(n*FILE_LIMITS.chunk,(n+1)*FILE_LIMITS.chunk);
+  const r=await post(db,"/api/lab/file/chunk",{fileId:id,n,sha256:await sha(part),data:b64of(part)});assert.ok(r.status<300,"chunk "+n+" "+r.status);}};
+
+test("file upload: start, chunks, finish, and every file route fails closed without owner auth",async()=>{
+  const db=d1();db.exec(schema());
+  for(const p of ["/api/lab/file/start","/api/lab/file/chunk","/api/lab/file/finish","/api/lab/file/abort"])assert.equal((await ask(db,p,{method:"POST",auth:deny,body:{}})).status,403);
+  assert.equal((await ask(db,"/api/lab/files",{auth:deny})).status,403);
+  const s=await post(db,"/api/lab/file/start",await startBody());assert.equal(s.status,201);const {fileId,chunkCount}=await s.json();assert.ok(chunkCount>1);
+  const early=await post(db,"/api/lab/file/finish",{fileId});assert.equal(early.status,409);assert.equal((await early.json()).error,"INCOMPLETE");
+  await sendChunks(db,fileId);
+  const fin=await post(db,"/api/lab/file/finish",{fileId});assert.equal(fin.status,202);
+  assert.equal(db.raw.prepare("SELECT status FROM lab_files WHERE file_id=?").get(fileId).status,"PENDING_VALIDATION");
+  const list=await (await ask(db,"/api/lab/files")).json();assert.equal(list.files[0].chunks_received,chunkCount);
+  const again=await post(db,"/api/lab/file/start",await startBody());assert.equal((await again.json()).status,"ALREADY_UPLOADED");
+});
+test("file upload: the stored bytes reassemble to the declared SHA-256",async()=>{
+  const db=d1();db.exec(schema());const {fileId}=await (await post(db,"/api/lab/file/start",await startBody())).json();await sendChunks(db,fileId);
+  const rows=db.raw.prepare("SELECT data FROM lab_file_chunks WHERE file_id=? ORDER BY chunk_no").all(fileId);
+  assert.equal(await sha(Buffer.concat(rows.map(r=>Buffer.from(r.data,"base64")))),await sha(CSV));
+});
+test("file upload: resumable, idempotent chunks, conflicting or corrupt chunks refused",async()=>{
+  const db=d1();db.exec(schema());const {fileId}=await (await post(db,"/api/lab/file/start",await startBody())).json();
+  await sendChunks(db,fileId,[0]);await sendChunks(db,fileId,[0]);                       // duplicate is harmless
+  const part=CSV.subarray(0,FILE_LIMITS.chunk),other=Buffer.from(part);other[0]^=1;
+  const bad=await post(db,"/api/lab/file/chunk",{fileId,n:0,sha256:await sha(part),data:b64of(other)});assert.equal((await bad.json()).error,"CHUNK_HASH_MISMATCH");
+  const conflict=await post(db,"/api/lab/file/chunk",{fileId,n:0,sha256:await sha(other),data:b64of(other)});assert.equal(conflict.status,409);
+  const short=await post(db,"/api/lab/file/chunk",{fileId,n:1,sha256:await sha(part.subarray(0,10)),data:b64of(part.subarray(0,10))});assert.equal((await short.json()).error,"BAD_CHUNK_LENGTH");
+  assert.equal((await (await post(db,"/api/lab/file/chunk",{fileId,n:99,sha256:"0".repeat(64),data:"AAAA"})).json()).error,"BAD_CHUNK_NUMBER");
+  assert.equal((await (await post(db,"/api/lab/file/chunk",{fileId,n:1,sha256:"0".repeat(64),data:"@@@@"})).json()).error,"BAD_BASE64");
+  await sendChunks(db,fileId,[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20].filter(n=>n*FILE_LIMITS.chunk<CSV.length));   // resume the rest
+  assert.equal((await post(db,"/api/lab/file/finish",{fileId})).status,202);
+});
+test("file upload: required metadata, size limits and unsupported kinds",async()=>{
+  const db=d1();db.exec(schema());const base=await startBody();
+  const cases=[[{kind:"TICKS"},"TICKS_NOT_UPLOADABLE"],[{kind:"MYSTERY"},"UNSUPPORTED_KIND"],[{filename:"../a.csv"},"BAD_FILENAME"],[{filename:"a.exe"},"UNSUPPORTED_FILE_TYPE"],
+    [{size:0},"EMPTY_FILE"],[{size:8000001,chunkCount:54},"TOO_LARGE"],[{sha256:"zz"},"BAD_SHA256"],[{chunkCount:1},"BAD_CHUNK_COUNT"],[{symbol:"EURUSD"},"UNSUPPORTED_MARKET"],
+    [{provider:"bad provider"},"BAD_PROVIDER"],[{utcOffsetSeconds:undefined},"TIMEZONE_REQUIRED"],[{utcOffsetSeconds:99999},"TIMEZONE_REQUIRED"],[{timeframe:"H1"},"UNSUPPORTED_TIMEFRAME"],
+    [{priceConvention:undefined},"PRICE_CONVENTION_REQUIRED"],[{priceConvention:"whatever"},"PRICE_CONVENTION_REQUIRED"],[{meta:{secret:"x"}},"BAD_METADATA"],[{fixture:true},"FIXTURE_SYMBOL_REQUIRED"]];
+  for(const [over,code] of cases){const r=await post(db,"/api/lab/file/start",{...base,...over});assert.equal((await r.json()).error,code,code);}
+  assert.equal(db.raw.prepare("SELECT COUNT(*) n FROM lab_files").get().n,0);
+});
+test("file upload: abort frees chunks, finished or processing uploads cannot lose theirs, descriptions are immutable",async()=>{
+  const db=d1();db.exec(schema());const {fileId}=await (await post(db,"/api/lab/file/start",await startBody())).json();await sendChunks(db,fileId,[0]);
+  assert.throws(()=>db.raw.exec("DELETE FROM lab_file_chunks"),/cannot be deleted/);
+  assert.throws(()=>db.raw.exec("UPDATE lab_files SET symbol='US30'"),/immutable/);
+  assert.throws(()=>db.raw.exec("DELETE FROM lab_files"),/aborted/);
+  assert.equal((await post(db,"/api/lab/file/abort",{fileId})).status,200);
+  assert.equal(db.raw.prepare("SELECT COUNT(*) n FROM lab_file_chunks").get().n,0);
+  assert.equal((await post(db,"/api/lab/file/start",await startBody())).status,201);          // may restart after an abort
+});
+test("file upload: storage, concurrency and daily budgets are enforced",async()=>{
+  const db=d1();db.exec(schema());
+  db.raw.prepare("INSERT INTO lab_files(file_id,kind,filename,size_bytes,sha256,chunk_count,symbol,provider,utc_offset_seconds,meta_json,created_at,uploaded_by,status) VALUES ('a'||?,'CANDLES','a.csv',?,?,1,'XAUUSD','P',0,'{}',?, 'owner','PENDING_VALIDATION')").run("1",39990000,"0".repeat(64),T-5);
+  const r=await post(db,"/api/lab/file/start",await startBody());assert.equal(r.status,507);assert.equal((await r.json()).error,"STORAGE_BUDGET_EXHAUSTED");
+  const db2=d1();db2.exec(schema());
+  for(let i=0;i<FILE_LIMITS.activeUploads;i++)db2.raw.prepare("INSERT INTO lab_files(file_id,kind,filename,size_bytes,sha256,chunk_count,symbol,provider,utc_offset_seconds,meta_json,created_at,uploaded_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)").run("b"+i,"CANDLES","b.csv",10,"0".repeat(64),1,"XAUUSD","P",0,"{}",T-5,"owner");
+  assert.equal((await post(db2,"/api/lab/file/start",await startBody())).status,429);
+});
+test("file upload: fixture files need a FIXTURE_ symbol and are flagged",async()=>{
+  const db=d1();db.exec(schema());
+  const r=await post(db,"/api/lab/file/start",await startBody({fixture:true,symbol:"FIXTURE_GOLD"}));assert.equal(r.status,201);
+  assert.equal(db.raw.prepare("SELECT fixture FROM lab_files").get().fixture,1);
+});
+test("file chunk body limit is enforced",async()=>{
+  const db=d1();db.exec(schema());const {fileId}=await (await post(db,"/api/lab/file/start",await startBody())).json();
+  const r=await ask(db,"/api/lab/file/chunk",{method:"POST",headers:{"X-Quorum-Nonce":NONCE()},body:JSON.stringify({fileId,n:0,sha256:"0".repeat(64),data:"A".repeat(400000)})});
+  assert.equal(r.status,413);
+});
+test("fixture Pine uploads need FIXTURE_ symbol and provider and keep their provider label",async()=>{
+  const db=d1();db.exec(schema());
+  assert.equal(validateUpload({filename:"a.pine",symbol:"XAUUSD",source:PINE,fixture:true,provider:"FIXTURE_X_BID"}),"FIXTURE_SYMBOL_REQUIRED");
+  assert.equal(validateUpload({filename:"a.pine",symbol:"FIXTURE_GOLD",source:PINE,fixture:true,provider:"BIQUOTE_AGGREGATE"}),"BAD_PROVIDER");
+  assert.equal(validateUpload({filename:"a.pine",symbol:"FIXTURE_GOLD",source:PINE,fixture:true,provider:"FIXTURE_MT5_EXPORT_BID"}),null);
+  assert.equal(validateUpload({filename:"a.pine",symbol:"FIXTURE_GOLD",source:PINE}),"UNSUPPORTED_MARKET");
+  const r=await post(db,"/api/lab/upload",{filename:"a.pine",symbol:"FIXTURE_GOLD",source:PINE,fixture:true,provider:"FIXTURE_MT5_EXPORT_BID"});assert.equal(r.status,201);
+  assert.equal(db.raw.prepare("SELECT provider FROM lab_uploads").get().provider,"FIXTURE_MT5_EXPORT_BID");
 });
