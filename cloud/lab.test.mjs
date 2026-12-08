@@ -232,3 +232,20 @@ test("overview carries the email section and the test message is labelled as a t
   const msg=JSON.parse(db.raw.prepare("SELECT payload_json p FROM lab_outbox").get().p).message;
   assert.match(msg,/^TEST NOTIFICATION - NOT A STRATEGY DISCOVERY/);
 });
+
+test("the embedded page script parses and renders the email section from an overview",()=>{
+  const m=LAB_PAGE.match(/<script>([\s\S]*)<\/script>/);assert.ok(m);
+  assert.doesNotThrow(()=>new Function(m[1]),"page script must be valid JavaScript");
+});
+test("page script renders the Email Notifications section with a stub DOM",async()=>{
+  const m=LAB_PAGE.match(/<script>([\s\S]*)<\/script>/)[1];
+  const els={};const el=id=>els[id]??(els[id]={id,innerHTML:"",textContent:"",value:"",files:[],style:{},set onclick(f){this._c=f;},get onclick(){return this._c;}});
+  const now=1_800_000_000;
+  const email=emailSection(JSON.stringify({enabled:false,checked_at:now}),[{kind:"TEST_NOTIFICATION",status:"PENDING",attempts:0,created_at:now,delivered_at:null,last_error:"EMAIL_SMTPAuthenticationError"}],now);
+  const ov={email,runner:{healthy:false,status:"X",ageSeconds:null},paused:false,orders:"DISABLED",strategies:[],uploads:[],paper:[],rejected:[],experiments:[],datasets:[],quality:[],jobs:{},outbox:{},budget:null,meaning:{}};
+  const fetchStub=async u=>({ok:true,status:200,json:async()=>String(u).includes("overview")?ov:{files:[]}});
+  const run=new Function("document","fetch","crypto","setInterval","window",m);
+  run({getElementById:el},fetchStub,{randomUUID:()=>"n"},()=>0,{});
+  await new Promise(r=>setTimeout(r,50));
+  assert.match(els.emailstat.innerHTML,/NOT CONFIGURED/);assert.match(els.emailstat.innerHTML,/TEST PENDING/);assert.match(els.emailstat.innerHTML,/EMAIL_SMTPAuthenticationError/);
+});
