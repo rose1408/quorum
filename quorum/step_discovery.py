@@ -26,7 +26,7 @@ from dataclasses import dataclass
 
 from .evolution import register_strategy
 from .pine import parse, to_pine
-from .pine_lab import (MIN_TRADES, MIN_PROFIT_FACTOR, evaluate, positions, jsonable, split, export_source)
+from .pine_lab import (EMBARGO_BARS, MIN_TRADES, MIN_PROFIT_FACTOR, evaluate, positions, jsonable, split, export_source)
 from . import step_index_spec as spec
 
 FAMILY = "step-discovery-v1"
@@ -112,8 +112,63 @@ def random_entry_pvalue(h_trades, hold, cost, observed_net, *, seed, sims=NULL_S
     return (1 + ge) / (1 + sims)
 
 
+def random_entry_stop_pvalue(champ, h_trades, hold, cost, observed_net, *, seed, sims=NULL_SIMS):
+    """Stop-aware timing null. Same number of trades and sides as observed, random start bars, and the candidate's OWN stop/target
+    (ATR multiple with the minimum-distance floor) applied to each random entry. Conservative on ties: if a bar touches both, the stop fills.
+    Still a timing null only: it keeps the candidate's exits and sides, so it says nothing about whether the exit rule itself has an edge."""
+    from .step_signals import atr as _atr
+    sides = [1 if t.get("side", "long") in ("long", 1, "L") else -1 for t in h_trades]
+    if not sides:
+        return None
+    a = _atr(hold)
+    ok = [i for i in range(len(hold) - 1) if a[i] is not None and a[i] > 0]
+    if not ok:
+        return None
+    rng = random.Random(seed + 1)
+    ge = 0
+    for _ in range(sims):
+        net = 0.0
+        for side in sides:
+            i = ok[rng.randrange(len(ok))]
+            e = hold[i].close
+            sd_ = max(a[i] * champ.sl, champ.floor)
+            td_ = max(sd_ * champ.rr, champ.floor)
+            stop, tgt = e - side * sd_, e + side * td_
+            exit_px = hold[-1].close
+            for j in range(i + 1, len(hold)):
+                b = hold[j]
+                if (side == 1 and b.low <= stop) or (side == -1 and b.high >= stop):
+                    exit_px = stop
+                    break
+                if (side == 1 and b.high >= tgt) or (side == -1 and b.low <= tgt):
+                    exit_px = tgt
+                    break
+            net += (side * (exit_px - e) - cost) / e
+        ge += net >= observed_net
+    return (1 + ge) / (1 + sims)
+
+
+NULL_LIMITATIONS = (
+    "Both nulls are TIMING nulls with a fixed side mix. They do not test the exit rule or the choice of template.",
+    "The first null ignores stops entirely; the second applies the candidate's own stops and targets with stop-first tie-breaking.",
+    "Bars within a holdout are serially dependent and random entries may overlap, so p-values are approximate, not exact.",
+    "A small p-value is exploratory evidence on one holdout window, not proof of an edge or of future profit.",
+)
+
+
 def _seed(art_id):
     return int(hashlib.sha256(art_id.encode()).hexdigest()[:12], 16)
+
+
+MIN_FRESH_HOLDOUT_BARS = 200
+
+
+def _burned_end(ledger, symbol, provider, tf):
+    try:
+        row = ledger.db.execute("SELECT MAX(end_ts) FROM rl_holdouts WHERE symbol=? AND provider=? AND timeframe=?", (symbol, provider, tf)).fetchone()
+    except Exception:
+        return None
+    return row[0] if row and row[0] is not None else None
 
 
 def _holdout_looks(ledger):
@@ -123,10 +178,18 @@ def _holdout_looks(ledger):
         return 0
 
 
-def discovery_round(ledger, store, *, candles, tf, symbol, provider, now, spread, calendar_version=None, source_label="quorum-discovery", sims=NULL_SIMS, floor=spec.MIN_STOP_PRICE, unit=spec.PIP):
+def discovery_round(ledger, store, *, candles, tf, symbol, provider, now, spread, calendar_version=None, source_label="quorum-discovery", sims=NULL_SIMS, floor=spec.MIN_STOP_PRICE, unit=spec.PIP, execution_verified=False):
     """floor/unit: Step Index uses its 0.8 stop floor and 0.1 pip. Other markets pass floor=0.0 and unit=their baseline spread, so a '2 pip' scenario means 2x the baseline cost and nothing more."""
     train, hold = split(candles)
-    if len(train) < 400 or len(hold) < 200:
+    burned = _burned_end(ledger, symbol, provider, tf)
+    if burned is not None:
+        # A holdout that has been looked at is spent. Its bars may become training data, but the next look needs bars strictly after it.
+        k = max((i for i, c in enumerate(candles) if c.ts <= burned), default=-1) + 1
+        train, hold = candles[:k], candles[k + EMBARGO_BARS:]
+        if len(hold) < MIN_FRESH_HOLDOUT_BARS:
+            return {"status": "AWAITING_FRESH_HOLDOUT", "fresh_bars": len(hold), "needed": MIN_FRESH_HOLDOUT_BARS, "last_spent_holdout_end": burned,
+                    "orders_enabled": False, "explanation": "The previous holdout is spent. No candidate is tested until enough bars after it exist."}
+    if len(train) < 400 or len(hold) < MIN_FRESH_HOLDOUT_BARS:
         return {"status": "INSUFFICIENT_DATA", "bars": len(candles)}
     batch = []
     for c in pool(floor):
@@ -195,10 +258,12 @@ def discovery_round(ledger, store, *, candles, tf, symbol, provider, now, spread
     for slip in spec.SLIPPAGE_PIPS_PER_SIDE:
         scenarios[f"adverse_slippage_{slip}_pips_per_side_hypothetical"] = jsonable(evaluate(parsed, hold, tf, spread=spread + 2 * slip * unit)[1])
     p = random_entry_pvalue(h_trades, hold, spread, h_m["net"], seed=_seed(cid), sims=sims)
-    ledger.record_experiment(cid, "discovery_holdout", "RECORDED", {**jsonable(h_m), "random_entry_p": p, "alpha_adjusted": alpha_adj, "holdout_looks": looks},
+    p_stop = random_entry_stop_pvalue(champ, h_trades, hold, spread, h_m["net"], seed=_seed(cid), sims=sims)
+    ledger.record_experiment(cid, "discovery_holdout", "RECORDED", {**jsonable(h_m), "random_entry_p": p, "random_entry_stop_aware_p": p_stop, "alpha_adjusted": alpha_adj, "holdout_looks": looks,
+                              "holdout_first_ts": hold[0].ts, "holdout_last_ts": hold[-1].ts},
                              now=now, dataset_id=d_hold)
     ledger.record_experiment(cid, "stress", "RECORDED", scenarios, now=now, dataset_id=d_hold)
-    report.update(holdout=jsonable(h_m), scenarios=scenarios, random_entry_p=p, alpha_adjusted=alpha_adj, holdout_looks=looks)
+    report.update(holdout=jsonable(h_m), scenarios=scenarios, random_entry_p=p, random_entry_stop_aware_p=p_stop, alpha_adjusted=alpha_adj, holdout_looks=looks, null_limitations=list(NULL_LIMITATIONS))
     reasons = []
     if h_m["trades"] < MIN_TRADES // 2:
         reasons.append("TOO_FEW_HOLDOUT_TRADES")
@@ -210,13 +275,15 @@ def discovery_round(ledger, store, *, candles, tf, symbol, provider, now, spread
         reasons.append("FAILS_ADVERSE_SLIPPAGE")
     if p is None or p > alpha_adj:
         reasons.append("NOT_BETTER_THAN_RANDOM_ENTRY")
+    if p_stop is None or p_stop > alpha_adj:
+        reasons.append("NOT_BETTER_THAN_STOP_AWARE_RANDOM_ENTRY")
     if reasons:
         ledger.reject(cid, ",".join(reasons), {"holdout_net": h_m["net"], "random_entry_p": p, "alpha_adjusted": alpha_adj}, now=now)
         return {**report, "status": "REJECTED", "reason": ", ".join(reasons)}
     ledger.advance(cid, "STRESS_TESTED", {"stress_net_r": scenarios["spread_2_pips_hypothetical"]["net"]}, now=now)
     text = champ.source()
     from .ctrader_export import export_for_survivor
-    cs = export_for_survivor(champ, {"status": "PASSED_RESEARCH_GATES"})
+    cs = export_for_survivor(champ, {"status": "PASSED_RESEARCH_GATES"}, execution_verified=execution_verified)
     return {**report, "ctrader_export": cs, "status": "PASSED_RESEARCH_GATES", "classification": "EXPLORATORY",
             "next": "prospective paper testing only; execution assumptions are PROVISIONAL, so no alert and no demo eligibility until the owner's account-specific checks are VERIFIED",
             "exportable_source": export_source(text, parent="none (original Quorum discovery candidate)", change=champ.label,

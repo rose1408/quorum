@@ -2,10 +2,8 @@ name: Quorum cloud unit tests
 on:
   push:
     branches: [strategy-evolution-lab, quorum-research-foundation, main]
-    paths: ['cloud/**', '.github/workflows/cloud-tests.yml']
   pull_request:
     branches: [main]
-    paths: ['cloud/**', '.github/workflows/cloud-tests.yml']
 permissions:
   contents: read
 jobs:

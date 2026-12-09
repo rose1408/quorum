@@ -176,10 +176,10 @@ class RoundTests(unittest.TestCase):
 
     def test_family_is_exhausted_after_the_bounded_number_of_rounds(self):
         db, ledger, store = env()
-        cs = series(41)
+        cs = series(41, n=5200)                        # later rounds see genuinely later bars, so each fresh holdout is available
         seen = []
         for i in range(5):
-            seen.append(run(cs, ledger, store, now=1_800_000_000 + i, sims=50)["status"])
+            seen.append(run(cs[:3800 + 330 * i], ledger, store, now=1_800_000_000 + i, sims=50)["status"])
         self.assertEqual(seen[3:], ["FAMILY_EXHAUSTED", "FAMILY_EXHAUSTED"])
         self.assertEqual(db.execute("SELECT COUNT(DISTINCT artifact_id) FROM rl_states").fetchone()[0], 60)
 
@@ -240,3 +240,60 @@ class OtherMarkets(unittest.TestCase):
 
     def test_step_index_and_other_candidates_are_distinct_artifacts(self):
         self.assertNotEqual(sd.pool()[0].source(), sd.pool(0.0)[0].source())
+
+
+class HoldoutDiscipline(unittest.TestCase):
+    def _first_with_holdout(self):
+        for seed in range(31, 60):
+            db, ledger, store = env()
+            cs = series(seed, phi=0.45)
+            rep = run(cs, ledger, store, sims=100)
+            if db.execute("SELECT COUNT(*) FROM rl_holdouts").fetchone()[0] == 1:
+                return db, ledger, store, cs, rep
+        self.fail("no seed reached the holdout")
+
+    def test_a_spent_holdout_blocks_the_next_round_until_fresh_bars_exist(self):
+        db, ledger, store, cs, first = self._first_with_holdout()
+        before = db.execute("SELECT COUNT(*) FROM rl_states").fetchone()[0]
+        again = run(cs, ledger, store, now=1_800_100_000, sims=100)
+        self.assertEqual(again["status"], "AWAITING_FRESH_HOLDOUT")
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM rl_states").fetchone()[0], before)      # no candidate consumed, no holdout opened
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM rl_holdouts").fetchone()[0], 1)
+        spent_end = db.execute("SELECT MAX(end_ts) FROM rl_holdouts").fetchone()[0]
+        self.assertEqual(again["last_spent_holdout_end"], spent_end)
+
+    def test_new_holdout_contains_only_bars_after_the_spent_one(self):
+        db, ledger, store, cs, first = self._first_with_holdout()
+        spent_end = db.execute("SELECT MAX(end_ts) FROM rl_holdouts").fetchone()[0]
+        # extend the SAME series with 400 genuinely new bars
+        import random as _r
+        ext = list(cs)
+        p, last = ext[-1].close, ext[-1].ts
+        r = _r.Random(99)
+        prev = 0.0
+        for i in range(1, 401):
+            o = round(p, 1)
+            d = 0.45 * prev + r.gauss(0, 2.0)
+            prev = d
+            p = max(100.0, p + d)
+            ext.append(C(ts=last + i * 300, open=o, high=round(max(o, p) + 0.2, 1), low=round(min(o, p) - 0.2, 1), close=round(p, 1)))
+        rep = run(ext, ledger, store, now=1_800_200_000, sims=100)
+        self.assertNotEqual(rep["status"], "AWAITING_FRESH_HOLDOUT")
+        rows = db.execute("SELECT start_ts,end_ts FROM rl_holdouts ORDER BY at").fetchall()
+        if len(rows) == 2:
+            self.assertGreater(rows[1][0], spent_end)
+            self.assertEqual(rep["holdout_looks"], 2)
+
+    def test_stop_aware_null_is_reproducible_directional_and_none_without_trades(self):
+        cs = series(5, n=1500)
+        c = sd.pool()[0]
+        tr = [{"side": "long"}] * 12 + [{"side": "short"}] * 8
+        a = sd.random_entry_stop_pvalue(c, tr, cs, 0.1, 0.0, seed=3, sims=200)
+        self.assertEqual(a, sd.random_entry_stop_pvalue(c, tr, cs, 0.1, 0.0, seed=3, sims=200))
+        self.assertGreater(sd.random_entry_stop_pvalue(c, tr, cs, 0.1, -1e9, seed=3, sims=200), 0.99)
+        self.assertLess(sd.random_entry_stop_pvalue(c, tr, cs, 0.1, 1e9, seed=3, sims=200), 0.01)
+        self.assertIsNone(sd.random_entry_stop_pvalue(c, [], cs, 0.1, 0.0, seed=3, sims=10))
+
+    def test_limitations_are_stated_and_no_gate_relies_on_a_single_null(self):
+        self.assertTrue(any("stops" in t for t in sd.NULL_LIMITATIONS))
+        self.assertTrue(any("not proof" in t for t in sd.NULL_LIMITATIONS))

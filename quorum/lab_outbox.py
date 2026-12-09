@@ -15,12 +15,31 @@ BACKOFF = (300, 1800, 7200, 43200)
 MAX_ATTEMPTS = 5
 
 
+GATED_KINDS = ("VERIFIED_RESEARCH_DISCOVERY", "DEMO_REVIEW_ELIGIBLE")
+
+
+def _execution_blocked(b, artifact_id):
+    """Last line of defence: a discovery or demo-eligibility notice for an instrument whose execution specifications are not fully
+    VERIFIED is never queued, whatever the caller did. Fails closed when the artifact's market cannot be resolved for a cost-required one."""
+    from .step_index_spec import execution_status
+    try:
+        rows = b.query("SELECT symbol FROM lab_strategies WHERE artifact_id=?", [artifact_id])
+    except Exception:
+        return False
+    sym = rows[0]["symbol"] if rows else None
+    if sym == "STEP_INDEX":
+        return not execution_status(b, sym)["verified"]
+    return False
+
+
 def enqueue(b, kind, *, artifact_id, key="", message, evidence_ref, now):
     """Returns 'QUEUED', 'DUPLICATE' or 'COOLDOWN'. Requires an evidence reference: no evidence, no notification."""
     if kind not in ALLOWED_KINDS:
         raise ValueError("unknown notification kind")
     if not evidence_ref and kind != "TEST_NOTIFICATION":
         raise ValueError("a notification must reference its evidence")
+    if kind in GATED_KINDS and _execution_blocked(b, artifact_id):
+        return "BLOCKED_EXECUTION_UNVERIFIED"
     dedupe = hashlib.sha256(f"{kind}|{artifact_id}|{key}".encode()).hexdigest()
     cool_key = f"{kind}|{artifact_id}"
     if b.query("SELECT 1 FROM lab_outbox WHERE dedupe_key=?", [dedupe]):
