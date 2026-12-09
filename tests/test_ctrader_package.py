@@ -73,3 +73,26 @@ class Package(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Zip(unittest.TestCase):
+    def test_zip_is_deterministic_complete_checksummed_and_orders_are_off(self):
+        import hashlib, zipfile
+        with tempfile.TemporaryDirectory() as d:
+            a, b = os.path.join(d, "a.zip"), os.path.join(d, "b.zip")
+            pk.build_zip(a)
+            pk.build_zip(b)
+            self.assertEqual(open(a, "rb").read(), open(b, "rb").read())
+            z = zipfile.ZipFile(a)
+            self.assertIsNone(z.testzip())
+            names = {n.split("/", 1)[1]: z.read(n) for n in z.namelist()}
+            self.assertEqual(len([n for n in names if n.endswith(".cs")]), 5)
+            for line in names["SHA256SUMS.txt"].decode().splitlines():
+                h, n = line.split("  ")
+                self.assertEqual(hashlib.sha256(names[n]).hexdigest(), h)
+            for n, data in names.items():
+                if n.endswith(".cs"):
+                    self.assertIn(b"ExecutionVerifiedBuild = false", data)
+            readme = names["README.md"].decode()
+            for word in ("DEMO", "Build", "compare_signals.py", "UNVERIFIED", "SHA256SUMS"):
+                self.assertIn(word, readme)

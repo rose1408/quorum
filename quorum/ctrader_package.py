@@ -78,17 +78,40 @@ if __name__ == "__main__":
 
 README = """# Quorum cTrader compile and signal-parity package
 
-STATUS: C# compatibility is UNVERIFIED. Quorum did not compile or run any of this.
+STATUS: C# compatibility is UNVERIFIED. Quorum did not compile or run any of this. Nothing in this package can place an order:
+every build has order placement compiled out (`ExecutionVerifiedBuild = false`) and the "Execute orders" parameter defaults to false.
+Use a DEMO account only. This is independent Quorum research, not advice, and makes no profitability claim.
 
-1. Open a cTrader Automate project (or use `dotnet build` with `QuorumParity.csproj` after setting the cTrader.Automate version).
-2. Add the generated `QuorumParity_<template>.cs` files. Compile errors are results: record them, do not patch silently.
-3. On a DEMO account, run each cBot in a cTrader backtest over the same period with `Execute orders` left false. The bots only log `SIGNAL <bar open time> <Buy|Sell> ...` lines.
-4. Export the same period's bar history from cTrader (time,open,high,low,close, UTC) and save the cBot log lines.
-5. `python compare_signals.py --history history.csv --log log.txt --template ema_cross` (repeat per template). Exit code 0 means PASS by the criterion in the script.
-6. Only when every template compiles and PASSes may the owner record the result. Until then nothing is marked verified.
+## What is inside
+- `QuorumParity_<template>.cs` x5: one cBot per strategy template. They only log lines such as `SIGNAL 2026-12-09T08:00:00Z Buy slPips=.. tpPips=..`.
+- `candidates.json`, `step_signals.py`, `compare_signals.py`: the comparison tool (plain Python 3, no installs).
+- `QuorumParity.csproj`: optional command-line build file (UNVERIFIED; package id and version depend on your cTrader install).
+- `SHA256SUMS.txt`: checksums of every file, to detect accidental edits.
 
-Known reasons for honest differences: indicator seeding and smoothing in cTrader's built-in indicators versus Pine semantics (the first bars of every series), and population vs sample standard deviation. Bars before the warm-up are ignored.
-Builds are generated with order placement compiled OUT (`ExecutionVerifiedBuild = false`); the Execute-orders parameter cannot enable it.
+## A. Compile in cTrader (recommended)
+1. Open cTrader (desktop) and sign in to a DEMO account. Open the Automate tab.
+2. Click New cBot, name it exactly like the file (for example `QuorumParity_ema_cross`), and replace the generated code with the file's contents.
+3. Click Build. Copy any compiler messages exactly. A compile error is a valid result: record it and send it back. Do not hand-patch the file.
+4. Repeat for all five files. Unreachable-code warnings after the verification gate are expected.
+
+## B. Compile from the command line (optional)
+1. Install the .NET SDK that your cTrader version documents.
+2. Edit `QuorumParity.csproj`: set the `cTrader.Automate` package version to the one matching your cTrader.
+3. `dotnet build` in this folder. Record the result either way.
+
+## C. Collect signals
+1. In Automate, add an instance of each cBot on the Step Index symbol, M5 chart. Leave "Execute orders" OFF (false).
+2. Run it in backtesting over a period of a few days to a few weeks, then open the cBot's Log tab and save the text.
+3. Export the same period's M5 history from cTrader as CSV with columns `time,open,high,low,close`. Times must be bar OPEN times in UTC like `2026-12-09T08:00:00Z`. If cTrader's export differs, reformat it; do not edit prices.
+
+## D. Compare
+`python compare_signals.py --history history.csv --log log.txt --template ema_cross`
+Repeat for `rsi_revert`, `donchian_break`, `band_revert` and `momentum`. Exit code 0 and `"verdict": "PASS"` means the signal sets differ on at most 1% of signal bars after a 200-bar warm-up. A PASS still does not make a strategy tradable.
+
+## E. What to send back
+For each template: the compiler output (or "clean"), the JSON printed by the comparison, and your cTrader version. Until all five compile and PASS, nothing is marked verified.
+
+Known honest differences: cTrader's built-in indicators seed and smooth differently from Pine in the first bars of every series, and standard deviation may be population or sample. Bars before the warm-up are ignored.
 """
 
 
@@ -114,8 +137,26 @@ def build(outdir, execution_verified=False):
     open(os.path.join(outdir, "compare_signals.py"), "w").write(COMPARE)
     open(os.path.join(outdir, "QuorumParity.csproj"), "w").write(CSPROJ)
     open(os.path.join(outdir, "README.md"), "w").write(README)
-    return files + ["candidates.json", "step_signals.py", "compare_signals.py", "QuorumParity.csproj", "README.md"]
+    names = files + ["candidates.json", "step_signals.py", "compare_signals.py", "QuorumParity.csproj", "README.md"]
+    import hashlib
+    sums = "".join(f"{hashlib.sha256(open(os.path.join(outdir, n), 'rb').read()).hexdigest()}  {n}\n" for n in sorted(names))
+    open(os.path.join(outdir, "SHA256SUMS.txt"), "w").write(sums)
+    return names + ["SHA256SUMS.txt"]
+
+
+def build_zip(zip_path, execution_verified=False):
+    """Deterministic ZIP of the package (fixed timestamps, sorted names) so the same code always yields the same bytes."""
+    import tempfile, zipfile
+    with tempfile.TemporaryDirectory() as d:
+        names = sorted(build(d, execution_verified))
+        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
+            for n in names:
+                zi = zipfile.ZipInfo("quorum_ctrader_parity/" + n, date_time=(2026, 12, 9, 0, 0, 0))
+                zi.compress_type = zipfile.ZIP_DEFLATED
+                z.writestr(zi, open(os.path.join(d, n), "rb").read())
+    return zip_path
 
 
 if __name__ == "__main__":
-    print("\n".join(build(sys.argv[1] if len(sys.argv) > 1 else "ctrader_parity_package")))
+    out = sys.argv[1] if len(sys.argv) > 1 else "quorum_ctrader_parity.zip"
+    print(build_zip(out) if out.endswith(".zip") else "\n".join(build(out)))
