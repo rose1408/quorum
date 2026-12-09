@@ -224,3 +224,11 @@ Engineering completion is not declared: runner restart cycles, a full-day reconc
 | D. cTrader C# export | Engineering | cBot generator done, UNCOMPILED_UNVERIFIED. Needs compile and parity check on a machine with cTrader. |
 | E. CI / release | Engineering | PR checks green; production runner activation pending the queued run. |
 | F. Operational acceptance | Operational | Open: first live daily report, restart cycles, Friday-close checks. |
+
+## Dec 9 ~09:15Z: production evidence (runner 48267258529, merge of PR #32)
+
+- Step Index M5 qualified: 3,816 bars, 0 gaps, reason ALL_GAPS_EXPLAINED (no calendar; none needed). A is closed.
+- First genuine Step Index discovery round: 20 candidates tested, 7 passed training screening, champion REJECTED on the holdout (net not positive; fails 2-pip spread and slippage; random-entry p = 0.80 against alpha 0.05). Nothing promoted. This is a real negative result, not a failure of the system.
+- XAUUSD 673, US30 142, BTCUSD 909 qualified bars: DATA_NOT_QUALIFIED/below 1,000. Discovery correctly did not run.
+- First live DAILY_RESEARCH_REPORT outbox row: DELIVERED (attempt 1). Owner receipt still to be confirmed.
+- Operational acceptance remains open: multiple restart cycles, full-day idle measurement with the new code, Friday-close and weekend checks (Dec 11-13).
