@@ -550,3 +550,62 @@ class ExecutionGateCannotBeBypassed(unittest.TestCase):
         d1, clk, r = make()
         d1.query("INSERT INTO lab_strategies VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", ["x", "x", None, "s.pine", "pine", "h", "src", "BTCUSD", "BIQUOTE_AGGREGATE", 300, 1, "owner"])
         self.assertEqual(lab_outbox.enqueue(d1, "DEMO_REVIEW_ELIGIBLE", artifact_id="x", key="k", message="m", evidence_ref="e", now=clk.t), "QUEUED")
+
+
+class DiscoveryCrashRecovery(unittest.TestCase):
+    """Controlled, isolated: in-memory database, fake clock, patched qualification. Nothing here touches production."""
+
+    def _env(self):
+        from unittest import mock
+        from tests.test_step_discovery import series
+        d1, clk, r = make()
+        r.queue.enqueue("DISCOVERY_ROUND", "BTCUSD:BIQUOTE_AGGREGATE:300:T", {"symbol": "BTCUSD", "provider": "BIQUOTE_AGGREGATE", "tf": 300}, clk.t)
+        cs = series(61, n=3800)
+        patches = [mock.patch("quorum.lab_runner.qualify", lambda *a, **k: (cs, {"reason": "TEST", "qualified_bars": len(cs)})),
+                   mock.patch("quorum.lab_runner.qualified_candles", lambda c, q: c)]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        return d1, clk, r
+
+    def _states(self, d1):
+        return d1.query("SELECT COUNT(DISTINCT artifact_id) n FROM rl_states")[0]["n"]
+
+    def test_crash_mid_round_rolls_back_then_a_retry_completes_exactly_once(self):
+        from unittest import mock
+        import quorum.step_discovery as sd
+        d1, clk, r = self._env()
+        real = sd.discovery_round
+
+        def crash(ledger, store, **kw):
+            real(ledger, store, **kw)                 # partial work is written through the fenced connection...
+            raise RuntimeError("simulated crash before commit")      # ...and the process dies
+        with mock.patch.object(sd, "discovery_round", crash):
+            self.assertEqual(r.run_one(), "FAILED")
+        # Reads flush pending writes by design, so partial registrations from the crashed attempt may persist. They must not be orphaned.
+        partial = self._states(d1)
+        self.assertIn(partial, (0, 20))
+        clk.t += 3600
+        self.assertEqual(r.run_one(), "DONE")
+        self.assertEqual(self._states(d1), 20)         # the retry resumed the same 20 candidates; it did not register another 20
+        from quorum.research_ledger import ResearchLedger
+        led = ResearchLedger(d1 if False else __import__("quorum.d1", fromlist=["D1Connection"]).D1Connection(d1))
+        ids = [x["artifact_id"] for x in d1.query("SELECT DISTINCT artifact_id FROM rl_states")]
+        self.assertTrue(ids)
+        self.assertFalse([i for i in ids if led.state(i) == "DRAFT"])      # no candidate left unevaluated
+        self.assertIsNone(r.run_one())                 # the job is not run twice
+        self.assertEqual(d1.query("SELECT COUNT(*) n FROM lab_jobs WHERE kind='DISCOVERY_ROUND' AND status='DONE'")[0]["n"], 1)
+
+    def test_superseded_worker_cannot_double_register_candidates_or_open_a_holdout(self):
+        d1, clk, a = self._env()
+        b = Runner(d1, "runner-B", clock=clk, sleep=lambda s: None)
+        orig = a.handlers["DISCOVERY_ROUND"]
+
+        def stalled(job, conn):
+            clk.t += LEASE_SECONDS + 1                 # A stalls past its lease
+            self.assertEqual(b.run_one(), "DONE")      # B takes over and finishes
+            return orig(job, conn)                     # A wakes up and tries to write
+        a.handlers["DISCOVERY_ROUND"] = stalled
+        self.assertEqual(a.run_one(), "STALE")
+        self.assertEqual(self._states(d1), 20)         # B's single round only
+        self.assertEqual(d1.query("SELECT COUNT(*) n FROM rl_holdouts")[0]["n"], 0)

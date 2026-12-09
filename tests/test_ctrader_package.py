@@ -27,7 +27,8 @@ class Package(unittest.TestCase):
                 self.assertIn("ExecutionVerifiedBuild = false", code)
                 self.assertIn("if (!ExecutionVerifiedBuild) return;", code)
                 self.assertLess(code.index("if (!ExecutionVerifiedBuild) return;"), code.index("ExecuteMarketOrder"))
-            self.assertIn("UNVERIFIED", open(os.path.join(d, "README.md")).read())
+            with open(os.path.join(d, "README.md"), encoding="utf-8") as fh:
+                self.assertIn("UNVERIFIED", fh.read())
 
     def test_compare_script_passes_identical_signals_and_fails_perturbed_ones(self):
         with tempfile.TemporaryDirectory() as d:
@@ -73,3 +74,27 @@ class Package(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Zip(unittest.TestCase):
+    def test_zip_is_deterministic_complete_checksummed_and_orders_are_off(self):
+        import hashlib, zipfile
+        with tempfile.TemporaryDirectory() as d:
+            a, b = os.path.join(d, "a.zip"), os.path.join(d, "b.zip")
+            pk.build_zip(a)
+            pk.build_zip(b)
+            with open(a, "rb") as fa, open(b, "rb") as fb:
+                self.assertEqual(fa.read(), fb.read())
+            with zipfile.ZipFile(a) as z:                # closed before the temp dir is removed (Windows cannot delete an open file)
+                self.assertIsNone(z.testzip())
+                names = {n.split("/", 1)[1]: z.read(n) for n in z.namelist()}
+            self.assertEqual(len([n for n in names if n.endswith(".cs")]), 5)
+            for line in names["SHA256SUMS.txt"].decode().splitlines():
+                h, n = line.split("  ")
+                self.assertEqual(hashlib.sha256(names[n]).hexdigest(), h)
+            for n, data in names.items():
+                if n.endswith(".cs"):
+                    self.assertIn(b"ExecutionVerifiedBuild = false", data)
+            readme = names["README.md"].decode()
+            for word in ("DEMO", "Build", "compare_signals.py", "UNVERIFIED", "SHA256SUMS"):
+                self.assertIn(word, readme)

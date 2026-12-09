@@ -43,3 +43,20 @@ Four distinct runner runs in the last 24 h (GitHub run ids 48196973599, 48225817
 ## Open (not demonstrated)
 
 2 (multiple production restart cycles), 3 (full UTC-day D1 measurement), 4 (second live daily delivery), 9 (data accumulation: no threshold changed), 10 (Dec 11-13 observations), 11 (Premium Fusion M15 registration and owner metadata).
+
+
+## Dec 9 evening additions
+
+### Scheduled-task timezone (verified, no change needed)
+The Dec 10 check is stored as `run_once_at = 2026-12-10T01:30:00Z`. That is 09:30 on Dec 10 in Asia/Manila (UTC+8). The "PST" the app shows is Philippine Standard Time: the same instant in America/Los_Angeles is 17:30 on Dec 9. A correction: the existing task `Review BTCUSD, USTEC, DE30 after one week` (10:00 PHT Dec 10) is NOT the full-day D1 reconciliation, as an earlier report implied. The reconciliation is scheduled separately.
+
+### Branch protection (availability verified; applying is an owner step)
+`rose1408/quorum` is a public repo with admin permission for this account, so branch protection is available at no cost. `main` is currently unprotected. The configuration is prepared in `docs/branch_protection.json`: the six required checks (`parser-tests`, `source-history`, and the four `tests (python, os)` jobs), administrators enforced (no bypass), no force pushes, no deletions, and no required reviews (a solo owner would lock themselves out). A test keeps the check names in sync with the workflows. Applying it from this session was refused by the sandbox proxy (HTTP 403 on writes to the protection API), and I did not try another route. Owner command:
+`gh api -X PUT repos/rose1408/quorum/branches/main/protection --input docs/branch_protection.json`
+or GitHub > Settings > Branches > Add rule for `main` with the same options.
+
+### Crash recovery and fencing (isolated tests, in-memory database, fake clock; production untouched)
+Existing unit tests already cover lease expiry recovery, stale-owner rejection, attempt caps and atomic guarded writes. New discovery-specific tests found a real defect: because reads flush pending writes (by design), a round that crashed part-way left candidates half-processed, and the retry skipped them and registered a new batch (orphans stuck in DRAFT, wasting pool slots). Fixed: a retry first finishes any DRAFT candidates (and does not top up with new ones), and champions interrupted after selection are rejected as INTERRUPTED_BEFORE_HOLDOUT or INTERRUPTED_AFTER_HOLDOUT, never retried against a holdout. A superseded worker's late writes still register nothing and open no holdout.
+
+### Owner-ready ZIP
+`python -m quorum.ctrader_package quorum_ctrader_parity.zip` produces a deterministic ZIP (five demo-only cBots with order placement compiled out, comparison tool, step-by-step README, SHA-256 checksums). Delivered to the owner as `quorum_ctrader_parity.zip`. Still UNVERIFIED until compiled and compared in cTrader.

@@ -171,6 +171,25 @@ def _burned_end(ledger, symbol, provider, tf):
     return row[0] if row and row[0] is not None else None
 
 
+def _sweep_interrupted(ledger, symbol, provider, tf, now):
+    """Close candidates a crashed round left half-way. Evidence is kept; nothing is retried against a holdout.
+    VALIDATED/BACKTESTED means a champion was chosen but the round never finished, so it is rejected as interrupted (its holdout, if it
+    was opened, stays spent). DRAFT candidates simply get re-evaluated by the resume rule."""
+    try:
+        ids = [r[0] for r in ledger.db.execute(
+            "SELECT DISTINCT e.artifact_id FROM rl_experiments e JOIN rl_datasets d ON d.id=e.dataset_id "
+            "WHERE e.kind='discovery_train' AND d.symbol=? AND d.provider=? AND d.timeframe=?", (symbol, provider, tf)).fetchall()]
+    except Exception:
+        return 0
+    n = 0
+    for aid in ids:
+        if ledger.state(aid) in ("VALIDATED", "BACKTESTED"):
+            spent = ledger.db.execute("SELECT 1 FROM rl_holdouts WHERE artifact_id=?", (aid,)).fetchone() is not None
+            ledger.reject(aid, "INTERRUPTED_AFTER_HOLDOUT" if spent else "INTERRUPTED_BEFORE_HOLDOUT", {"note": "round did not finish; not retried"}, now=now)
+            n += 1
+    return n
+
+
 def _holdout_looks(ledger):
     try:
         return ledger.db.execute("SELECT COUNT(*) FROM rl_experiments WHERE kind='discovery_holdout'").fetchone()[0]
@@ -191,14 +210,20 @@ def discovery_round(ledger, store, *, candles, tf, symbol, provider, now, spread
                     "orders_enabled": False, "explanation": "The previous holdout is spent. No candidate is tested until enough bars after it exist."}
     if len(train) < 400 or len(hold) < MIN_FRESH_HOLDOUT_BARS:
         return {"status": "INSUFFICIENT_DATA", "bars": len(candles)}
-    batch = []
+    _sweep_interrupted(ledger, symbol, provider, tf, now)
+    batch, resumed = [], []
     for c in pool(floor):
         art = register_strategy(source=c.source(), language="pine", symbol=symbol, provider=provider, timeframe=tf,
                                 settings={"discovery": c.label, "family": FAMILY, "min_stop_price": floor})
-        if ledger.state(art.artifact_id) is None:
+        st = ledger.state(art.artifact_id)
+        # Resume rule: a candidate registered by a round that crashed before evaluating it is still owed its evaluation, not skipped.
+        if st == "DRAFT":
+            resumed.append((c, art))
+        elif st is None:
             batch.append((c, art))
-        if len(batch) >= MAX_PER_ROUND:
+        if len(batch) + len(resumed) >= MAX_PER_ROUND:
             break
+    batch = resumed or batch            # finish an interrupted round first; never top it up with new candidates
     if not batch:
         return {"status": "FAMILY_EXHAUSTED", "total_candidates": MAX_TOTAL, "orders_enabled": False}
     d_train = ledger.register_dataset(symbol=symbol, provider=provider, timeframe=tf, candles=train, source=source_label, now=now, calendar_version=calendar_version)
@@ -206,7 +231,8 @@ def discovery_round(ledger, store, *, candles, tf, symbol, provider, now, spread
     screened, rejected = [], {}
     for c, art in batch:
         store.save(art)
-        ledger.open(art.artifact_id, now=now)
+        if ledger.state(art.artifact_id) is None:
+            ledger.open(art.artifact_id, now=now)
         parsed = parse(c.source())
         _, m = evaluate(parsed, train, tf, spread=spread)
         ledger.record_experiment(art.artifact_id, "discovery_train", "RECORDED", {"label": c.label, **jsonable(m)}, now=now, dataset_id=d_train)

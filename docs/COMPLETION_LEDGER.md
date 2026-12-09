@@ -245,3 +245,15 @@ Engineering completion is not declared: runner restart cycles, a full-day reconc
 | cTrader compile/parity package | Engineering | Prepared; C# compatibility UNVERIFIED until it passes in cTrader |
 | Production restart cycles | Operational | 4 runs in 24 h, no duplicates, no stuck jobs, fence never exceeded 1; crash recovery not observed |
 | Full-day D1 reconciliation, Dec 11-13 Friday-close and weekend, Premium Fusion M15 | Operational | Open |
+
+## Dec 9 evening (2): consolidated acceptance evidence
+
+| Item | Level | State and evidence |
+|---|---|---|
+| Dec 10 scheduled-task timezone | Operational | Verified correct: 2026-12-10T01:30:00Z = 09:30 PHT ("PST" is Philippine Standard Time) |
+| Branch protection | Engineering | Available (public repo, admin). Config and test prepared; applying was refused by the sandbox proxy; owner step |
+| Crash/fencing for discovery | Engineering | Isolated tests added; one real orphaning defect found and fixed |
+| cTrader parity ZIP | Engineering | Delivered; compile/parity UNVERIFIED |
+| Spent holdout and Step Index rejected result | Strategy | Preserved; next look needs 200 fresh bars |
+| Second live daily report, full-day D1 reconciliation (UTC Dec 9), Dec 11-14 Friday-close/weekend/reopening | Operational | Open: need genuine time to pass; scheduled |
+| Step Index execution verification, Premium Fusion M15 and metadata | Strategy/Operational | Open external owner blockers |
