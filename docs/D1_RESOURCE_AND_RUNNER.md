@@ -32,3 +32,10 @@ Recovery: jobs hold expiring leases and are fenced, so a lost run never loses wo
 2. Keep one account and accept shared quota: current state; Quorum limits itself, other applications can still exhaust the account.
 3. Paid Workers plan: lifts the limit, but is paid and therefore not enabled.
 4. Reduce other applications' reads: belongs to their owner.
+
+## Correction 2026-12-09: drain mode replaced by interval mode
+Evidence: after PR #21 the scheduled drain runs depended on GitHub cron. No scheduled run occurred between 00:32 and 04:00 UTC on Dec 9 (about seven were due), a test
+notification waited, and the dashboard read the finished run's STOPPED heartbeat as unhealthy. This repository's collector workflow already records that GitHub cron
+has not fired reliably. Fix: the runner stays alive (290-minute window, restart job and cron safety net restored) and checks for due work every 600 seconds
+(`RUNNER_IDLE_SECONDS`, clamped to 30-600) instead of every 120. That keeps the heartbeat under the 900-second health rule, bounds delivery latency to about 10 minutes,
+and cuts idle polling about fivefold. Quota backoff, transient-error backoff and heartbeat throttling are unchanged. `RUNNER_MODE=drain` remains available for an external trigger.
