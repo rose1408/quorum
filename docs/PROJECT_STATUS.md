@@ -233,3 +233,9 @@ Next after 00:00 UTC Dec 9: bounded D1 verification (collector freshness, runner
 
 ## 2026-12-09
 Runner is self-restarting again with 10-minute idle checks (drain mode was cron-dependent and failed). The Dec 8 query step is attributed to open dashboards; polling is now 5 minutes, paused when hidden, with a 60 s server memo. Upload has a timeframe selector. Test email is SMTP-accepted; receipt needs owner confirmation. No dataset has 1,000 qualified bars yet.
+
+## 2026-12-09 (afternoon)
+Owner confirmed Gmail delivery. Added: DAILY_RESEARCH_REPORT email (quorum/daily_report.py, one per date at 08:00 PHT, honest on empty days), deterministic M5-to-M15 aggregation
+(quorum/aggregate.py; 712/712 complete buckets match the provider's native M15), Step Index back in the lab (M5 and derived M15 quality assessment; research gated on a verified
+execution cost and an uploaded strategy), exponential rate-limit backoff in the Deriv collector, daily AGGREGATION_CHECK evidence job, cache-authorization test. Runner changes take
+effect at the next runner restart (workflows run from main); the collector change at the next collector chain restart. No Worker deploy was needed.

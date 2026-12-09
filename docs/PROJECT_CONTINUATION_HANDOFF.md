@@ -112,3 +112,10 @@ Single status list: docs/COMPLETION_LEDGER.md. Premium Fusion v1.05 source is in
 3. Fri Dec 11 22:00 UTC onward: weekend-closure repair and Friday-close evidence (scheduled reminders exist).
 4. Keep dashboards from polling faster; check `worker-http` daily reads stay small.
 5. Daily-report email, if wanted, needs an owner decision (new outbox kind); not implemented.
+
+## Handoff 2026-12-09 (afternoon)
+1. After merge, confirm the first DAILY_RESEARCH_REPORT row appears at the next ALERT_CHECK after 00:00 UTC and reaches DELIVERED; ask the owner to confirm receipt.
+2. Confirm the runner restarted on the new code (new job kinds AGGREGATION_CHECK; STEP_INDEX quality reports under `STEP_INDEX:DERIV_PUBLIC:300`) and that at least three interval-mode restarts keep the heartbeat under 900 s.
+3. Owner inputs still needed: Premium Fusion M15 registration + MT5 tick size/value/point value; Step Index Pine source (upload on M5) and a verified execution cost (`lab_control` key `cost:STEP_INDEX`); Exness terms review.
+4. Pull Cloudflare D1 analytics for a complete UTC day and compare to `quorum_read_budget` (Dec 8 recorded 573,859 rows read) before claiming reconciliation.
+5. Fri Dec 11 22:00 UTC onward: Friday-close and weekend observations (reminders exist). Do not declare calendar acceptance on one Friday.

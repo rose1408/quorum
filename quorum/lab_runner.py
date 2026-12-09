@@ -24,7 +24,11 @@ MIN_IDLE, MAX_IDLE = 30, 600           # RUNNER_IDLE_SECONDS is clamped; 600 kee
 BACKOFF_QUOTA = (600, 1200, 2400, 3600)     # seconds; capped, and shortened to land just after the UTC-midnight quota reset
 BACKOFF_ERROR = (30, 60, 120, 300, 900)      # transient D1/API failures; capped
 HEARTBEAT_EVERY = 300                        # a heartbeat write is skipped unless the status changed or this many seconds passed
-TARGETS = (("XAUUSD", "BIQUOTE_AGGREGATE", 300), ("US30", "BIQUOTE_AGGREGATE", 300), ("BTCUSD", "BIQUOTE_AGGREGATE", 300))
+TARGETS = (("XAUUSD", "BIQUOTE_AGGREGATE", 300), ("US30", "BIQUOTE_AGGREGATE", 300), ("BTCUSD", "BIQUOTE_AGGREGATE", 300),
+           ("XAUUSD", "BIQUOTE_AGGREGATE", 900), ("STEP_INDEX", "DERIV_PUBLIC", 300), ("STEP_INDEX", "DERIV_PUBLIC", 900))
+SLOW_TARGETS = {("STEP_INDEX", "DERIV_PUBLIC", 900)}      # derived, re-assessed every 6 hours instead of hourly (bounded D1 reads)
+BASELINE_MARKETS = ("XAUUSD", "US30", "BTCUSD", "STEP_INDEX")
+BASE_TF = 300
 
 STRATEGY_SCHEMA = [
     """CREATE TABLE IF NOT EXISTS lab_strategies(
@@ -49,6 +53,23 @@ def shared_schema():
 
 # Assumed round-trip costs in price units (documented assumptions, not broker quotes): gold USD/oz, US30 points, BTC USD.
 SPREAD = {"XAUUSD": 0.40, "US30": 3.0, "BTCUSD": 25.0}
+# Step Index is a synthetic Deriv instrument whose real execution cost has not been verified. No value is guessed: research and
+# paper testing for it wait (EXECUTION_COST_UNVERIFIED) until a verified round-trip cost is recorded in lab_control as 'cost:STEP_INDEX'.
+COST_REQUIRED = {"STEP_INDEX"}
+
+
+def spread_for(backend, symbol):
+    """(spread, verified). Known markets use the documented assumptions above; a COST_REQUIRED market needs a recorded owner value."""
+    if symbol in SPREAD:
+        return SPREAD[symbol], True
+    if symbol in COST_REQUIRED:
+        try:
+            r = backend.query("SELECT v FROM lab_control WHERE k=?", ["cost:" + symbol])
+            v = float(r[0]["v"]) if r else None
+        except Exception:
+            v = None
+        return (v, True) if v is not None and v > 0 else (None, False)
+    return 0.0, True
 SESSION_MARKETS = {"XAUUSD": "NY17-v1", "US30": "NY17-v1"}   # BTCUSD trades 24/7
 PAPER_STEP_SECONDS = 4 * 3600   # re-evaluation cadence per watch (each step reads the watch's candle window)
 PAPER_WINDOW_BARS = 30000
@@ -114,13 +135,21 @@ def qualify(backend, symbol, provider, tf, now, limit=MAX_CANDLES):
         candles = load_fixture_candles(backend, symbol, provider, tf)
         return candles, assess(candles, symbol, provider, tf, now)
     candles = load_candles(backend, symbol, provider, tf, limit=limit)
-    dataset_id = None
-    if not candles:
+    dataset_id, derived = None, None
+    if not candles and tf > BASE_TF and tf % BASE_TF == 0:
+        # no provider candles at this timeframe: derive from the stored M5 bars (all constituents required, nothing interpolated)
+        from .aggregate import aggregate
+        base = load_candles(backend, symbol, provider, BASE_TF, limit=limit * (tf // BASE_TF))
+        candles, derived = aggregate(base, BASE_TF, tf)
+        candles = candles[-limit:]
+    if not candles and derived is None:
         candles, dataset_id = load_genuine_dataset(backend, symbol, provider, tf, limit)
     evidence, repairs, events = _quality_context(backend, symbol, provider, tf, now)
     report = assess(candles, symbol, provider, tf, now, evidence, repairs, events)
     if dataset_id:
         report["dataset_id"] = dataset_id      # traceability: which immutable import was assessed
+    if derived is not None:
+        report["derived_from"] = {k: derived[k] for k in ("method", "source_bars", "incomplete_buckets", "digest", "interpolated")}
     return candles, report
 
 
@@ -137,7 +166,7 @@ class Runner:
         ResearchLedger(conn)               # idempotent: creates rl_* tables and their append-only triggers
         conn.executescript(PAPER_SCHEMA)   # pp_watch / pp_trades
         self.handlers = handlers or {"DATA_QUALITY": self.h_quality, "RESEARCH_ROUND": self.h_round, "VALIDATE_UPLOAD": self.h_validate,
-                                     "ALERT_CHECK": self.h_alerts, "PAPER_STEP": self.h_paper,
+                                     "ALERT_CHECK": self.h_alerts, "PAPER_STEP": self.h_paper, "AGGREGATION_CHECK": self.h_aggcheck,
                                      "IMPORT_FILE": self.h_import_file}
 
     # ---- scheduling: idempotent, bucketed, bounded -------------------------------------------------
@@ -146,8 +175,14 @@ class Runner:
         hour = now // 3600
         n = 0
         for sym, prov, tf in TARGETS:
+            if (sym, prov, tf) in SLOW_TARGETS and hour % 6:
+                continue
             self.queue.enqueue("DATA_QUALITY", f"{sym}:{prov}:{tf}:{hour}", {"symbol": sym, "provider": prov, "tf": tf, "bucket": hour}, now)
             n += 1
+        for sym, prov, tf in TARGETS:                  # provider-native bars above M5: cross-check them once a day against M5-derived bars
+            if tf > BASE_TF:
+                self.queue.enqueue("AGGREGATION_CHECK", f"{sym}:{prov}:{tf}:{now // 86400}", {"symbol": sym, "provider": prov, "tf": tf, "day": now // 86400}, now)
+                n += 1
         for r in self.backend.query("SELECT upload_id FROM lab_uploads WHERE status='PENDING_VALIDATION' ORDER BY uploaded_at LIMIT 20"):
             self.queue.enqueue("VALIDATE_UPLOAD", r["upload_id"], {"upload_id": r["upload_id"]}, now)
             n += 1
@@ -207,6 +242,22 @@ class Runner:
         conn.commit()
         return {"verdict": rep["verdict"], "reason": rep["reason"], "bars": rep["bars"], "unresolved": rep["unresolved_total"]}
 
+    def h_aggcheck(self, job, conn):
+        """Evidence that M5-derived bars equal the provider's native bars at the same timeframe. Stored, never used to repair anything."""
+        from .aggregate import aggregate, crosscheck
+        p = job["params"]
+        native = load_candles(self.backend, p["symbol"], p["provider"], p["tf"])
+        if not native:
+            return {"status": "NO_NATIVE_BARS"}      # derived-only stream: nothing to compare against
+        base = load_candles(self.backend, p["symbol"], p["provider"], BASE_TF, limit=MAX_CANDLES)
+        derived, rep = aggregate([c for c in base if c.ts >= native[0].ts], BASE_TF, p["tf"])
+        cc = crosscheck(derived, native)
+        out = {"derived_digest": rep["digest"], "incomplete_buckets": rep["incomplete_buckets"], "incomplete": rep["incomplete"], **cc}
+        conn.execute("INSERT OR REPLACE INTO lab_quality_reports VALUES (?,?,?,?)",
+                     (f"{p['symbol']}:{p['provider']}:{p['tf']}:M5_AGG_CHECK", p["day"], json.dumps(out, sort_keys=True), self.clock()))
+        conn.commit()
+        return {"status": "MATCH" if cc["compared"] and not cc["mismatched"] else ("MISMATCH" if cc["mismatched"] else "NOTHING_COMPARED"), "compared": cc["compared"], "mismatched": cc["mismatched"]}
+
     def h_round(self, job, conn):
         from .research_ledger import ResearchLedger
         from .evolution_store import EvolutionStore
@@ -222,18 +273,21 @@ class Runner:
                     "unresolved": quality["unresolved_total"], "qualified_bars": quality["qualified_bars"]}
         if len(candles) < 1000:
             return {"status": "INSUFFICIENT_DATA", "bars": len(candles)}
+        spread, cost_ok = spread_for(self.backend, p["symbol"])
+        if not cost_ok:
+            return {"status": "EXECUTION_COST_UNVERIFIED", "symbol": p["symbol"], "qualified_bars": len(candles)}
         ledger = ResearchLedger(conn)
-        store = EvolutionStore(conn, baseline_markets=("XAUUSD", "US30", "BTCUSD") + ((p["symbol"],) if is_fixture(p["symbol"]) else ()))
+        store = EvolutionStore(conn, baseline_markets=BASELINE_MARKETS + ((p["symbol"],) if is_fixture(p["symbol"]) else ()))
         if self.paused():
             return {"status": "PAUSED_BY_OWNER"}
         rep = research_round(ledger, store, source=row[0]["source_text"], candles=candles, tf=p["tf"], symbol=p["symbol"],
-                             provider=p["provider"], now=self.clock(), spread=SPREAD.get(p["symbol"], 0.0),
+                             provider=p["provider"], now=self.clock(), spread=spread if spread is not None else 0.0,
                              calendar_version=SESSION_MARKETS.get(p["symbol"]), source_label="cloud-runner")
         from .research_alerts import from_round
         if not is_fixture(p["symbol"]):
             from_round(conn, rep, now=self.clock())      # fixtures never raise notifications
         conn.commit()
-        return {"status": rep.get("status"), "reason": rep.get("reason"), "spread_assumed": SPREAD.get(p["symbol"], 0.0),
+        return {"status": rep.get("status"), "reason": rep.get("reason"), "spread_assumed": spread,
                 **({"fixture": True} if is_fixture(p["symbol"]) else {})}
 
     def h_validate(self, job, conn):
@@ -277,6 +331,13 @@ class Runner:
         res = collect_alerts(self.backend, self.clock())
         import os
         from .notify_email import deliver
+        try:
+            from .daily_report import enqueue_if_due
+            res["daily_report"] = enqueue_if_due(self.backend, self.clock())   # once per date; DUPLICATE afterwards
+        except D1QuotaError:
+            raise
+        except Exception as e:
+            res["daily_report"] = f"ERROR_{type(e).__name__}"                  # a report failure never blocks alerts or delivery
         res["email"] = deliver(self.backend, self.clock(), os.environ)   # disabled (rows stay PENDING) until the owner sets the secrets
         return res
 
@@ -290,10 +351,12 @@ class Runner:
         aid = job["params"]["artifact_id"]
         sym0 = self.backend.query("SELECT symbol FROM lab_strategies WHERE artifact_id=?", [aid])
         fx = (sym0[0]["symbol"],) if sym0 and is_fixture(sym0[0]["symbol"]) else ()
-        store = EvolutionStore(conn, baseline_markets=("XAUUSD", "US30", "BTCUSD") + fx)
+        store = EvolutionStore(conn, baseline_markets=BASELINE_MARKETS + fx)
         ledger = ResearchLedger(conn)
         manifest = json.loads(store.load(aid).manifest_json)
         sym, prov, tf = manifest["symbol"], manifest["provider"], manifest["timeframe"]
+        if not spread_for(self.backend, sym)[1]:
+            return {"status": "EXECUTION_COST_UNVERIFIED", "symbol": sym}
         w = self.backend.query("SELECT window_start FROM lab_watch_window WHERE artifact_id=?", [aid])
         if w:
             start = w[0]["window_start"]
@@ -314,7 +377,7 @@ class Runner:
         watch = PaperWatch(conn, ledger, store)
         now = self.clock()
         if watch.status(aid) is None:
-            watch.start(aid, candles, now=now, spread=SPREAD.get(sym, 0.0), calendar_version=SESSION_MARKETS.get(sym),
+            watch.start(aid, candles, now=now, spread=spread_for(self.backend, sym)[0] or 0.0, calendar_version=SESSION_MARKETS.get(sym),
                         session_market=sym in SESSION_MARKETS)
         result = watch.step(aid, candles, now=now)
         if not is_fixture(sym):

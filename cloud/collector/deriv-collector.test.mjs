@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {run,d1Client,loop} from "./deriv-collector.mjs";
+import {run,d1Client,loop,backoffSeconds,isRateLimited} from "./deriv-collector.mjs";
 
 const now=1796300000-(1796300000%300)+60; // just after a bar boundary
 const bar=e=>({epoch:e,open:100,high:101,low:99,close:100.5});
@@ -67,6 +67,25 @@ test("the loop collects each bar once, runs news every third pass, and stops bef
 test("a thrown error inside the loop is logged and the loop carries on",async()=>{
   let clock=now,calls=0;
   const n=await loop({query:async()=>[],minutes:12,now:()=>clock,sleep:async ms=>{clock+=ms/1000;},
-    request:async()=>{calls++;throw Error("DERIV_UPGRADE_HTTP_429")},log:()=>{}});
+    request:async()=>{calls++;throw Error("DERIV_RESPONSE_TIMEOUT")},log:()=>{}});   // not a rate limit: normal cadence (rate limits back off, see below)
   assert.ok(n>=2&&calls===n);
+});
+
+test("rate-limit failures back off exponentially (bounded) and a success resets the wait",async()=>{
+  assert.deepEqual([0,1,2,3,4,5,9].map(backoffSeconds),[0,300,600,1200,2400,3600,3600]);
+  assert.ok(isRateLimited("DERIV_UPGRADE_HTTP_429")&&isRateLimited("RateLimit")&&!isRateLimited("DERIV_CONNECT_TIMEOUT")&&!isRateLimited("D1_HTTP_4290"));
+  let clock=now,calls=0;const stamps=[];
+  await loop({query:async()=>[],minutes:300,now:()=>clock,sleep:async ms=>{clock+=ms/1000;},
+    request:async()=>{calls++;stamps.push(clock);throw Error("DERIV_UPGRADE_HTTP_429")},log:()=>{}});
+  const gaps=stamps.slice(1).map((t,i)=>t-stamps[i]);
+  assert.ok(gaps[0]>=300&&gaps[1]>=gaps[0]&&gaps[2]>gaps[1],"gaps widen "+gaps);
+  assert.ok(gaps.every(g=>g<=3600+330),"bounded");
+  assert.ok(calls<20,"far fewer than one per 5 minutes: "+calls);
+});
+
+test("non-rate-limit failures keep the normal cadence",async()=>{
+  let clock=now,calls=0;
+  await loop({query:async()=>[],minutes:30,now:()=>clock,sleep:async ms=>{clock+=ms/1000;},
+    request:async()=>{calls++;throw Error("DERIV_CONNECT_TIMEOUT")},log:()=>{}});
+  assert.ok(calls>=5,"calls "+calls);
 });

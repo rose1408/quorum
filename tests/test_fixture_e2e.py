@@ -68,7 +68,7 @@ class FixtureEndToEnd(unittest.TestCase):
         # the dashboard data source shows it, labelled
         self.assertEqual(self.d1.query("SELECT symbol FROM lab_strategies")[0]["symbol"], SYM)
         # isolation: nothing for the genuine discovery channel, no real target touched
-        self.assertEqual(self.d1.query("SELECT COUNT(*) n FROM lab_outbox")[0]["n"], 0)
+        self.assertEqual(self.d1.query("SELECT COUNT(*) n FROM lab_outbox WHERE kind<>'DAILY_RESEARCH_REPORT'")[0]["n"], 0)
         self.assertEqual(self.d1.query("SELECT COUNT(*) n FROM rl_alerts")[0]["n"] if self._has("rl_alerts") else 0, 0)
         self.assertTrue(all(is_fixture(r["symbol"]) for r in self.d1.query("SELECT symbol FROM lab_strategies")))
         self.assertNotIn(SYM, [t[0] for t in TARGETS])
@@ -87,7 +87,7 @@ class FixtureEndToEnd(unittest.TestCase):
         self.assertTrue(all(x["status"] != "DATA_NOT_QUALIFIED" for x in rounds), rounds)
         if any(x["status"] == "PASSED_RESEARCH_GATES" for x in rounds):
             self.assertTrue(self.d1.query("SELECT 1 FROM pp_watch"), "a passed candidate must start a paper watch")
-        self.assertEqual(self.d1.query("SELECT COUNT(*) n FROM lab_outbox")[0]["n"], 0)
+        self.assertEqual(self.d1.query("SELECT COUNT(*) n FROM lab_outbox WHERE kind<>'DAILY_RESEARCH_REPORT'")[0]["n"], 0)
 
     def test_noise_fixture_is_rejected_and_the_rejection_is_kept(self):
         worker_upload(self.d1, csv_of(walk(5, 6000)), symbol=SYM, provider="MT5_EXPORT", fixture=1)
@@ -96,7 +96,7 @@ class FixtureEndToEnd(unittest.TestCase):
         jobs = [json.loads(j["result_json"]) for j in self.d1.query("SELECT result_json FROM lab_jobs WHERE kind='RESEARCH_ROUND' AND result_json IS NOT NULL")]
         self.assertTrue(jobs)
         self.assertFalse(any(x["status"] == "PASSED_RESEARCH_GATES" for x in jobs))
-        self.assertEqual(self.d1.query("SELECT COUNT(*) n FROM lab_outbox")[0]["n"], 0)
+        self.assertEqual(self.d1.query("SELECT COUNT(*) n FROM lab_outbox WHERE kind<>'DAILY_RESEARCH_REPORT'")[0]["n"], 0)
 
     def test_failure_paths(self):
         bad_file = worker_upload(self.d1, csv_of(planted(1)), symbol=SYM, provider="MT5_EXPORT", fixture=1, corrupt=True)
@@ -107,7 +107,7 @@ class FixtureEndToEnd(unittest.TestCase):
         self.assertEqual(self.d1.query("SELECT status FROM lab_uploads WHERE upload_id=?", [bad_pine])[0]["status"], "REJECTED")
         res = [json.loads(j["result_json"]) for j in self.d1.query("SELECT result_json FROM lab_jobs WHERE kind='RESEARCH_ROUND' AND result_json IS NOT NULL")]
         self.assertTrue(any(x["status"] in ("DATA_NOT_QUALIFIED", "INSUFFICIENT_DATA") for x in res), res)
-        self.assertEqual(self.d1.query("SELECT COUNT(*) n FROM lab_outbox")[0]["n"], 0)
+        self.assertEqual(self.d1.query("SELECT COUNT(*) n FROM lab_outbox WHERE kind<>'DAILY_RESEARCH_REPORT'")[0]["n"], 0)
 
 
 if __name__ == "__main__":

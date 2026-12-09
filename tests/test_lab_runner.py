@@ -37,13 +37,18 @@ def put_candles(d1, sym, cs):
 class RunnerTests(unittest.TestCase):
     def test_tick_is_idempotent_within_a_bucket(self):
         d1, clk, r = make()
+        from quorum.lab_runner import TARGETS, SLOW_TARGETS, BASE_TF
+        hourly = len([t for t in TARGETS if t not in SLOW_TARGETS])      # the clock is not on a 6-hour boundary, so slow targets are absent
+        daily_checks = len([t for t in TARGETS if t[2] > BASE_TF])        # one cross-check per stream per UTC day
+        first = hourly + daily_checks + 1                                 # + the hourly ALERT_CHECK
+        self.assertEqual(clk.t // 86400, (clk.t + 3600) // 86400)
         a = r.tick()
         r.tick()
-        self.assertEqual(a, 4)
-        self.assertEqual(r.queue.summary(), {"PENDING": 4})
+        self.assertEqual(a, first)
+        self.assertEqual(r.queue.summary(), {"PENDING": first})
         clk.t += 3600
         r.tick()
-        self.assertEqual(r.queue.summary(), {"PENDING": 8})
+        self.assertEqual(r.queue.summary(), {"PENDING": first + hourly + 1})   # new hour: quality + alert again; daily checks are idempotent
 
     def test_quality_report_flags_gaps_and_is_stored(self):
         d1, clk, r = make()
@@ -56,7 +61,8 @@ class RunnerTests(unittest.TestCase):
         q = json.loads(rep[0]["report_json"])
         self.assertEqual((q["gap_total"], q["classes"], q["verdict"]), (1, {"UNEXPLAINED_MISSING": 1}, "NOT_QUALIFIED"))
         self.assertEqual(q["gaps"][0]["bars"], 10)
-        self.assertEqual(r.queue.summary().get("DONE"), 4)
+        from quorum.lab_runner import TARGETS, SLOW_TARGETS, BASE_TF
+        self.assertEqual(r.queue.summary().get("DONE"), len([t for t in TARGETS if t not in SLOW_TARGETS]) + len([t for t in TARGETS if t[2] > BASE_TF]) + 1)
 
     def test_crashed_runner_job_is_recovered_by_another_runner(self):
         d1, clk, a = make()
@@ -139,6 +145,23 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(job["status"], "DONE")
         self.assertIsNotNone(json.loads(job["result_json"])["status"])  # whatever the gates decided is recorded; no outcome is forced
         self.assertGreater(d1.query("SELECT COUNT(*) n FROM evolution_artifacts")[0]["n"], 0)
+
+    def test_minimum_bar_gate_is_exactly_1000_and_is_not_lowered(self):
+        for n, expect_round in ((999, False), (1000, True)):
+            d1, clk, r = make()
+            self.addCleanup(d1.close)
+            put_candles(d1, "BTCUSD", walk(4, n))
+            d1.query("INSERT INTO lab_strategies VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                     ["art" + str(n), "art" + str(n), None, "t.pine", "pine", "h", SRC, "BTCUSD", "BIQUOTE_AGGREGATE", 300, 1, "owner"])
+            r.tick()
+            while r.run_one():
+                pass
+            res = json.loads(d1.query("SELECT result_json FROM lab_jobs WHERE kind='RESEARCH_ROUND'")[0]["result_json"])
+            if expect_round:
+                self.assertNotIn(res["status"], ("INSUFFICIENT_DATA", "DATA_NOT_QUALIFIED"), res)
+            else:
+                self.assertIn(res["status"], ("INSUFFICIENT_DATA", "DATA_NOT_QUALIFIED"))     # qualification itself already enforces the 1,000-bar minimum
+                self.assertEqual(d1.query("SELECT COUNT(*) n FROM rl_states")[0]["n"], 0)
 
     def test_unqualified_data_never_reaches_strategy_research(self):
         d1, clk, r = make()
@@ -321,7 +344,7 @@ class UploadAndOutbox(unittest.TestCase):
         self.d1.query("INSERT INTO lab_control VALUES ('research_paused','1',1,'owner')")
         self.r.tick()
         kinds = {r["kind"] for r in self.d1.query("SELECT kind FROM lab_jobs")}
-        self.assertEqual(kinds, {"DATA_QUALITY", "ALERT_CHECK"})
+        self.assertEqual(kinds, {"DATA_QUALITY", "AGGREGATION_CHECK", "ALERT_CHECK"})      # monitoring continues; no RESEARCH_ROUND or PAPER_STEP
 
     def test_outbox_dedupe_cooldown_retry_dead_letter(self):
         from quorum import lab_outbox as ob
@@ -357,7 +380,9 @@ class UploadAndOutbox(unittest.TestCase):
         emit(c, "CRITICAL_RESEARCH_BLOCKER", "art", "halted", now=self.clk.t - 10, key="r")
         self.drain()
         self.drain()
-        self.assertEqual(self.d1.query("SELECT COUNT(*) n FROM lab_outbox")[0]["n"], 1)
+        # one research alert; the separate once-per-day DAILY_RESEARCH_REPORT row is not an alert and is counted on its own
+        self.assertEqual(self.d1.query("SELECT COUNT(*) n FROM lab_outbox WHERE kind<>'DAILY_RESEARCH_REPORT'")[0]["n"], 1)
+        self.assertEqual(self.d1.query("SELECT COUNT(*) n FROM lab_outbox WHERE kind='DAILY_RESEARCH_REPORT'")[0]["n"], 1)
 
 
 class EndToEnd(unittest.TestCase):
@@ -403,3 +428,76 @@ from quorum.lab_runner import PAPER_STEP_SECONDS as PAPER_BUCKET  # noqa: E402
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DerivedAndStepIndex(unittest.TestCase):
+    """M15 derived from M5 (all constituents required), the AGGREGATION_CHECK evidence job, and the Step Index cost gate."""
+
+    def setUp(self):
+        from quorum.d1 import SqliteD1
+        self.d1 = SqliteD1()
+        self.t0 = 1_796_000_100 - 1_796_000_100 % 900 - 900 * 2000
+        self.now = self.t0 + 900 * 2010
+        self.r = Runner(self.d1, "w", clock=lambda: self.now)
+
+    def _m5(self, sym, prov, skip=()):
+        rows = []
+        for i in range(2000 * 3):
+            if i in skip:
+                continue
+            p = 100 + (i % 7)
+            rows.append((sym, prov, 300, self.t0 + i * 300, p, p + 1, p - 1, p + 0.5, 0))
+        self.d1.query("CREATE TABLE IF NOT EXISTS quorum_candles(symbol TEXT,provider TEXT,timeframe_seconds INTEGER,epoch INTEGER,open REAL,high REAL,low REAL,close REAL,volume REAL,PRIMARY KEY(symbol,provider,timeframe_seconds,epoch))")
+        for r in rows:
+            self.d1.query("INSERT INTO quorum_candles VALUES (?,?,?,?,?,?,?,?,?)", list(r))
+
+    def test_derived_m15_when_no_native_and_incomplete_bucket_is_a_gap_not_filled(self):
+        from quorum.lab_runner import qualify
+        self._m5("STEP_INDEX", "DERIV_PUBLIC", skip=(300,))            # one missing M5 bar -> one missing M15 bar
+        candles, rep = qualify(self.d1, "STEP_INDEX", "DERIV_PUBLIC", 900, self.now)
+        self.assertEqual(len(candles), 2000 - 1)
+        self.assertEqual(rep["derived_from"]["interpolated"], 0)
+        self.assertEqual(rep["derived_from"]["incomplete_buckets"], 1)
+        self.assertEqual(rep["gap_total"], 1)
+        self.assertNotEqual(rep["verdict"], "QUALIFIED")                # an unexplained gap is never waved through
+
+    def test_native_bars_take_precedence_over_derivation(self):
+        from quorum.lab_runner import qualify
+        self._m5("XAUUSD", "BIQUOTE_AGGREGATE")
+        self.d1.query("INSERT INTO quorum_candles VALUES ('XAUUSD','BIQUOTE_AGGREGATE',900,?,1,2,0.5,1.5,0)", [self.t0])
+        candles, rep = qualify(self.d1, "XAUUSD", "BIQUOTE_AGGREGATE", 900, self.now)
+        self.assertEqual(len(candles), 1)
+        self.assertNotIn("derived_from", rep)
+
+    def test_aggregation_check_job_matches_and_stores_evidence(self):
+        self._m5("XAUUSD", "BIQUOTE_AGGREGATE")
+        for i in range(2000):
+            p = 100 + ((i * 3) % 7)
+            vals = [100 + ((i * 3 + k) % 7) for k in range(3)]
+            self.d1.query("INSERT INTO quorum_candles VALUES ('XAUUSD','BIQUOTE_AGGREGATE',900,?,?,?,?,?,0)",
+                          [self.t0 + i * 900, vals[0], max(v + 1 for v in vals), min(v - 1 for v in vals), vals[2] + 0.5])
+        from quorum.d1 import D1Connection
+        out = self.r.h_aggcheck({"params": {"symbol": "XAUUSD", "provider": "BIQUOTE_AGGREGATE", "tf": 900, "day": 1}}, D1Connection(self.d1))
+        self.assertEqual(out["status"], "MATCH")
+        self.assertEqual(out["mismatched"], 0)
+        row = self.d1.query("SELECT report_json FROM lab_quality_reports WHERE dataset_key LIKE '%M5_AGG_CHECK'")
+        self.assertEqual(len(row), 1)
+
+    def test_step_index_research_waits_for_verified_cost_and_never_guesses(self):
+        from quorum.lab_runner import spread_for
+        self.assertEqual(spread_for(self.d1, "XAUUSD"), (0.40, True))
+        self.assertEqual(spread_for(self.d1, "STEP_INDEX"), (None, False))
+        self.d1.query("INSERT INTO lab_control(k,v,updated_at,updated_by) VALUES ('cost:STEP_INDEX','0.8',1,'owner')")
+        self.assertEqual(spread_for(self.d1, "STEP_INDEX"), (0.8, True))
+        self.d1.query("UPDATE lab_control SET v='-1' WHERE k='cost:STEP_INDEX'")
+        self.assertEqual(spread_for(self.d1, "STEP_INDEX"), (None, False))
+
+    def test_tick_enqueues_step_index_quality_and_slow_target_every_six_hours_only(self):
+        from quorum.lab_runner import TARGETS
+        self.assertIn(("STEP_INDEX", "DERIV_PUBLIC", 300), TARGETS)
+        self.now = (self.now // 21600) * 21600 + 3600          # an hour that is not a multiple of 6
+        self.r.tick()
+        keys = [j["idem_key"] for j in self.d1.query("SELECT idem_key FROM lab_jobs WHERE kind='DATA_QUALITY'")]
+        self.assertTrue(any(k.startswith("STEP_INDEX:DERIV_PUBLIC:300:") for k in keys))
+        self.assertFalse(any(k.startswith("STEP_INDEX:DERIV_PUBLIC:900:") for k in keys))
+        self.assertTrue(self.d1.query("SELECT 1 FROM lab_jobs WHERE kind='AGGREGATION_CHECK' LIMIT 1"))
