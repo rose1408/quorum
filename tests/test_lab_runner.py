@@ -228,6 +228,15 @@ class BackoffAndDatasets(unittest.TestCase):
         self.assertEqual(r2.loop(3600, drain=True)["paused"], "D1_QUOTA_EXCEEDED")
         self.assertEqual(sl2, [])                          # exits; the next scheduled run probes again
 
+    def test_idle_interval_is_configurable_and_clamped(self):
+        for want, given in ((600, 99999), (30, 1), (240, 240)):
+            d1, clk, r = make()
+            r.tick = lambda: 0
+            sleeps = []
+            r.sleep = lambda s: (sleeps.append(s), setattr(clk, "t", clk.t + s))
+            r.loop(3000, idle=given)
+            self.assertEqual(sleeps[-2], want)
+
     def test_heartbeat_writes_are_throttled(self):
         d1, clk, r = make()
         r._beat("RUNNING", clk.t)

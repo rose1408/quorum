@@ -20,6 +20,7 @@ from .lab_jobs import JobQueue, FencedConnection, StaleFence, LEASE_SECONDS
 MAX_CANDLES = 60000          # bounded read per job (~7 months of M5)
 JOB_TIME_LIMIT = 600         # seconds a single job may run before it is abandoned (lease then expires)
 IDLE_SLEEP = 120
+MIN_IDLE, MAX_IDLE = 30, 600           # RUNNER_IDLE_SECONDS is clamped; 600 keeps the 900-second heartbeat health rule satisfied
 BACKOFF_QUOTA = (600, 1200, 2400, 3600)     # seconds; capped, and shortened to land just after the UTC-midnight quota reset
 BACKOFF_ERROR = (30, 60, 120, 300, 900)      # transient D1/API failures; capped
 HEARTBEAT_EVERY = 300                        # a heartbeat write is skipped unless the status changed or this many seconds passed
@@ -375,7 +376,7 @@ class Runner:
         except Exception:
             pass
 
-    def loop(self, max_seconds, drain=False):
+    def loop(self, max_seconds, drain=False, idle=None):
         """Run until max_seconds elapse or the daily D1 budget is reached. Heartbeats go to quorum_workers.
 
         drain=True (scheduled mode): do the work that is due, then exit as soon as nothing is runnable or D1 refuses
@@ -384,6 +385,7 @@ class Runner:
         last_tick = 0
         stats = {"DONE": 0, "FAILED": 0, "STALE": 0}
         quota_fail = err_fail = 0
+        self.idle = IDLE_SLEEP if idle is None else max(MIN_IDLE, min(MAX_IDLE, int(idle)))
         self.load_baseline(self.clock())
         last_flush = self.clock()
         while self.clock() < end:
@@ -423,7 +425,7 @@ class Runner:
             elif drain:
                 break
             else:
-                self.sleep(min(IDLE_SLEEP, max(1, end - self.clock())))
+                self.sleep(min(self.idle, max(1, end - self.clock())))
             if self.clock() - last_flush >= 900:
                 self.flush_usage(self.clock())
                 last_flush = self.clock()
@@ -455,7 +457,7 @@ def main(argv=None):
     minutes = float(os.environ.get("LOOP_MINUTES", "300"))
     owner = "gha-" + os.environ.get("GITHUB_RUN_ID", "local") + "-" + os.environ.get("GITHUB_RUN_ATTEMPT", "1")
     d1 = RestD1(os.environ["CF_ACCOUNT_ID"], os.environ["CF_D1_DATABASE_ID"], os.environ["CF_API_TOKEN"])
-    stats = Runner(d1, owner).loop(int(minutes * 60), drain=os.environ.get("RUNNER_MODE", "continuous") == "drain")
+    stats = Runner(d1, owner).loop(int(minutes * 60), drain=os.environ.get("RUNNER_MODE", "continuous") == "drain", idle=int(os.environ.get("RUNNER_IDLE_SECONDS", IDLE_SLEEP) or IDLE_SLEEP))
     print(json.dumps(stats))
     return 0
 

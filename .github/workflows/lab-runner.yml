@@ -1,13 +1,14 @@
 name: Quorum research runner (Strategy Evolution Lab)
 # Autonomous, read-only research. Python standard library only; D1 is the single source of truth. No trading, no orders.
 # Needs the same three secrets as the collectors: CF_ACCOUNT_ID, CF_D1_DATABASE_ID, CF_API_TOKEN.
-# Scheduled drain mode (2026-12): each run does the work that is due, then exits. Cron fires twice an hour so one skipped
-# schedule loses nothing; work is idempotent and lease-protected. There is no self-restart chain and no idle polling.
-# Other collector restart jobs may still dispatch this workflow; concurrency below keeps at most one run active.
+# Interval mode (2026-12): the run stays alive for about 290 minutes and checks for due work every 10 minutes (RUNNER_IDLE_SECONDS),
+# so it never depends on GitHub cron (which this repository has seen not fire) and the dashboard heartbeat stays under its
+# 15-minute health limit. Idle checks are a handful of cheap queries; D1 quota errors back off to the UTC reset.
+# Recovery paths: the restart job below, the cron safety net, and the Step Index collector's restart job.
 # Jobs live in D1 with expiring leases, so a lost runner never loses work: the next run re-claims it.
 on:
   schedule:
-    - cron: '17,47 * * * *'
+    - cron: '23,53 * * * *'
   workflow_dispatch:
 permissions:
   contents: read
@@ -19,7 +20,7 @@ jobs:
   research:
     if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    timeout-minutes: 55
+    timeout-minutes: 320
     steps:
       - uses: actions/checkout@v4
         with:
@@ -39,6 +40,20 @@ jobs:
           QUORUM_SMTP_PASS: ${{ secrets.QUORUM_SMTP_PASS }}
           QUORUM_MAIL_TO: ${{ secrets.QUORUM_MAIL_TO }}
           QUORUM_MAIL_FROM: ${{ secrets.QUORUM_MAIL_FROM }}
-          RUNNER_MODE: drain      # do the due work and exit; no idle polling (set to 'continuous' to restore the long loop)
-          LOOP_MINUTES: '45'
+          RUNNER_MODE: continuous   # 'drain' = do due work and exit (needs an external trigger)
+          RUNNER_IDLE_SECONDS: '600'
+          LOOP_MINUTES: '290'
         run: python -m quorum.lab_runner
+  restart:
+    needs: research
+    if: always() && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Start the next run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # A failing research job (for example the schema not applied yet) must not become a tight restart loop.
+        run: |
+          sleep 240
+          gh workflow run lab-runner.yml --ref main --repo "$GITHUB_REPOSITORY"
