@@ -246,3 +246,5 @@ Owner-supplied cTrader specs are stored as append-only evidence. Execution assum
 
 ## Release acceptance (Dec 9 evening)
 The first daily report was delivered and owner-confirmed (VERIFIED COMPLETE). Engineering and operational acceptance are assessed separately in docs/FINAL_RELEASE_ACCEPTANCE.md. Neither is declared complete. Open: second live daily report, full-day D1 reconciliation, Dec 11-13 observations, cTrader compile/parity, owner-supplied Step Index verifications, Premium Fusion M15 registration and metadata.
+
+Dec 9 night: five cBots compiled in owner's cTrader (owner-confirmed); signal parity PENDING; feed identity UNVERIFIED. CSV carrier package prepared (docs/CTRADER_CSV_PARITY.md). Order placement remains compiled out.

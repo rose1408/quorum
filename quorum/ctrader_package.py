@@ -10,6 +10,7 @@ import sys
 from . import ctrader_export as ex, step_discovery as sd
 
 REFERENCE_FILE = os.path.join(os.path.dirname(__file__), "step_signals.py")
+ASSETS = os.path.join(os.path.dirname(__file__), "ctrader_assets")
 WARMUP_BARS = 200
 MAX_MISMATCH_FRACTION = 0.01
 
@@ -20,102 +21,77 @@ CSPROJ = """<!-- UNVERIFIED project file. Package id/version and target framewor
 </Project>
 """
 
-COMPARE = '''"""Compare cBot SIGNAL log lines with the Quorum reference on cTrader's OWN exported history.
-usage: python compare_signals.py --history history.csv --log cbot_log.txt --template ema_cross
-history.csv columns: time,open,high,low,close   (time = bar OPEN time, UTC, ISO like 2026-12-09T08:00:00Z; adapt the export if yours differs)
-Pass criterion: after a %(warm)d-bar warm-up, the signal sets differ on at most %(frac)s of signal bars. PASS here still proves nothing about live behaviour."""
-import argparse, csv, json, os, sys
-from types import SimpleNamespace as C
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import step_signals as ss
+README = """# Quorum cTrader signal-parity package
 
-WARM, FRAC = %(warm)d, %(frac)s
+STATUS: the five cBots were compiled successfully by the owner in Deriv cTrader (owner-confirmed). SIGNAL PARITY IS PENDING.
+Nothing here can place an order: every build has order placement compiled out (`ExecutionVerifiedBuild = false`), "Execute orders" defaults to false, and
+the bar-dump cBot contains no order calls at all. Use a DEMO account. Independent Quorum research; no advice and no profitability claim.
 
-
-def load_history(path):
-    out = []
-    with open(path, newline="") as f:
-        for r in csv.DictReader(f):
-            out.append(C(t=r["time"], open=float(r["open"]), high=float(r["high"]), low=float(r["low"]), close=float(r["close"])))
-    return out
-
-
-def reference(history, cand):
-    return {(history[i].t, side) for i, side in ss.signals(history, cand) if i >= WARM}
-
-
-def from_log(path):
-    out = set()
-    for line in open(path, encoding="utf-8", errors="replace"):
-        if "SIGNAL " in line:
-            p = line.split("SIGNAL ", 1)[1].split()
-            out.add((p[0], p[1]))
-    return out
-
-
-def compare(ref, got, history):
-    warm_t = history[WARM].t
-    got = {x for x in got if x[0] >= warm_t}
-    only_ref, only_got = sorted(ref - got), sorted(got - ref)
-    union = len(ref | got) or 1
-    frac = (len(only_ref) + len(only_got)) / union
-    return {"reference_signals": len(ref), "cbot_signals": len(got), "only_in_reference": only_ref[:20], "only_in_cbot": only_got[:20],
-            "mismatch_fraction": round(frac, 6), "verdict": "PASS" if frac <= FRAC and (ref or got) else "FAIL"}
-
-
-if __name__ == "__main__":
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--history", required=True); ap.add_argument("--log", required=True); ap.add_argument("--template", required=True)
-    a = ap.parse_args()
-    cand = [c for c in json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "candidates.json"))) if c["template"] == a.template][0]
-    cand = C(template=cand["template"], params=tuple(cand["params"]), sl=cand["sl"], rr=cand["rr"])
-    hist = load_history(a.history)
-    # reference expects numeric bar index; bar identity is the open-time string
-    res = compare(reference(hist, cand), from_log(a.log), hist)
-    print(json.dumps(res, indent=2))
-    sys.exit(0 if res["verdict"] == "PASS" else 1)
-''' % {"warm": WARMUP_BARS, "frac": MAX_MISMATCH_FRACTION}
-
-README = """# Quorum cTrader compile and signal-parity package
-
-STATUS: C# compatibility is UNVERIFIED. Quorum did not compile or run any of this. Nothing in this package can place an order:
-every build has order placement compiled out (`ExecutionVerifiedBuild = false`) and the "Execute orders" parameter defaults to false.
-Use a DEMO account only. This is independent Quorum research, not advice, and makes no profitability claim.
+Two different questions are kept apart:
+- SIGNAL PARITY: given identical candles, does the C# produce the same signals as Quorum's reference? This package tests that.
+- BROKER-FEED IDENTITY: are Quorum's Deriv public-API candles the same as your cTrader feed? This package does NOT test that. It stays UNVERIFIED.
 
 ## What is inside
-- `QuorumParity_<template>.cs` x5: one cBot per strategy template. They only log lines such as `SIGNAL 2026-12-09T08:00:00Z Buy slPips=.. tpPips=..`.
-- `candidates.json`, `step_signals.py`, `compare_signals.py`: the comparison tool (plain Python 3, no installs).
-- `QuorumParity.csproj`: optional command-line build file (UNVERIFIED; package id and version depend on your cTrader install).
-- `SHA256SUMS.txt`: checksums of every file, to detect accidental edits.
+- `QuorumParity_<template>.cs` x5: the strategy cBots (they only log `SIGNAL <bar open time UTC> <Buy|Sell> ...`).
+- `QuorumBarDump.cs`: a no-strategy cBot that logs every bar cTrader builds (`BAR <time> <o> <h> <l> <c>`).
+- `data/step_index_m5_quorum.csv`: genuine Quorum Step Index M5 candles (see `data/PROVENANCE.json`: provider, window, gaps (none were filled), checksum).
+- `data/step_index_m1format_carrier.csv`: the same candles in cTrader's "M1 bars in CSV file" layout. CARRIER ENCODING, NOT GENUINE M1 DATA: one row per M5 candle at its open minute, nothing invented for the other four minutes.
+- `data/expected_signals_<template>.csv`: reference signals computed from the same candles (rows marked `warmup` are not counted).
+- `compare_bars.py`, `compare_signals.py`, `step_signals.py`, `candidates.json`: plain Python 3 tools.
+- `QuorumParity.csproj` (optional, UNVERIFIED), `SHA256SUMS.txt`.
 
-## A. Compile in cTrader (recommended)
-1. Open cTrader (desktop) and sign in to a DEMO account. Open the Automate tab.
-2. Click New cBot, name it exactly like the file (for example `QuorumParity_ema_cross`), and replace the generated code with the file's contents.
-3. Click Build. Copy any compiler messages exactly. A compile error is a valid result: record it and send it back. Do not hand-patch the file.
-4. Repeat for all five files. Unreachable-code warnings after the verification gate are expected.
+## Why the server-data backtest failed (and what is supported instead)
+"Cached data not available or corrupted" and "Failed to get symbol ... quotes" mean cTrader could not get history for that symbol from the broker's server in the data mode you chose. That is a broker data limitation, not a problem with the cBots. cTrader's documented alternative is a backtest data source of "M1 bars in CSV file". cTrader documents no tick or M5 CSV import, so the carrier file above is the only way to feed it these exact candles.
 
-## B. Compile from the command line (optional)
-1. Install the .NET SDK that your cTrader version documents.
-2. Edit `QuorumParity.csproj`: set the `cTrader.Automate` package version to the one matching your cTrader.
-3. `dotnet build` in this folder. Record the result either way.
+## Step 1: carrier check (mandatory before any signal result)
+1. In cTrader open Automate, add `QuorumBarDump.cs` as a new cBot and Build it.
+2. Add an instance on Step Index, M5 chart. In Backtesting settings set Data = "M1 bars in CSV file" and choose `data/step_index_m1format_carrier.csv`. Set the period to the file's window (see PROVENANCE.json). Run.
+3. Save the cBot log text (the `BAR` lines) as `bardump_log.txt`.
+4. `python compare_bars.py --history data/step_index_m5_quorum.csv --log bardump_log.txt`
+   - `IDENTICAL`: cTrader built exactly Quorum's candles. Go to Step 2.
+   - `SHIFTED`: identical after a constant time offset (cTrader read the CSV times in another time zone). Use `--offset-minutes` with that value in Step 2.
+   - `PARTIAL` / `MISMATCH`, or cTrader still reports missing symbol quotes: STOP. Send the printed JSON and the log. Signal parity cannot be tested this way, and nothing is marked verified.
+If cTrader refuses the file or the symbol, record the exact message; that is a result.
 
-## C. Collect signals
-1. In Automate, add an instance of each cBot on the Step Index symbol, M5 chart. Leave "Execute orders" OFF (false).
-2. Run it in backtesting over a period of a few days to a few weeks, then open the cBot's Log tab and save the text.
-3. Export the same period's M5 history from cTrader as CSV with columns `time,open,high,low,close`. Times must be bar OPEN times in UTC like `2026-12-09T08:00:00Z`. If cTrader's export differs, reformat it; do not edit prices.
+## Step 2: signal parity
+For each template (`ema_cross`, `rsi_revert`, `donchian_break`, `band_revert`, `momentum`):
+1. Run `QuorumParity_<template>` the same way (Execute orders OFF), save the log as `log_<template>.txt`.
+2. `python compare_signals.py --history data/step_index_m5_quorum.csv --log log_<template>.txt --template <template> [--offset-minutes N]`
+3. Exit code 0 and `"verdict": "PASS"`: after a 200-bar warm-up, signal sets differ on at most 1% of signal bars. This is signal parity on identical candles only.
 
-## D. Compare
-`python compare_signals.py --history history.csv --log log.txt --template ema_cross`
-Repeat for `rsi_revert`, `donchian_break`, `band_revert` and `momentum`. Exit code 0 and `"verdict": "PASS"` means the signal sets differ on at most 1% of signal bars after a 200-bar warm-up. A PASS still does not make a strategy tradable.
+## Step 3: what to send back
+The JSON from compare_bars.py, the JSON from each compare_signals.py, any cTrader messages, and your cTrader version.
+Known honest differences: indicator seeding and smoothing in cTrader's built-in indicators versus Pine semantics in the first bars, and population vs sample standard deviation. The first 200 bars are ignored.
 
-## E. What to send back
-For each template: the compiler output (or "clean"), the JSON printed by the comparison, and your cTrader version. Until all five compile and PASS, nothing is marked verified.
-
-Known honest differences: cTrader's built-in indicators seed and smooth differently from Pine in the first bars of every series, and standard deviation may be population or sample. Bars before the warm-up are ignored.
+## Optional: compile from the command line
+Install the .NET SDK your cTrader version documents, set the `cTrader.Automate` package version in `QuorumParity.csproj`, run `dotnet build`. The owner has already compiled the five strategy cBots in cTrader; `QuorumBarDump.cs` is new and not yet compiled.
 """
 
 
-def build(outdir, execution_verified=False):
+def _write_data(outdir, data, cands):
+    """Optional genuine-candle data set for the CSV backtest route. Never generated or filled in here: it is only written from candles the caller supplies."""
+    if not data:
+        return []
+    from . import ctrader_data as cd
+    os.makedirs(os.path.join(outdir, "data"), exist_ok=True)
+    candles = data["candles"]
+    prov = cd.provenance(candles, symbol=data["symbol"], provider=data["provider"], tf=data.get("tf", 300), source=data["source"], queried_at=data["queried_at"])
+    files = {"data/step_index_m5_quorum.csv": cd.quorum_csv(candles), "data/step_index_m1format_carrier.csv": cd.carrier_csv(candles),
+             "data/PROVENANCE.json": json.dumps(prov, indent=2) + "\n"}
+    for c in cands:
+        files[f"data/expected_signals_{c.template}.csv"] = cd.expected_signals_csv(candles, c, WARMUP_BARS)
+    for n, text in files.items():
+        with open(os.path.join(outdir, n), "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+    dump = ex.bar_dump_cbot()
+    if not ex.has_no_order_calls(dump):
+        raise RuntimeError("bar dump contains order calls")
+    with open(os.path.join(outdir, "QuorumBarDump.cs"), "w", encoding="utf-8") as f:
+        f.write(dump)
+    return list(files) + ["QuorumBarDump.cs"]
+
+
+def build(outdir, execution_verified=False, data=None):
     os.makedirs(outdir, exist_ok=True)
     cands, seen = [], set()
     for c in sd.pool():
@@ -134,24 +110,27 @@ def build(outdir, execution_verified=False):
     meta = [{"template": c.template, "params": list(c.params), "sl": c.sl, "rr": c.rr, "floor": c.floor} for c in cands]
     open(os.path.join(outdir, "candidates.json"), "w").write(json.dumps(meta, indent=2))
     open(os.path.join(outdir, "step_signals.py"), "w").write(open(REFERENCE_FILE, encoding="utf-8").read())
-    open(os.path.join(outdir, "compare_signals.py"), "w").write(COMPARE)
+    for name in ("compare_signals.py", "compare_bars.py"):
+        with open(os.path.join(ASSETS, name), encoding="utf-8") as src, open(os.path.join(outdir, name), "w", encoding="utf-8") as dst:
+            dst.write(src.read())
     open(os.path.join(outdir, "QuorumParity.csproj"), "w").write(CSPROJ)
     open(os.path.join(outdir, "README.md"), "w").write(README)
-    names = files + ["candidates.json", "step_signals.py", "compare_signals.py", "QuorumParity.csproj", "README.md"]
+    names = files + ["candidates.json", "step_signals.py", "compare_signals.py", "compare_bars.py", "QuorumParity.csproj", "README.md"]
+    names += _write_data(outdir, data, cands)
     import hashlib
     sums = "".join(f"{hashlib.sha256(open(os.path.join(outdir, n), 'rb').read()).hexdigest()}  {n}\n" for n in sorted(names))
     open(os.path.join(outdir, "SHA256SUMS.txt"), "w").write(sums)
     return names + ["SHA256SUMS.txt"]
 
 
-def build_zip(zip_path, execution_verified=False):
+def build_zip(zip_path, execution_verified=False, data=None):
     """Deterministic ZIP of the package (fixed timestamps, sorted names) so the same code always yields the same bytes."""
     import tempfile, zipfile
     with tempfile.TemporaryDirectory() as d:
-        names = sorted(build(d, execution_verified))
+        names = sorted(build(d, execution_verified, data))
         with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
             for n in names:
-                zi = zipfile.ZipInfo("quorum_ctrader_parity/" + n, date_time=(2026, 12, 9, 0, 0, 0))
+                zi = zipfile.ZipInfo("quorum_ctrader_parity/" + n.replace(os.sep, "/"), date_time=(2026, 12, 9, 0, 0, 0))
                 zi.compress_type = zipfile.ZIP_DEFLATED
                 z.writestr(zi, open(os.path.join(d, n), "rb").read())
     return zip_path
