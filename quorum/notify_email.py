@@ -21,7 +21,8 @@ MAX_PER_RUN = 10          # bounded work per call
 SUBJECTS = {"TEST_NOTIFICATION": "[Quorum TEST] notification delivery check",
             "VERIFIED_RESEARCH_DISCOVERY": "[Quorum] research discovery (advisory, paper only)",
             "DEMO_REVIEW_ELIGIBLE": "[Quorum] candidate eligible for demo review (advisory)",
-            "CRITICAL_RESEARCH_BLOCKER": "[Quorum] research blocker needs attention"}
+            "CRITICAL_RESEARCH_BLOCKER": "[Quorum] research blocker needs attention",
+            "DAILY_RESEARCH_REPORT": "[Quorum] daily research report"}
 
 
 def config(env):
@@ -35,10 +36,16 @@ def config(env):
 def compose(row, cfg):
     p = json.loads(row["payload_json"])
     msg = EmailMessage()
-    msg["Subject"] = SUBJECTS.get(row["kind"], "[Quorum] notification")
+    subject = SUBJECTS.get(row["kind"], "[Quorum] notification")
+    if row["kind"] == "DAILY_RESEARCH_REPORT" and str(p.get("evidence_ref", "")).startswith("daily_report:"):
+        subject += " " + p["evidence_ref"].split(":", 1)[1]
+    msg["Subject"] = subject
     msg["From"], msg["To"] = cfg["from"], cfg["to"]
     msg["X-Quorum-Outbox-Id"] = row["outbox_id"]            # lets a duplicate be recognised in the mailbox
     test = row["kind"] == "TEST_NOTIFICATION"
+    if row["kind"] == "DAILY_RESEARCH_REPORT":
+        msg.set_content(str(p.get("message", "")) + "\n\nOrders: DISABLED. Independent Quorum research, advisory only. This is not a trading instruction.")
+        return msg
     body = (["*** TEST NOTIFICATION - NOT A STRATEGY DISCOVERY ***", ""] if test else []) + [str(p.get("message", "")), "",
             f"Evidence: {p.get('evidence_ref', 'n/a')}", f"Artifact: {p.get('artifact_id', 'n/a')}",
             "Orders: DISABLED. Independent Quorum research, advisory only. This is not a trading instruction."]

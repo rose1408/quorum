@@ -76,15 +76,22 @@ export async function run({query,now=Math.floor(Date.now()/1000),request=derivRe
 
 // Long-running mode for GitHub Actions: GitHub's own scheduler proved unreliable for this repository, so one job
 // keeps collecting every 5 minutes (and the news calendar every 15) for a bounded time, then the workflow starts the next job.
+// A rate-limit answer (HTTP 429 at the socket upgrade, or a RateLimit error code) widens the wait before the next request:
+// 5, 10, 20, 40 then 60 minutes at most, and any success resets it. Other failures keep the normal 5-minute cadence.
+// The WebSocket client exposes no response headers, so a Retry-After value cannot be read; the bounded backoff is the substitute.
+export const isRateLimited=text=>/(^|[^0-9])429([^0-9]|$)|rate.?limit|too.?many/i.test(String(text??""));
+export const backoffSeconds=fails=>fails>0?Math.min(300*2**(fails-1),3600):0;
+
 export async function loop({query,minutes,now=()=>Math.floor(Date.now()/1000),sleep=ms=>new Promise(r=>setTimeout(r,ms)),request,newsRun=null,log=console.log}){
-  const deadline=now()+minutes*60;let n=0;
+  const deadline=now()+minutes*60;let n=0,limited=0;
   for(;;){
     const t=now();
-    try{log(JSON.stringify({t,deriv:await run({query,now:t,...(request?{request}:{})})}));}catch(e){log(JSON.stringify({t,deriv_error:String(e?.message??"").replace(/[^A-Za-z0-9_ ]/g,"").slice(0,60),...(e?.detail?{detail:e.detail}:{})}));}
+    try{const r=await run({query,now:t,...(request?{request}:{})});log(JSON.stringify({t,deriv:r}));limited=r?.ok===false&&isRateLimited(r.status)?limited+1:0;}
+    catch(e){log(JSON.stringify({t,deriv_error:String(e?.message??"").replace(/[^A-Za-z0-9_ ]/g,"").slice(0,60),...(e?.detail?{detail:e.detail}:{})}));limited=isRateLimited(e?.message)?limited+1:0;}
     if(newsRun&&n%3===0){try{log(JSON.stringify({t,news:await newsRun({query,now:t})}));}catch(e){log(JSON.stringify({t,news_error:String(e?.message??"").replace(/[^A-Za-z0-9_ ]/g,"").slice(0,60)}));}}
     n++;
     await flushUsage(query,"github-deriv",now());
-    const next=(Math.floor(now()/300)+1)*300+25; // 25 s after the bar closes so the provider has published it
+    const next=(Math.floor((now()+backoffSeconds(limited))/300)+1)*300+25; // 25 s after a bar closes so the provider has published it; later after rate limits
     if(next+300>deadline)return n;
     await sleep((next-now())*1000);
   }

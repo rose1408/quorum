@@ -267,3 +267,13 @@ test("upload form offers a timeframe and sends it",()=>{
   assert.match(LAB_PAGE,/<select id="utf"[^>]*><option value="M5">M5<\/option><option value="M15">M15/);
   assert.match(LAB_PAGE,/symbol:\$\("sym"\)\.value,timeframe:\$\("utf"\)\.value/);
 });
+
+test("the cached overview is never served to an unauthenticated caller or to the automation token",async()=>{
+  const db=d1();db.exec(schema());
+  const warm=await ask(db,"/api/lab/overview?fresh=1");assert.equal(warm.status,200);       // owner warms the memo
+  const anon=await ask(db,"/api/lab/overview",{auth:deny});
+  assert.equal(anon.status,403);assert.deepEqual(await anon.json(),{error:"OWNER_AUTH_REQUIRED"});
+  const bot=await ask(db,"/api/lab/overview",{auth:deny,automation:async()=>true});          // the automation token is valid only for its own three paths
+  assert.equal(bot.status,403);
+  const own=await ask(db,"/api/lab/overview");assert.equal(own.status,200);                   // the owner still gets the memo
+});

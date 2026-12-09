@@ -99,7 +99,7 @@ class Imports(unittest.TestCase):
         self.assertEqual((m["symbol"], m["provider"]), ("FIXTURE_GOLD", "FIXTURE_MT5_EXPORT_BID"))
         from quorum.lab_runner import TARGETS
         self.assertNotIn(m["symbol"], [t[0] for t in TARGETS])
-        self.assertEqual(d1.query("SELECT COUNT(*) n FROM lab_outbox")[0]["n"], 0)
+        self.assertEqual(d1.query("SELECT COUNT(*) n FROM lab_outbox WHERE kind<>'DAILY_RESEARCH_REPORT'")[0]["n"], 0)
 
     def test_corrupt_piece_and_wrong_declared_hash_are_rejected_and_kept(self):
         d1, clk, r = make()

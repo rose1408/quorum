@@ -19,3 +19,13 @@ Revoke by deleting the app password; delivery then fails closed (rows retry, the
 
 ## Not verified yet
 No test email has been sent: the secrets do not exist and the runner cannot reach D1 until the daily quota resets. Unit tests use a fake sender.
+
+## Daily research report (DAILY_RESEARCH_REPORT)
+Owner-approved 2026-12-09. A separate outbox kind, sent through the same Gmail SMTP path, retry limits and idempotency as every other
+notification. Due 08:00 Philippine time (00:00 UTC); the first hourly ALERT_CHECK on or after that moment queues it, and the dedupe key is the
+date so a restart or second runner cannot create a second one. It is sent every day, including days with no research and no qualified
+strategy. Sections: market data and qualification, research (rounds, experiments, stages, rejections), prospective paper testing,
+infrastructure (heartbeats, collector errors, Quorum's own D1 rows with the shared-allowance caveat, notifications), and outstanding
+blockers derived only from stored facts (an unreadable fact is reported as unavailable, never as zero). It contains no secrets,
+addresses, source code or settings. Discovery alerts remain separate and require every demo-eligibility gate. The ChatGPT automations are
+not disabled by this change.
