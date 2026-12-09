@@ -230,3 +230,6 @@ Blocked on owner: Access service token and `QUORUM_AUTOMATION_CLIENT_ID`; which 
 Runner now has bounded backoff and a scheduled drain mode; qualify() can read imported datasets (still gated by assess()); upload accepts an optional timeframe
 (Worker deploy pending); email delivery implemented but disabled until the owner adds GitHub secrets. See docs/D1_RESOURCE_AND_RUNNER.md and docs/EMAIL_NOTIFICATIONS.md.
 Next after 00:00 UTC Dec 9: bounded D1 verification (collector freshness, runner recovery, upload bd2f082b validation, read reconciliation), then Worker deploy.
+
+## 2026-12-09
+Runner is self-restarting again with 10-minute idle checks (drain mode was cron-dependent and failed). The Dec 8 query step is attributed to open dashboards; polling is now 5 minutes, paused when hidden, with a 60 s server memo. Upload has a timeframe selector. Test email is SMTP-accepted; receipt needs owner confirmation. No dataset has 1,000 qualified bars yet.

@@ -171,3 +171,17 @@ Engineering completion is NOT declared: D1 is unreadable until 00:00 UTC Dec 9, 
 | Final deploy | PR #23 merge da4152f; bundle sha256 4f16b4704f5f... (323,137 bytes) verified equal to main; version a0ab796c / deployment c29ebb12; 4 bindings preserved |
 | Live check | Section renders; button inside it; status shows UNKNOWN until the runner reports (D1 quota still exhausted, so overview reads return empty and the runner line shows NEVER_STARTED until reset) |
 | Not verified | An actual test email: secrets not yet set, D1 writes blocked until 00:00 UTC Dec 9. Rollback target for this version: 68a5a9cb |
+
+## Update 2026-12-09 (12:00-14:00 Manila)
+| Item | State | Evidence |
+|---|---|---|
+| Runner stale heartbeat | Root cause found and fixed | Scheduled drain mode (PR #21) depended on GitHub cron; no run 00:32-04:06 UTC; finished run left STOPPED heartbeat that the dashboard treats as unhealthy. PR #26 restores a self-restarting runner (10-minute idle checks, quota and error backoff). Verified live: RUNNING, heartbeat under 10 min |
+| Test notification | SMTP-accepted, mailbox receipt unconfirmed | Outbox row TEST_NOTIFICATION created 03:55 UTC, DELIVERED 04:06 UTC, attempts 1, no error. Only the owner can confirm it arrived. No duplicate test created |
+| +1,000 queries/h step (Dec 8 01:00 UTC) | Attributed (supported by evidence) | No-runner baseline on Dec 9: 1,755-1,901 queries and 57-66k rows/h; Dec 8: 2,995-3,315 and 139-192k; `worker-http` reads 0 (Dec 6-7), 279,718 (Dec 8), 10,389 (Dec 9). Cause: open dashboards refreshing the 13-query overview every 60 s. Fix PR #26: 5-min polling, paused when hidden, 60 s Worker memo. Worker version c372f17d / deployment 148a147d; bookmark 0000005b-000007a4-0000513c-0d673baee74d20e6bad99ee8e3d9d8f8 |
+| Upload timeframe selector | Deployed | PR #27, version 447d798e / deployment 7b297000; options M5, M15, M1; rollback c372f17d |
+| Collector recovery after quota | Verified | XAUUSD and BTCUSD M5 candles complete (12 per hour) for Dec 8 03:00-23:59 UTC; the only gap is XAUUSD 22:00 UTC (daily break); nothing invented |
+| Premium Fusion intended binding | Open (owner action) | Registered XAUUSD/BIQUOTE_AGGREGATE/M5 (artifact 6f5a1eeb...). Intended M15: re-upload the same file with the new selector set to M15 (new artifact id because the timeframe is part of identity). tick size, tick value and point value still missing |
+| Dataset qualification | Not met | Latest quality bucket: qualified bars XAUUSD 612, US30 82, BTCUSD 849 (minimum 1,000 for a research round). No M15 quality row yet. Owner CSV datasets stay unqualified (no provenance) |
+| Baseline research, challengers, paper testing | Not started: prerequisites unmet | Waiting on qualified bars (BTCUSD and XAUUSD M5 may reach 1,000 within about 1-2 days of clean data) and on owner metadata for Premium Fusion |
+| Discovery alerts and daily report | Policy verified by tests, delivery unverified | Alerts need an evidence reference, dedupe and cooldown (6 h discovery, 24 h demo review); tests are labelled TEST. The daily report is a read endpoint for the ChatGPT automation; the email path does not send it |
+Engineering completion is not declared: weekend-closure and Friday-close checks, qualified-data research, and the owner items remain.
