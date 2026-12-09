@@ -149,3 +149,29 @@ def export_for_survivor(candidate, report, execution_verified=False):
     if bad:
         return {"status": "GENERATION_FAILED", "problems": bad}
     return out
+
+
+def bar_dump_cbot(cls="QuorumBarDump"):
+    """Logs every closed bar the cBot sees so the owner can check that cTrader built the same candles Quorum supplied. It contains no order calls at all."""
+    return (_HEADER.format(status=STATUS, label="bar dump (no strategy)", h="n/a") + f"""using System;
+using System.Globalization;
+using cAlgo.API;
+
+namespace Quorum
+{{
+    [Robot(TimeZone = TimeZones.UTC, AccessRights = AccessRights.None)]
+    public class {cls} : Robot
+    {{
+        protected override void OnBar()
+        {{
+            string t = Bars.OpenTimes.Last(1).ToString("yyyy-MM-ddTHH:mm:ssZ");
+            Print("BAR " + t + " " + Bars.OpenPrices.Last(1).ToString(CultureInfo.InvariantCulture) + " " + Bars.HighPrices.Last(1).ToString(CultureInfo.InvariantCulture)
+                  + " " + Bars.LowPrices.Last(1).ToString(CultureInfo.InvariantCulture) + " " + Bars.ClosePrices.Last(1).ToString(CultureInfo.InvariantCulture));
+        }}
+    }}
+}}
+""")
+
+
+def has_no_order_calls(text):
+    return not any(w in text for w in ("ExecuteMarketOrder", "PlaceLimitOrder", "PlaceStopOrder", "ModifyPosition", "ClosePosition", "ExecuteMarketRangeOrder"))

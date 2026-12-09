@@ -257,3 +257,14 @@ Engineering completion is not declared: runner restart cycles, a full-day reconc
 | Spent holdout and Step Index rejected result | Strategy | Preserved; next look needs 200 fresh bars |
 | Second live daily report, full-day D1 reconciliation (UTC Dec 9), Dec 11-14 Friday-close/weekend/reopening | Operational | Open: need genuine time to pass; scheduled |
 | Step Index execution verification, Premium Fusion M15 and metadata | Strategy/Operational | Open external owner blockers |
+
+## Dec 9 night: cTrader owner confirmation and CSV parity route
+| Item | Level | Status |
+|---|---|---|
+| Five QuorumParity cBots compile in Deriv cTrader | Operational | OWNER-CONFIRMED (Dec 9, 19:44 Manila), ExecuteOrders=False |
+| QuorumBarDump cBot compile | Operational | Not yet compiled |
+| Step Index server backtest | Operational | Fails on broker history (not a Quorum defect) |
+| CSV carrier data package with genuine bars and reference signals | Engineering | Delivered; see docs/CTRADER_CSV_PARITY.md |
+| Carrier bar check (cTrader-built bars equal input) | Operational | PENDING |
+| Signal parity | Operational | PENDING |
+| Broker-feed identity | Operational | UNVERIFIED |

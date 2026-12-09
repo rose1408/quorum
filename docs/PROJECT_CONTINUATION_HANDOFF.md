@@ -129,3 +129,5 @@ Code: quorum/step_index_spec.py, quorum/step_discovery.py, runner h_discovery. O
 - Compile and parity package: `python -m quorum.ctrader_package OUTDIR`. Record a result only after it compiles and passes in a real cTrader environment.
 - Owner actions: enable branch protection on main if wanted; verify the five Step Index items (record via `step_index_spec.record_verification` with a source); register Premium Fusion M15; supply MT5 tick metadata.
 - Next observations: Dec 10 report (first cycle after 00:00Z), Dec 10 full-day D1 query (reminder trig_015GQALAL75CNRSZXWqFCjVA), Dec 11-13 Friday close and weekend (trig_01WiCWTMSfgrDK9MyqD6xaqP).
+
+- cTrader: compile OWNER-CONFIRMED for the five parity cBots. Next: owner runs QuorumBarDump on the carrier CSV, sends the log; run `compare_bars.py` then `compare_signals.py`. Record parity only on a passing result. Feed identity stays UNVERIFIED. See docs/CTRADER_CSV_PARITY.md.

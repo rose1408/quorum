@@ -60,3 +60,6 @@ Existing unit tests already cover lease expiry recovery, stale-owner rejection, 
 
 ### Owner-ready ZIP
 `python -m quorum.ctrader_package quorum_ctrader_parity.zip` produces a deterministic ZIP (five demo-only cBots with order placement compiled out, comparison tool, step-by-step README, SHA-256 checksums). Delivered to the owner as `quorum_ctrader_parity.zip`. Still UNVERIFIED until compiled and compared in cTrader.
+
+## 7a. cTrader owner confirmation and CSV route
+All five cBots compiled in the owner's cTrader (owner-confirmed). Server backtest of Step Index failed on broker history. The package now carries genuine Quorum M5 candles in an M1-format carrier CSV, reference signals and a mandatory bar check. Signal parity PENDING; feed identity UNVERIFIED. See docs/CTRADER_CSV_PARITY.md.

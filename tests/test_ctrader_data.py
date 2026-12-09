@@ -1,0 +1,153 @@
+import csv, datetime, importlib.util, io, json, os, tempfile, unittest, zipfile
+from types import SimpleNamespace as C
+
+from quorum import ctrader_data as cd, ctrader_export as ex, ctrader_package as pk, step_discovery as sd
+from tests.test_step_discovery import series
+
+
+def load(path, name):
+    spec = importlib.util.spec_from_file_location(name, path)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def data_for(cs):
+    return {"candles": cs, "symbol": "STEP_INDEX", "provider": "DERIV_PUBLIC", "source": "unit-test synthetic", "queried_at": "2026-12-09T00:00:00Z"}
+
+
+class DataPrep(unittest.TestCase):
+    def test_carrier_rows_follow_the_documented_m1_layout_and_carry_the_candle_unchanged(self):
+        cs = series(2, n=50)
+        rows = cd.carrier_csv(cs).splitlines()
+        self.assertEqual(len(rows), 50)                                  # one row per M5 candle: nothing invented for the other minutes
+        d, t, o, h, l, c, v = rows[3].split(",")
+        when = datetime.datetime.fromtimestamp(cs[3].ts, datetime.timezone.utc)
+        self.assertEqual((d, t, v), (when.strftime("%Y.%m.%d"), when.strftime("%H:%M"), "0"))
+        self.assertEqual((float(o), float(h), float(l), float(c)), (cs[3].open, cs[3].high, cs[3].low, cs[3].close))
+        self.assertNotIn("time", rows[0].lower())                        # no header row in cTrader's sample layout
+
+    def test_quorum_csv_round_trips_exactly(self):
+        cs = series(3, n=40)
+        got = list(csv.DictReader(io.StringIO(cd.quorum_csv(cs))))
+        self.assertEqual(len(got), 40)
+        for r, c in zip(got, cs):
+            self.assertEqual((float(r["open"]), float(r["high"]), float(r["low"]), float(r["close"])), (c.open, c.high, c.low, c.close))
+            self.assertEqual(r["time"], cd.iso(c.ts))
+
+    def test_gaps_are_reported_never_filled_and_bad_input_is_refused(self):
+        cs = series(4, n=30)
+        gappy = cs[:10] + cs[13:]
+        self.assertEqual(cd.validate(gappy), [(gappy[9].ts + 300, 3)])      # three candles are missing and stay missing
+        self.assertEqual(len(cd.carrier_csv(gappy).splitlines()), len(gappy))      # no interpolated rows
+        with self.assertRaises(ValueError):
+            cd.validate(list(reversed(cs)))
+        with self.assertRaises(ValueError):
+            cd.validate([C(ts=cs[0].ts + 1, open=1, high=2, low=0.5, close=1)])
+        with self.assertRaises(ValueError):
+            cd.validate([C(ts=cs[0].ts, open=1, high=0.9, low=0.5, close=1)])
+        with self.assertRaises(ValueError):
+            cd.validate([])
+
+    def test_digest_is_stable_and_sensitive(self):
+        cs = series(5, n=20)
+        self.assertEqual(cd.digest(cs), cd.digest(list(cs)))
+        cs2 = list(cs)
+        cs2[7] = C(ts=cs[7].ts, open=cs[7].open, high=cs[7].high, low=cs[7].low, close=round(cs[7].close + 0.1, 1))
+        self.assertNotEqual(cd.digest(cs), cd.digest(cs2))
+
+    def test_provenance_keeps_provider_and_separates_parity_from_feed_identity(self):
+        cs = series(6, n=300)
+        p = cd.provenance(cs, symbol="STEP_INDEX", provider="DERIV_PUBLIC", tf=300, source="x", queried_at="t")
+        self.assertEqual((p["provider"], p["bars"], p["interpolated_bars"], p["fabricated_bars"]), ("DERIV_PUBLIC", 300, 0, 0))
+        self.assertTrue(p["claims"]["signal_parity"].startswith("PENDING"))
+        self.assertTrue(p["claims"]["broker_feed_identity"].startswith("UNVERIFIED"))
+        self.assertIn("NOT GENUINE M1", p["carrier_note"])
+
+    def test_expected_signals_come_from_the_same_candles_and_mark_warmup(self):
+        cs = series(7, n=900)
+        c = [x for x in sd.pool() if x.template == "momentum"][0]
+        rows = list(csv.DictReader(io.StringIO(cd.expected_signals_csv(cs, c, 200))))
+        self.assertTrue(rows)
+        self.assertEqual(len(rows), len(__import__("quorum.step_signals", fromlist=["x"]).signals(cs, c)))
+        self.assertTrue({r["counted"] for r in rows} <= {"yes", "warmup"})
+        self.assertIn("yes", {r["counted"] for r in rows})
+
+
+class BarDump(unittest.TestCase):
+    def test_bar_dump_cbot_has_no_order_calls_and_logs_the_documented_format(self):
+        code = ex.bar_dump_cbot()
+        self.assertTrue(ex.has_no_order_calls(code))
+        self.assertIn('Print("BAR "', code)
+        self.assertEqual(code.count("{"), code.count("}"))
+        self.assertFalse(ex.has_no_order_calls(ex.cbot(sd.pool()[0], True)))        # the checker can tell an ordering build apart
+
+    def test_compare_bars_identical_shifted_partial_and_empty(self):
+        with tempfile.TemporaryDirectory() as d:
+            pk.build(d)
+            cb = load(os.path.join(d, "compare_bars.py"), "cb")
+            cs = series(8, n=400)
+            ref = {cd.iso(c.ts): (c.open, c.high, c.low, c.close) for c in cs}
+            self.assertEqual(cb.compare(ref, dict(ref))["verdict"], "IDENTICAL")
+            shifted = {cb.shift(t, -180): v for t, v in ref.items()}                # cTrader times 3 hours ahead
+            r = cb.compare(ref, shifted)
+            self.assertEqual((r["verdict"], r["offset_minutes"]), ("SHIFTED", 180))      # positive = cTrader times are that many minutes AHEAD of Quorum
+            bad = dict(ref)
+            for t in list(bad)[:150]:
+                o, h, l, c = bad[t]
+                bad[t] = (o, h, l, c + 0.5)
+            self.assertEqual(cb.compare(ref, bad)["verdict"], "MISMATCH")
+            self.assertEqual(cb.compare(ref, {})["verdict"], "MISMATCH")
+            self.assertEqual(cb.compare(ref, {t: ref[t] for t in list(ref)[:-1]})["verdict"], "PARTIAL")
+
+
+class PackageWithData(unittest.TestCase):
+    def test_zip_carries_data_provenance_and_no_order_capable_dump_and_is_deterministic(self):
+        cs = series(9, n=700)
+        with tempfile.TemporaryDirectory() as d:
+            a, b = os.path.join(d, "a.zip"), os.path.join(d, "b.zip")
+            pk.build_zip(a, data=data_for(cs))
+            pk.build_zip(b, data=data_for(cs))
+            with open(a, "rb") as fa, open(b, "rb") as fb:
+                self.assertEqual(fa.read(), fb.read())
+            with zipfile.ZipFile(a) as z:
+                names = {n.split("/", 1)[1]: z.read(n) for n in z.namelist()}
+            for f in ("data/step_index_m5_quorum.csv", "data/step_index_m1format_carrier.csv", "data/PROVENANCE.json", "QuorumBarDump.cs", "compare_bars.py"):
+                self.assertIn(f, names)
+            self.assertEqual(len([n for n in names if n.startswith("data/expected_signals_")]), 5)
+            self.assertTrue(ex.has_no_order_calls(names["QuorumBarDump.cs"].decode()))
+            prov = json.loads(names["data/PROVENANCE.json"])
+            self.assertEqual(prov["sha256_of_ohlc_rows"], cd.digest(cs))
+            readme = names["README.md"].decode()
+            for w in ("CARRIER", "NOT GENUINE M1", "SIGNAL PARITY", "BROKER-FEED IDENTITY", "compare_bars.py", "owner-confirmed"):
+                self.assertIn(w, readme)
+
+    def test_signal_comparison_on_identical_candles_passes_and_a_wrong_log_fails(self):
+        cs = series(10, n=900)
+        with tempfile.TemporaryDirectory() as d:
+            pk.build(d, data=data_for(cs))
+            cmp_ = load(os.path.join(d, "compare_signals.py"), "cmp2")
+            hist = cmp_.load_history(os.path.join(d, "data", "step_index_m5_quorum.csv"))
+            self.assertEqual(len(hist), 900)
+            cand = C(template="ema_cross", params=(8, 21), sl=2, rr=1)
+            ref = cmp_.reference(hist, cand)
+            self.assertTrue(ref)
+            log = os.path.join(d, "log.txt")
+            with open(log, "w") as f:
+                for t, side in sorted(ref):
+                    f.write(f"12:00:00.000 | SIGNAL {t} {side} slPips=10 tpPips=20\n")
+            self.assertEqual(cmp_.compare(ref, cmp_.from_log(log), hist)["verdict"], "PASS")
+            with open(log, "w") as f:                                             # same signals logged 5 hours late: fails unless the declared offset is given
+                for t, side in sorted(ref):
+                    f.write(f"x | SIGNAL {cmp_._shift(t, -300)} {side}\n")
+            self.assertEqual(cmp_.compare(ref, cmp_.from_log(log), hist)["verdict"], "FAIL")
+            self.assertEqual(cmp_.compare(ref, cmp_.from_log(log, 300), hist)["verdict"], "PASS")
+
+    def test_no_data_means_no_data_files(self):
+        with tempfile.TemporaryDirectory() as d:
+            files = pk.build(d)
+            self.assertFalse([f for f in files if f.startswith("data/")])
+
+
+if __name__ == "__main__":
+    unittest.main()
