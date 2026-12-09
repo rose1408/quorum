@@ -121,3 +121,17 @@ def execution_status(backend, symbol=SYMBOL):
     have = {r["field"] for r in rows}
     missing = [f for f in REQUIRED_VERIFICATIONS if f not in have]
     return {"verified": not missing, "provisional": bool(missing), "missing": missing}
+
+
+def record_verification(backend, field, value, source, now, *, recorded_by):
+    """Append a VERIFIED row for one required item. Needs a named source and a named recorder; nothing is inferred or auto-verified."""
+    if field not in REQUIRED_VERIFICATIONS:
+        raise ValueError(f"unknown verification item: {field}")
+    if not str(source).strip() or not str(recorded_by).strip():
+        raise ValueError("a verification needs a source and a recorder")
+    for sql in SCHEMA:
+        backend.query(sql)
+    eid = hashlib.sha256(f"{SYMBOL}|{field}|{json.dumps(value)}|VERIFIED|{source}|{now}".encode()).hexdigest()[:24]
+    backend.query("INSERT INTO lab_instrument_evidence VALUES (?,?,?,?,?,?,?,?,?,?)",
+                  [eid, SYMBOL, field, json.dumps(value), "VERIFIED", str(source), None, "owner/operator supplied verification", int(now), str(recorded_by)])
+    return eid

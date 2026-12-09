@@ -213,3 +213,14 @@ Engineering completion is not declared: runner restart cycles, a full-day reconc
 | Account specs, volume step, swap basis/timezone, spread distribution, feed identity, margin figure | Operational | UNVERIFIED, owner input needed |
 | Supervised demo eligibility for Step Index | Strategy | Not granted |
 | cTrader C# export | Engineering | Not generated |
+
+## Dec 9 late afternoon: workstreams A-F
+
+| Item | Level | State |
+|---|---|---|
+| A. Step Index qualification | Engineering | 3,809 contiguous, grid-aligned, clean M5 bars in D1. No quality report row yet because the runner has not run the new code. Qualification result is pending, not assumed. |
+| B. Discovery on four markets | Engineering | Scheduled daily. No real round has run because no market has 1,000 qualified bars except possibly Step Index (pending qualification). |
+| C. Execution model | Engineering | Done. Volume step, swap basis/timezone, account specs, spread distribution, feed identity remain owner-verification items. |
+| D. cTrader C# export | Engineering | cBot generator done, UNCOMPILED_UNVERIFIED. Needs compile and parity check on a machine with cTrader. |
+| E. CI / release | Engineering | PR checks green; production runner activation pending the queued run. |
+| F. Operational acceptance | Operational | Open: first live daily report, restart cycles, Friday-close checks. |
