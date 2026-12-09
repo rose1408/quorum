@@ -69,7 +69,7 @@ namespace Quorum
 """)
 
 
-def cbot(c):
+def cbot(c, execution_verified=False, cls="QuorumCandidate"):
     pre, lo, sh = _pre_long_short(c)
     return (_HEADER.format(status=STATUS, label=c.label, h=_h(c)) + f"""using System;
 using cAlgo.API;
@@ -78,7 +78,7 @@ using cAlgo.API.Indicators;
 namespace Quorum
 {{
     [Robot(TimeZone = TimeZones.UTC, AccessRights = AccessRights.None)]
-    public class QuorumCandidate : Robot
+    public class {cls} : Robot
     {{
         [Parameter("Execute orders (demo only)", DefaultValue = false)] public bool ExecuteOrders {{ get; set; }}
         [Parameter("Volume (lots)", DefaultValue = 0.1, MinValue = 0.1)] public double Lots {{ get; set; }}
@@ -86,6 +86,8 @@ namespace Quorum
         private const double Sl = {c.sl};
         private const double Rr = {c.rr};
         private const double MinStopPips = {spec.MIN_STOP_PIPS};
+        // Compile-time gate. False until the owner's instrument/execution verifications are recorded; the ExecuteOrders parameter cannot override it.
+        private const bool ExecutionVerifiedBuild = {'true' if execution_verified else 'false'};
 
         protected override void OnStart()
         {{
@@ -104,7 +106,8 @@ namespace Quorum
             double slPips = Math.Max(Atr() * Sl / Symbol.PipSize, MinStopPips);
             double tpPips = Math.Max(slPips * Rr, MinStopPips);
             var side = longSig ? TradeType.Buy : TradeType.Sell;
-            Print("SIGNAL " + side + " slPips=" + slPips + " tpPips=" + tpPips);
+            Print("SIGNAL " + Bars.OpenTimes.Last(1).ToString("yyyy-MM-ddTHH:mm:ssZ") + " " + side + " slPips=" + slPips + " tpPips=" + tpPips);
+            if (!ExecutionVerifiedBuild) return;
             if (!ExecuteOrders) return;
             if (Account.IsLive) {{ Print("Refusing to trade a live account."); return; }}
             double volume = Symbol.NormalizeVolumeInUnits(Symbol.QuantityToVolumeInUnits(Lots), RoundingMode.Down);
@@ -128,16 +131,20 @@ def structural_check(text):
         problems.append("order execution must default to false")
     if "ExecuteMarketOrder" in text and "Account.IsLive" not in text:
         problems.append("no live-account refusal")
+    if "ExecuteMarketOrder" in text and "ExecutionVerifiedBuild" not in text:
+        problems.append("no compile-time verification gate")
+    if "ExecuteMarketOrder" in text and "if (!ExecutionVerifiedBuild) return;" not in text:
+        problems.append("verification gate is not enforced before orders")
     if "ExecuteMarketOrder" in text and "MinStopPips" not in text:
         problems.append("no minimum stop floor")
     return problems
 
 
-def export_for_survivor(candidate, report):
+def export_for_survivor(candidate, report, execution_verified=False):
     """Only a candidate that passed the research gates is exported. Returns None otherwise."""
     if report.get("status") != "PASSED_RESEARCH_GATES":
         return None
-    out = {"status": STATUS, "cbot_cs": cbot(candidate), "note": "cBot in signal-log mode (ExecuteOrders=false) stands in for an indicator; a drawing indicator is not generated."}
+    out = {"status": STATUS, "cbot_cs": cbot(candidate, execution_verified), "orders_compiled_in": bool(execution_verified), "note": "cBot in signal-log mode (ExecuteOrders=false) stands in for an indicator; a drawing indicator is not generated."}
     bad = structural_check(out["cbot_cs"])
     if bad:
         return {"status": "GENERATION_FAILED", "problems": bad}

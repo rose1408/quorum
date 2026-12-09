@@ -525,3 +525,28 @@ class StepIndexDiscoveryRunner(unittest.TestCase):
         self.assertEqual(len(rows), 4)
         self.assertEqual({r["status"] for r in rows}, {"DONE"})
         self.assertEqual(d1.query("SELECT COUNT(*) n FROM lab_outbox WHERE kind!='DAILY_RESEARCH_REPORT'")[0]["n"], 0)
+
+
+class ExecutionGateCannotBeBypassed(unittest.TestCase):
+    def _strategy(self, d1, aid="a1"):
+        d1.query("INSERT INTO lab_strategies VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", [aid, aid, None, "s.pine", "pine", "h", "src", "STEP_INDEX", "DERIV_PUBLIC", 300, 1, "owner"])
+
+    def test_step_index_discovery_and_demo_notices_are_blocked_until_every_item_is_verified(self):
+        from quorum import lab_outbox, step_index_spec as spec
+        d1, clk, r = make()
+        r.tick()
+        self._strategy(d1)
+        for kind in lab_outbox.GATED_KINDS:
+            self.assertEqual(lab_outbox.enqueue(d1, kind, artifact_id="a1", key="k", message="m", evidence_ref="e", now=clk.t), "BLOCKED_EXECUTION_UNVERIFIED")
+        self.assertEqual(d1.query("SELECT COUNT(*) n FROM lab_outbox WHERE kind IN ('VERIFIED_RESEARCH_DISCOVERY','DEMO_REVIEW_ELIGIBLE')")[0]["n"], 0)
+        for f in spec.REQUIRED_VERIFICATIONS[:-1]:
+            spec.record_verification(d1, f, "ok", "unit-test source", clk.t, recorded_by="test")
+        self.assertEqual(lab_outbox.enqueue(d1, "DEMO_REVIEW_ELIGIBLE", artifact_id="a1", key="k", message="m", evidence_ref="e", now=clk.t), "BLOCKED_EXECUTION_UNVERIFIED")
+        spec.record_verification(d1, spec.REQUIRED_VERIFICATIONS[-1], "ok", "unit-test source", clk.t, recorded_by="test")
+        self.assertEqual(lab_outbox.enqueue(d1, "DEMO_REVIEW_ELIGIBLE", artifact_id="a1", key="k", message="m", evidence_ref="e", now=clk.t), "QUEUED")
+
+    def test_other_markets_are_not_affected_by_the_step_index_gate(self):
+        from quorum import lab_outbox
+        d1, clk, r = make()
+        d1.query("INSERT INTO lab_strategies VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", ["x", "x", None, "s.pine", "pine", "h", "src", "BTCUSD", "BIQUOTE_AGGREGATE", 300, 1, "owner"])
+        self.assertEqual(lab_outbox.enqueue(d1, "DEMO_REVIEW_ELIGIBLE", artifact_id="x", key="k", message="m", evidence_ref="e", now=clk.t), "QUEUED")

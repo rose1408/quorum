@@ -1,0 +1,45 @@
+# Final release acceptance: evidence and open items (Dec 9, 2026)
+
+Only demonstrated evidence is recorded as complete. Independent Quorum research. Advisory and paper-only. Real trading and order placement stay disabled.
+
+## Verified complete
+
+- **First end-to-end daily research report delivery: VERIFIED COMPLETE.** Outbox row `DAILY_RESEARCH_REPORT` DELIVERED on attempt 1 (2026-12-09 09:07Z); owner confirmed receipt in Gmail on 2026-12-09 (owner statement, 17:23 PHT).
+
+## 1. CI check inventory (six checks became five)
+
+Cause: the sixth check is `Quorum cloud unit tests` (`cloud-tests.yml`, job `parser-tests`). It had a `paths: cloud/**` filter, so it only ran on PRs that touched `cloud/`. PR #29 touched three cloud files (six checks); PRs #30, #31, #32 and #33 touched none (five). No gate was removed or failing. Evidence: PR #29 changed cloud files, PR #30 did not, and the workflow file shows the filter.
+Fix: the path filter is removed, so the cloud tests run on every PR and push to main. Branch protection is not enabled on `main` (the API returns 404), so required checks are enforced by merge procedure, not by GitHub. Enabling protection is an owner repository setting and is listed as an owner action.
+
+## 5. Holdout discipline
+
+- A holdout that was looked at is spent. `rl_holdouts` records its end; the next discovery round may use those bars for training but needs at least 200 bars strictly after it, plus the 50-bar embargo. Otherwise the round returns `AWAITING_FRESH_HOLDOUT` and registers no candidate and opens no holdout.
+- The Step Index holdout opened on Dec 9 is spent, so the rejected result is preserved and cannot be retried against the same bars.
+- Multiplicity: the adjusted alpha is Sidak over all holdout looks recorded in the ledger (all markets, conservative). Candidates are registered once, so none is re-evaluated. The family is capped at 60.
+
+## 6. Null limitations
+
+- The original null ignores stops. A second, stop-aware null now applies each candidate's own stop and target (stop-first on ties). A candidate must beat both nulls at the adjusted alpha.
+- Both are timing nulls with a fixed side mix. Reports carry `null_limitations`. A small p-value is exploratory evidence on one window, not proof of an edge.
+
+## 7. cTrader compile and parity package
+
+`python -m quorum.ctrader_package OUTDIR` writes five cBot sources (one per template), an UNVERIFIED csproj, `candidates.json`, a standalone reference (`step_signals.py`), `compare_signals.py` and a README. The comparison runs on cTrader's own exported history, so no data injection is needed. C# compatibility remains UNVERIFIED until it compiles and passes in a real cTrader environment.
+Reference vs interpreter: on synthetic data every interpreter entry after the first 60 bars lands on a reference signal for all five templates. In the first bars of EMA(21) the interpreter had one entry the SMA-seeded reference does not; this is a warm-up difference, so parity is judged after warm-up.
+
+## 8. Gates cannot be bypassed
+
+- The generated cBot has a compile-time `ExecutionVerifiedBuild` constant, false unless every required Step Index verification exists. The Execute-orders parameter cannot override it, and the structural lint rejects any build lacking the gate. Builds for other markets are always compiled with orders out.
+- `lab_outbox.enqueue` refuses `VERIFIED_RESEARCH_DISCOVERY` and `DEMO_REVIEW_ELIGIBLE` for Step Index artifacts until all five items are VERIFIED (tested, including the one-short case).
+
+## 4. Recurring daily report
+
+Tested: exactly one report per UTC date across a week of hourly checks; fresh runner instances do not duplicate; failure backs off (5 min), delivers once, is idempotent, and a DEAD report is not silently re-sent. The next live observation is the Dec 10 report (first runner cycle after 00:00 UTC = 08:00 PHT).
+
+## 2. Production runner restarts (partial evidence, from D1 at 2026-12-09 ~09:20Z)
+
+Four distinct runner runs in the last 24 h (GitHub run ids 48196973599, 48225817869, 48226594977, 48267258529). Every job they leased is DONE (none pending or stuck). Maximum fence is 1 for every job, so no stale-lease takeover occurred and the fencing path was not exercised in production (it is covered by unit tests only). No duplicate (kind, idempotency key) pair exists in `lab_jobs`, including the four discovery rounds. Heartbeat `lab-runner` was 218 s old at the check (rule: under 900 s). One of the four runs lasted about 20 s because a newer dispatch cancelled it (concurrency group), which is a restart-by-supersession, not a crash. Crash recovery in production has not been observed.
+
+## Open (not demonstrated)
+
+2 (multiple production restart cycles), 3 (full UTC-day D1 measurement), 4 (second live daily delivery), 9 (data accumulation: no threshold changed), 10 (Dec 11-13 observations), 11 (Premium Fusion M15 registration and owner metadata).

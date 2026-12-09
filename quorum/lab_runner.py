@@ -300,9 +300,10 @@ class Runner:
         rep = discovery_round(ResearchLedger(conn), EvolutionStore(conn, baseline_markets=BASELINE_MARKETS), candles=candles, tf=p["tf"], symbol=p["symbol"],
                               provider=p["provider"], now=self.clock(), spread=spread, source_label="cloud-runner-discovery",
                               floor=step_index_spec.MIN_STOP_PRICE if p["symbol"] == "STEP_INDEX" else 0.0,
-                              unit=step_index_spec.PIP if p["symbol"] == "STEP_INDEX" else spread)
+                              unit=step_index_spec.PIP if p["symbol"] == "STEP_INDEX" else spread,
+                              execution_verified=bool(p["symbol"] == "STEP_INDEX" and step_index_spec.execution_status(self.backend)["verified"]))
         conn.commit()
-        keep = ("status", "reason", "candidates_tested", "rejected_on_training", "screened", "neighbours_positive", "random_entry_p", "alpha_adjusted", "holdout_looks", "classification", "execution")
+        keep = ("status", "reason", "candidates_tested", "rejected_on_training", "screened", "neighbours_positive", "random_entry_p", "alpha_adjusted", "holdout_looks", "classification", "execution", "random_entry_stop_aware_p", "fresh_bars", "needed", "last_spent_holdout_end")
         return {k: rep[k] for k in keep if k in rep}
 
     def h_round(self, job, conn):

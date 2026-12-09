@@ -68,3 +68,43 @@ class DailyReportTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RecurringDelivery(unittest.TestCase):
+    def test_one_report_per_day_across_a_week_and_never_before_the_day_begins(self):
+        d = db()
+        day0 = T - T % 86400
+        got = []
+        for k in range(7):
+            for hour in (0, 1, 5, 13):                     # hourly alert checks all day
+                got.append(enqueue_if_due(d, day0 + k * 86400 + hour * 3600 + 60))
+        self.assertEqual(got.count("QUEUED"), 7)
+        self.assertEqual(d.query("SELECT COUNT(*) n FROM lab_outbox WHERE kind=?", [KIND])[0]["n"], 7)
+        # the first cycle after 00:00 UTC (08:00 PHT) queues it; 23:59 UTC the day before belongs to the previous report
+        self.assertNotEqual(report_day(day0 + 86400 - 1), report_day(day0 + 86400))
+
+    def test_restart_with_new_runner_instances_does_not_duplicate(self):
+        d = db()
+        Runner(d, "a", clock=lambda: T).h_alerts({}, None)
+        for name in ("b", "c", "d"):
+            res = Runner(d, name, clock=lambda: T + 600).h_alerts({}, None)
+            self.assertEqual(res["daily_report"], "DUPLICATE")
+        self.assertEqual(d.query("SELECT COUNT(*) n FROM lab_outbox WHERE kind=?", [KIND])[0]["n"], 1)
+
+    def test_failed_delivery_backs_off_then_delivers_once_and_a_dead_row_is_not_requeued(self):
+        d = db()
+        enqueue_if_due(d, T)
+        oid = d.query("SELECT outbox_id FROM lab_outbox WHERE kind=?", [KIND])[0]["outbox_id"]
+        self.assertEqual(lab_outbox.acknowledge(d, oid, "FAILED", T, "smtp down"), "RETRY")
+        self.assertEqual(lab_outbox.due(d, T + 60), [])                      # backing off
+        self.assertEqual(len(lab_outbox.due(d, T + 301)), 1)
+        self.assertEqual(lab_outbox.acknowledge(d, oid, "DELIVERED", T + 301), "DELIVERED")
+        self.assertEqual(lab_outbox.acknowledge(d, oid, "DELIVERED", T + 400), "DELIVERED")   # idempotent
+        self.assertEqual(enqueue_if_due(d, T + 4000), "DUPLICATE")
+        self.assertEqual(lab_outbox.due(d, T + 10 ** 6), [])
+        d2 = db()
+        enqueue_if_due(d2, T)
+        o2 = d2.query("SELECT outbox_id FROM lab_outbox")[0]["outbox_id"]
+        res = [lab_outbox.acknowledge(d2, o2, "FAILED", T + i, "x") for i in range(lab_outbox.MAX_ATTEMPTS)]
+        self.assertEqual(res[-1], "DEAD")
+        self.assertEqual(enqueue_if_due(d2, T + 99), "DUPLICATE")             # a dead report is surfaced, not silently re-sent
