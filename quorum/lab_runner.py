@@ -58,6 +58,15 @@ SPREAD = {"XAUUSD": 0.40, "US30": 3.0, "BTCUSD": 25.0}
 COST_REQUIRED = {"STEP_INDEX"}
 
 
+def alerts_allowed(backend, symbol):
+    """Discovery and demo-eligibility alerts need verified execution assumptions. A COST_REQUIRED market stays silent while any
+    account-specific verification is outstanding (see quorum/step_index_spec.py); it still appears in the daily report."""
+    if symbol not in COST_REQUIRED:
+        return True
+    from .step_index_spec import execution_status
+    return execution_status(backend, symbol)["verified"]
+
+
 def spread_for(backend, symbol):
     """(spread, verified). Known markets use the documented assumptions above; a COST_REQUIRED market needs a recorded owner value."""
     if symbol in SPREAD:
@@ -157,7 +166,8 @@ class Runner:
     def __init__(self, backend, owner, clock=time.time, sleep=time.sleep, handlers=None):
         self.backend, self.owner, self.clock, self.sleep = backend, owner, (lambda: int(clock())), sleep
         self.queue = JobQueue(backend)
-        for sql in STRATEGY_SCHEMA + shared_schema() + EVIDENCE_SCHEMA + [
+        from .step_index_spec import SCHEMA as SPEC_SCHEMA
+        for sql in STRATEGY_SCHEMA + shared_schema() + EVIDENCE_SCHEMA + SPEC_SCHEMA + [
                 "CREATE TABLE IF NOT EXISTS lab_watch_window(artifact_id TEXT PRIMARY KEY, window_start INTEGER NOT NULL)"]:
             backend.query(sql)
         from .research_ledger import ResearchLedger
@@ -166,7 +176,7 @@ class Runner:
         ResearchLedger(conn)               # idempotent: creates rl_* tables and their append-only triggers
         conn.executescript(PAPER_SCHEMA)   # pp_watch / pp_trades
         self.handlers = handlers or {"DATA_QUALITY": self.h_quality, "RESEARCH_ROUND": self.h_round, "VALIDATE_UPLOAD": self.h_validate,
-                                     "ALERT_CHECK": self.h_alerts, "PAPER_STEP": self.h_paper, "AGGREGATION_CHECK": self.h_aggcheck,
+                                     "ALERT_CHECK": self.h_alerts, "PAPER_STEP": self.h_paper, "AGGREGATION_CHECK": self.h_aggcheck, "DISCOVERY_ROUND": self.h_discovery,
                                      "IMPORT_FILE": self.h_import_file}
 
     # ---- scheduling: idempotent, bucketed, bounded -------------------------------------------------
@@ -199,7 +209,16 @@ class Runner:
             pass        # table not applied yet
         self.queue.enqueue("ALERT_CHECK", f"alerts:{hour}", {}, now)
         n += 1
+        try:
+            from .step_index_spec import seed
+            seed(self.backend, now)         # idempotent owner evidence; sets the provisional cost only when none is recorded
+        except D1QuotaError:
+            raise
+        except Exception:
+            pass                            # evidence seeding must never stop scheduling
         if not self.paused():
+            self.queue.enqueue("DISCOVERY_ROUND", f"STEP_INDEX:DERIV_PUBLIC:300:{now // 86400}", {"symbol": "STEP_INDEX", "provider": "DERIV_PUBLIC", "tf": 300, "day": now // 86400}, now)
+            n += 1
             # research: one round per strategy per UTC day (the same experiment is never repeated within the day)
             day = now // 86400
             for r in self.backend.query("SELECT artifact_id,symbol,provider,timeframe_seconds FROM lab_strategies ORDER BY uploaded_at LIMIT 20"):
@@ -258,6 +277,29 @@ class Runner:
         conn.commit()
         return {"status": "MATCH" if cc["compared"] and not cc["mismatched"] else ("MISMATCH" if cc["mismatched"] else "NOTHING_COMPARED"), "compared": cc["compared"], "mismatched": cc["mismatched"]}
 
+    def h_discovery(self, job, conn):
+        """Bounded original discovery on qualified Step Index data (quorum/step_discovery.py). Exploratory; never raises alerts while execution is provisional."""
+        from .research_ledger import ResearchLedger
+        from .evolution_store import EvolutionStore
+        from .step_discovery import discovery_round
+        p = job["params"]
+        if self.paused():
+            return {"status": "PAUSED_BY_OWNER"}
+        all_candles, quality = qualify(self.backend, p["symbol"], p["provider"], p["tf"], self.clock())
+        candles = qualified_candles(all_candles, quality)
+        if not candles:
+            return {"status": "DATA_NOT_QUALIFIED", "reason": quality["reason"], "qualified_bars": quality["qualified_bars"]}
+        if len(candles) < 1000:
+            return {"status": "INSUFFICIENT_DATA", "bars": len(candles)}
+        spread, ok = spread_for(self.backend, p["symbol"])
+        if not ok:
+            return {"status": "EXECUTION_COST_UNVERIFIED", "symbol": p["symbol"]}
+        rep = discovery_round(ResearchLedger(conn), EvolutionStore(conn, baseline_markets=BASELINE_MARKETS), candles=candles, tf=p["tf"], symbol=p["symbol"],
+                              provider=p["provider"], now=self.clock(), spread=spread, source_label="cloud-runner-discovery")
+        conn.commit()
+        keep = ("status", "reason", "candidates_tested", "rejected_on_training", "screened", "neighbours_positive", "random_entry_p", "alpha_adjusted", "holdout_looks", "classification", "execution")
+        return {k: rep[k] for k in keep if k in rep}
+
     def h_round(self, job, conn):
         from .research_ledger import ResearchLedger
         from .evolution_store import EvolutionStore
@@ -284,8 +326,8 @@ class Runner:
                              provider=p["provider"], now=self.clock(), spread=spread if spread is not None else 0.0,
                              calendar_version=SESSION_MARKETS.get(p["symbol"]), source_label="cloud-runner")
         from .research_alerts import from_round
-        if not is_fixture(p["symbol"]):
-            from_round(conn, rep, now=self.clock())      # fixtures never raise notifications
+        if not is_fixture(p["symbol"]) and alerts_allowed(self.backend, p["symbol"]):
+            from_round(conn, rep, now=self.clock())      # fixtures never raise notifications; provisional execution assumptions stay silent
         conn.commit()
         return {"status": rep.get("status"), "reason": rep.get("reason"), "spread_assumed": spread,
                 **({"fixture": True} if is_fixture(p["symbol"]) else {})}
@@ -380,7 +422,7 @@ class Runner:
             watch.start(aid, candles, now=now, spread=spread_for(self.backend, sym)[0] or 0.0, calendar_version=SESSION_MARKETS.get(sym),
                         session_market=sym in SESSION_MARKETS)
         result = watch.step(aid, candles, now=now)
-        if not is_fixture(sym):
+        if not is_fixture(sym) and (result != "REVIEW_ELIGIBLE" or alerts_allowed(self.backend, sym)):
             from_watch(conn, aid, result, watch.status(aid), now=now)
         conn.commit()
         return {"status": result}

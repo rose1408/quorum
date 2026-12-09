@@ -119,3 +119,7 @@ Single status list: docs/COMPLETION_LEDGER.md. Premium Fusion v1.05 source is in
 3. Owner inputs still needed: Premium Fusion M15 registration + MT5 tick size/value/point value; Step Index Pine source (upload on M5) and a verified execution cost (`lab_control` key `cost:STEP_INDEX`); Exness terms review.
 4. D1 reconciliation measured (Dec 8: platform 775,598 vs Quorum-recorded 573,859 rows read, 74%); the ~26% gap is unattributed. Next: find which statements are unmetered (profile table `quorum_query_profile`) and repeat for Dec 10.
 5. Fri Dec 11 22:00 UTC onward: Friday-close and weekend observations (reminders exist). Do not declare calendar acceptance on one Friday.
+
+
+## Step Index specification and discovery
+Code: quorum/step_index_spec.py, quorum/step_discovery.py, runner h_discovery. Owner must verify volume step, swap basis and timezone, account specs, spread distribution, feed identity and the margin/leverage figure. Do not grant demo eligibility until those rows are VERIFIED. A Pine upload is now optional.

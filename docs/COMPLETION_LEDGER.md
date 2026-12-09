@@ -201,3 +201,15 @@ Engineering completion is not declared: weekend-closure and Friday-close checks,
 | D1 reconciliation, full day | Measured; ~26% of platform reads are not in Quorum's own counter | Cloudflare analytics for this database versus Quorum's `quorum_read_budget` (rows read): Dec 8 (complete UTC day) platform 775,598 vs recorded 573,859 = 74.0% (gap 201,739); Dec 9 so far platform 814,405 vs recorded 604,633 = 74.2%; Dec 7 platform 2,592,346 vs recorded 1,681,961 = 64.9%. Platform queries: Dec 8 17,508 read / 5,436 write; Dec 9 so far 16,425 / 7,442. The gap is not attributed (candidates: statements the counters do not meter such as budget/heartbeat/control writes and reads, the Worker's other paths, and manual MCP/console queries made during investigation); it is reported, not explained away. Quorum's counter therefore under-reports and must not be used as proof of staying under the shared 5M/day allowance. |
 | Friday-close / weekend checks | Pending observation | One winter Friday observed (Dec 4): last M5 bar 21:50, so the 21:45 M15 bucket was incomplete. The next Friday close and weekend open are Dec 11-13; existing reminders stay. Calendar acceptance is not claimed. |
 Engineering completion is not declared: runner restart cycles, a full-day reconciliation, the first live daily report, the Friday-close observations, qualified-data research and the owner items remain.
+
+
+## Dec 9 evening: Step Index cTrader specification
+
+| Item | Level | State |
+|---|---|---|
+| Owner screenshot evidence recorded (append-only) | Engineering | Done, see STEP_INDEX_CTRADER_SPEC.md |
+| Provisional 1-pip cost via `cost:STEP_INDEX` | Engineering | Done, not marked verified |
+| Bounded original discovery with holdout, null and multiple-testing control | Engineering | Done, first real round awaits 1,000 qualified bars |
+| Account specs, volume step, swap basis/timezone, spread distribution, feed identity, margin figure | Operational | UNVERIFIED, owner input needed |
+| Supervised demo eligibility for Step Index | Strategy | Not granted |
+| cTrader C# export | Engineering | Not generated |

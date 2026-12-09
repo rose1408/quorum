@@ -63,6 +63,11 @@ def gather(b, now, targets=None):
             f["aggregation"].append({"key": r["dataset_key"].replace(":M5_AGG_CHECK", ""), "compared": j.get("compared"), "identical": j.get("identical"), "mismatched": j.get("mismatched"), "incomplete": j.get("incomplete_buckets")})
         except Exception:
             pass
+    ev = need("instrument_evidence", _q(b, "SELECT status,COUNT(*) AS n FROM lab_instrument_evidence WHERE symbol='STEP_INDEX' GROUP BY status"))
+    f["step_index_evidence"] = {r["status"]: r["n"] for r in (ev or [])}
+    disc = need("discovery", _q(b, "SELECT COUNT(*) AS n FROM rl_experiments WHERE kind='discovery_train'"))
+    looks = need("discovery_looks", _q(b, "SELECT COUNT(*) AS n FROM rl_experiments WHERE kind='discovery_holdout'"))
+    f["discovery"] = {"candidates_tested": disc[0]["n"] if disc else None, "holdout_looks": looks[0]["n"] if looks else None}
     jobs = need("jobs", _q(b, "SELECT kind,status,COUNT(*) AS n FROM lab_jobs WHERE updated_at>=? GROUP BY kind,status", (since,)))
     f["jobs"] = {f"{r['kind']}:{r['status']}": r["n"] for r in (jobs or [])}
     rounds = need("rounds", _q(b, "SELECT result_json FROM lab_jobs WHERE kind='RESEARCH_ROUND' AND updated_at>=? AND status='DONE' LIMIT 50", (since,)))
@@ -144,6 +149,10 @@ def render(f):
     L.append("- experiments recorded: " + (", ".join(f"{e['kind']}/{e['outcome']} {e['n']}" for e in exp) if exp else "none"))
     L.append(f"- strategies registered: {f['strategies']}; by latest stage: " + (", ".join(f"{k} {v}" for k, v in sorted(f["stages"].items())) or "none"))
     L.append("- rejected in the last 24 h: " + (", ".join(f"{r['reason']} {r['n']}" for r in f["rejections_24h"]) or "none") + f" (all-time rejections: {f['rejections_total']})")
+    d, e = f["discovery"], f["step_index_evidence"]
+    L.append(f"- Step Index original discovery: {d['candidates_tested']} candidates tested so far, {d['holdout_looks']} holdout looks; execution assumptions "
+             + ("PROVISIONAL (owner-screenshot specification recorded; account-specific verification outstanding, so no discovery or demo alert can be sent)" if e.get("UNVERIFIED") and not e.get("VERIFIED")
+                else "see evidence table" if e else "NOT RECORDED"))
     L += ["", "3. PROSPECTIVE PAPER TESTING",
           "- watches: " + (", ".join(f"{k} {v}" for k, v in sorted(f["paper_watches"].items())) or "none") + f"; paper trades recorded: {f['paper_trades']}"]
     L += ["", "4. INFRASTRUCTURE"]

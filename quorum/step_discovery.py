@@ -1,0 +1,219 @@
+"""Bounded original indicator/strategy discovery for a synthetic instrument (Step Index). Research only; no orders.
+
+Step Index is a synthetic Deriv index. Nothing here assumes conventional technical analysis works on it: the expected outcome of
+most rounds is rejection, and rejections are kept as evidence. No result is forced.
+
+Pipeline (one round, at most MAX_PER_ROUND new candidates, MAX_TOTAL candidates ever):
+ 1. A deterministic pool of template strategies (Pine v5 subset text; no parameter is tuned beyond a small fixed grid).
+ 2. Every new candidate is scored on TRAINING data only, after a one-pip baseline cost. Weak ones are rejected and recorded.
+ 3. Exactly ONE champion per round (best training net among those that pass) is carried forward; the other screened candidates are
+    recorded as NOT_SELECTED. This bounds how often the holdout is looked at (one look per round).
+ 4. The champion must survive parameter-neighbour checks on training data (no fragile peak).
+ 5. The champion opens the holdout once. Required there: enough trades, positive net after the baseline cost, positive net at the
+    two-pip HYPOTHETICAL spread and under half-pip adverse slippage per side, and a random-entry benchmark p-value below a
+    Sidak-adjusted alpha that tightens with every holdout look this lineage of discovery has already taken (multiple-testing control).
+    Three- and five-pip spreads and one-pip slippage are reported as hypothetical scenarios.
+ 6. A survivor is only ever "exploratory": execution assumptions stay PROVISIONAL until the owner's account-specific checks are VERIFIED,
+    so no discovery or demo-eligibility alert is sent for it.
+
+Stops and targets are never closer than the instrument's 8-pip minimum (0.8 price units), enforced in the generated source itself.
+The random-entry benchmark keeps each position's side and holding time and moves it to a uniformly random start; it is a timing null
+(it does not model stops or targets) and is reported as such.
+"""
+from __future__ import annotations
+import hashlib, math, random
+from dataclasses import dataclass
+
+from .evolution import register_strategy
+from .pine import parse, to_pine
+from .pine_lab import (MIN_TRADES, MIN_PROFIT_FACTOR, evaluate, positions, jsonable, split, export_source)
+from . import step_index_spec as spec
+
+FAMILY = "step-discovery-v1"
+MAX_PER_ROUND = 20
+MAX_TOTAL = 60
+NULL_SIMS = 1000
+ALPHA = 0.05
+NEIGHBOUR_MIN_SHARE = 0.8
+SL_RR = ((2.0, 1.0), (2.0, 2.0), (3.0, 1.0), (3.0, 2.0))   # ATR multiples for the stop, reward:risk for the target
+
+
+@dataclass(frozen=True)
+class Candidate:
+    template: str
+    params: tuple
+    sl: float
+    rr: float
+
+    @property
+    def label(self):
+        return f"{self.template}{list(self.params)} stop={self.sl}ATR rr={self.rr}"
+
+    def source(self):
+        sig = {
+            "ema_cross": lambda f, s: (f"ef = ta.ema(close, {f})\nes = ta.ema(close, {s})\n", "ef > es and ef[1] <= es[1]", "ef < es and ef[1] >= es[1]"),
+            "rsi_revert": lambda lo, hi: ("r = ta.rsi(close, 14)\n", f"r < {lo}", f"r > {hi}"),
+            "donchian_break": lambda n: (f"hh = ta.highest(high, {n})[1]\nll = ta.lowest(low, {n})[1]\n", "close > hh", "close < ll"),
+            "band_revert": lambda k: ("bm = ta.sma(close, 30)\nbs = ta.stdev(close, 30)\n", f"close < bm - {k} * bs", f"close > bm + {k} * bs"),
+            "momentum": lambda n: (f"ch = ta.change(close, {n})\n", "ch > atr", "ch < -atr"),
+        }[self.template](*self.params)
+        pre, long_sig, short_sig = sig
+        floor = spec.MIN_STOP_PRICE
+        return (f"//@version=5\nstrategy(\"QD {self.label}\", overlay=true, process_orders_on_close=true)\n"
+                f"// Quorum discovery candidate ({FAMILY}). Exploratory research only; Step Index is synthetic.\n"
+                f"atr = ta.atr(14)\n{pre}longSig = {long_sig}\nshortSig = {short_sig}\nvar float sd = na\nvar float td = na\n"
+                f"if strategy.position_size == 0 and atr > 0\n"
+                f"    if longSig\n        sd := math.max(atr * {self.sl}, {floor})\n        td := math.max(sd * {self.rr}, {floor})\n        strategy.entry(\"L\", strategy.long)\n"
+                f"    else if shortSig\n        sd := math.max(atr * {self.sl}, {floor})\n        td := math.max(sd * {self.rr}, {floor})\n        strategy.entry(\"S\", strategy.short)\n"
+                f"if strategy.position_size > 0\n    strategy.exit(\"XL\", from_entry=\"L\", stop=strategy.position_avg_price - sd, limit=strategy.position_avg_price + td)\n"
+                f"if strategy.position_size < 0\n    strategy.exit(\"XS\", from_entry=\"S\", stop=strategy.position_avg_price + sd, limit=strategy.position_avg_price - td)\n")
+
+
+PARAMS = {"ema_cross": ((8, 21), (13, 34), (21, 55)), "rsi_revert": ((25, 75), (30, 70), (20, 80)), "donchian_break": ((20,), (40,), (80,)),
+          "band_revert": ((1.5,), (2.0,), (2.5,)), "momentum": ((6,), (12,), (24,))}
+
+
+def pool():
+    """Deterministic, bounded candidate pool (60). Order is fixed so every run proposes the same next candidates."""
+    return [Candidate(t, p, sl, rr) for t in sorted(PARAMS) for p in PARAMS[t] for sl, rr in SL_RR][:MAX_TOTAL]
+
+
+def neighbours(c):
+    """Same template with one thing changed: another parameter set, or another stop/target pairing."""
+    out = [Candidate(c.template, p, c.sl, c.rr) for p in PARAMS[c.template] if p != c.params]
+    out += [Candidate(c.template, c.params, sl, rr) for sl, rr in SL_RR if (sl, rr) != (c.sl, c.rr)]
+    return out
+
+
+def random_entry_pvalue(h_trades, hold, cost, observed_net, *, seed, sims=NULL_SIMS):
+    """P(random-entry net >= observed net). Each whole position keeps its side and holding time (bars) and gets a uniformly random start."""
+    idx = {c.ts: i for i, c in enumerate(hold)}
+    pos = []
+    for p in positions(h_trades):
+        a, b = idx.get(p.get("entry_ts")), idx.get(p.get("exit_ts"))
+        if a is None or b is None or b <= a:
+            continue
+        pos.append((1 if p.get("side", "long") in ("long", 1, "L") else -1, b - a))
+    if not pos:
+        return None
+    rng = random.Random(seed)
+    closes = [c.close for c in hold]
+    n = len(closes)
+    ge = 0
+    for _ in range(sims):
+        net = 0.0
+        for side, hb in pos:
+            if hb >= n - 1:
+                continue
+            i = rng.randrange(0, n - hb)
+            net += (side * (closes[i + hb] - closes[i]) - cost) / closes[i]
+        ge += net >= observed_net
+    return (1 + ge) / (1 + sims)
+
+
+def _seed(art_id):
+    return int(hashlib.sha256(art_id.encode()).hexdigest()[:12], 16)
+
+
+def _holdout_looks(ledger):
+    try:
+        return ledger.db.execute("SELECT COUNT(*) FROM rl_experiments WHERE kind='discovery_holdout'").fetchone()[0]
+    except Exception:
+        return 0
+
+
+def discovery_round(ledger, store, *, candles, tf, symbol, provider, now, spread, calendar_version=None, source_label="quorum-discovery", sims=NULL_SIMS):
+    train, hold = split(candles)
+    if len(train) < 400 or len(hold) < 200:
+        return {"status": "INSUFFICIENT_DATA", "bars": len(candles)}
+    batch = []
+    for c in pool():
+        art = register_strategy(source=c.source(), language="pine", symbol=symbol, provider=provider, timeframe=tf,
+                                settings={"discovery": c.label, "family": FAMILY, "min_stop_price": spec.MIN_STOP_PRICE})
+        if ledger.state(art.artifact_id) is None:
+            batch.append((c, art))
+        if len(batch) >= MAX_PER_ROUND:
+            break
+    if not batch:
+        return {"status": "FAMILY_EXHAUSTED", "total_candidates": MAX_TOTAL, "orders_enabled": False}
+    d_train = ledger.register_dataset(symbol=symbol, provider=provider, timeframe=tf, candles=train, source=source_label, now=now, calendar_version=calendar_version)
+    d_hold = ledger.register_dataset(symbol=symbol, provider=provider, timeframe=tf, candles=hold, source=source_label, now=now, calendar_version=calendar_version)
+    screened, rejected = [], {}
+    for c, art in batch:
+        store.save(art)
+        ledger.open(art.artifact_id, now=now)
+        parsed = parse(c.source())
+        _, m = evaluate(parsed, train, tf, spread=spread)
+        ledger.record_experiment(art.artifact_id, "discovery_train", "RECORDED", {"label": c.label, **jsonable(m)}, now=now, dataset_id=d_train)
+        why = ("TOO_FEW_TRAIN_TRADES" if m["trades"] < MIN_TRADES else "TRAIN_NOT_PROFITABLE" if m["net"] <= 0
+               else "TRAIN_PROFIT_FACTOR_LOW" if m["profit_factor"] < MIN_PROFIT_FACTOR else None)
+        if why:
+            ledger.reject(art.artifact_id, why, {"net": m["net"], "trades": m["trades"]}, now=now)
+            rejected[why] = rejected.get(why, 0) + 1
+        else:
+            screened.append((m["net"], c, art, parsed, m))
+    report = {"status": "NO_CANDIDATE", "candidates_tested": len(batch), "rejected_on_training": rejected, "screened": len(screened),
+              "orders_enabled": False, "execution": "PROVISIONAL", "family": FAMILY}
+    if not screened:
+        report["explanation"] = "No candidate was profitable on training data after the baseline cost with enough trades. Nothing promoted."
+        return report
+    screened.sort(key=lambda x: (-x[0], x[1].label))
+    _, champ, art, parsed, m_train = screened[0]
+    for _, c, a, _, _ in screened[1:]:
+        ledger.reject(a.artifact_id, "NOT_SELECTED_IN_ROUND", {"champion": champ.label}, now=now)
+    cid = art.artifact_id
+    report.update(candidate=cid, change=champ.label, training=jsonable(m_train))
+    t1, _ = evaluate(parsed, train, tf, spread=spread)
+    t2, _ = evaluate(parse(champ.source()), train, tf, spread=spread)
+    if t1 != t2:
+        ledger.reject(cid, "NO_PARITY", {}, now=now)
+        return {**report, "status": "REJECTED", "reason": "NO_PARITY"}
+    ledger.advance(cid, "VALIDATED", {"parser_ok": True, "parity_ok": True}, now=now)
+    ledger.advance(cid, "BACKTESTED", {"training_dataset": d_train, "net_r": m_train["net"], "trades": m_train["trades"]}, now=now)
+    nb = neighbours(champ)
+    good = 0
+    for n in nb:
+        _, nm = evaluate(parse(n.source()), train, tf, spread=spread)
+        good += nm["net"] > 0
+        ledger.record_experiment(cid, "neighbour", "POSITIVE" if nm["net"] > 0 else "NEGATIVE", {"label": n.label, **jsonable(nm)}, now=now, dataset_id=d_train)
+    report["neighbours_positive"] = f"{good}/{len(nb)}"
+    if nb and good / len(nb) < NEIGHBOUR_MIN_SHARE:
+        ledger.reject(cid, "NEIGHBOUR_FRAGILE", {"positive": good, "of": len(nb)}, now=now)
+        return {**report, "status": "REJECTED", "reason": "NEIGHBOUR_FRAGILE"}
+    try:
+        ledger.consume_holdout(cid, training_dataset=d_train, holdout_dataset=d_hold, now=now)
+    except ValueError as exc:
+        return {**report, "status": "REFUSED", "reason": str(exc)}
+    looks = _holdout_looks(ledger) + 1
+    alpha_adj = 1 - (1 - ALPHA) ** (1 / looks)
+    h_trades, h_m = evaluate(parsed, hold, tf, spread=spread)
+    scenarios = {}
+    for pips in spec.STRESS_SPREAD_PIPS:
+        scenarios[f"spread_{pips}_pips_hypothetical"] = jsonable(evaluate(parsed, hold, tf, spread=pips * spec.PIP)[1])
+    for slip in spec.SLIPPAGE_PIPS_PER_SIDE:
+        scenarios[f"adverse_slippage_{slip}_pips_per_side_hypothetical"] = jsonable(evaluate(parsed, hold, tf, spread=spread + 2 * slip * spec.PIP)[1])
+    p = random_entry_pvalue(h_trades, hold, spread, h_m["net"], seed=_seed(cid), sims=sims)
+    ledger.record_experiment(cid, "discovery_holdout", "RECORDED", {**jsonable(h_m), "random_entry_p": p, "alpha_adjusted": alpha_adj, "holdout_looks": looks},
+                             now=now, dataset_id=d_hold)
+    ledger.record_experiment(cid, "stress", "RECORDED", scenarios, now=now, dataset_id=d_hold)
+    report.update(holdout=jsonable(h_m), scenarios=scenarios, random_entry_p=p, alpha_adjusted=alpha_adj, holdout_looks=looks)
+    reasons = []
+    if h_m["trades"] < MIN_TRADES // 2:
+        reasons.append("TOO_FEW_HOLDOUT_TRADES")
+    if h_m["net"] <= 0:
+        reasons.append("HOLDOUT_NOT_POSITIVE")
+    if scenarios["spread_2_pips_hypothetical"]["net"] <= 0:
+        reasons.append("FAILS_TWO_PIP_SPREAD")
+    if scenarios["adverse_slippage_0.5_pips_per_side_hypothetical"]["net"] <= 0:
+        reasons.append("FAILS_ADVERSE_SLIPPAGE")
+    if p is None or p > alpha_adj:
+        reasons.append("NOT_BETTER_THAN_RANDOM_ENTRY")
+    if reasons:
+        ledger.reject(cid, ",".join(reasons), {"holdout_net": h_m["net"], "random_entry_p": p, "alpha_adjusted": alpha_adj}, now=now)
+        return {**report, "status": "REJECTED", "reason": ", ".join(reasons)}
+    ledger.advance(cid, "STRESS_TESTED", {"stress_net_r": scenarios["spread_2_pips_hypothetical"]["net"]}, now=now)
+    text = champ.source()
+    return {**report, "status": "PASSED_RESEARCH_GATES", "classification": "EXPLORATORY",
+            "next": "prospective paper testing only; execution assumptions are PROVISIONAL, so no alert and no demo eligibility until the owner's account-specific checks are VERIFIED",
+            "exportable_source": export_source(text, parent="none (original Quorum discovery candidate)", change=champ.label,
+                                               why="Exploratory candidate on a synthetic index. Step Index data may not exist on TradingView; compare against the cTrader/Deriv feed before any use.")}
