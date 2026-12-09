@@ -123,3 +123,9 @@ Single status list: docs/COMPLETION_LEDGER.md. Premium Fusion v1.05 source is in
 
 ## Step Index specification and discovery
 Code: quorum/step_index_spec.py, quorum/step_discovery.py, runner h_discovery. Owner must verify volume step, swap basis and timezone, account specs, spread distribution, feed identity and the margin/leverage figure. Do not grant demo eligibility until those rows are VERIFIED. A Pine upload is now optional.
+
+## Acceptance handoff (Dec 9 evening)
+- Do not retry the rejected Step Index candidate against its spent holdout; the next Step Index round waits for 200 fresh bars (AWAITING_FRESH_HOLDOUT).
+- Compile and parity package: `python -m quorum.ctrader_package OUTDIR`. Record a result only after it compiles and passes in a real cTrader environment.
+- Owner actions: enable branch protection on main if wanted; verify the five Step Index items (record via `step_index_spec.record_verification` with a source); register Premium Fusion M15; supply MT5 tick metadata.
+- Next observations: Dec 10 report (first cycle after 00:00Z), Dec 10 full-day D1 query (reminder trig_015GQALAL75CNRSZXWqFCjVA), Dec 11-13 Friday close and weekend (trig_01WiCWTMSfgrDK9MyqD6xaqP).

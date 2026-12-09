@@ -232,3 +232,16 @@ Engineering completion is not declared: runner restart cycles, a full-day reconc
 - XAUUSD 673, US30 142, BTCUSD 909 qualified bars: DATA_NOT_QUALIFIED/below 1,000. Discovery correctly did not run.
 - First live DAILY_RESEARCH_REPORT outbox row: DELIVERED (attempt 1). Owner receipt still to be confirmed.
 - Operational acceptance remains open: multiple restart cycles, full-day idle measurement with the new code, Friday-close and weekend checks (Dec 11-13).
+
+## Dec 9 evening: final release acceptance continuation
+
+| Item | Level | State |
+|---|---|---|
+| First end-to-end daily research report delivery | Operational | **VERIFIED COMPLETE** (outbox DELIVERED attempt 1 at 09:07Z; owner confirmed Gmail receipt on Dec 9) |
+| Recurring daily delivery at 08:00 PHT, dedupe, retry, restart recovery | Engineering | Tested; second live delivery (Dec 10) not yet observed |
+| CI inventory (six vs five checks) | Engineering | Explained (path-filtered cloud tests); filter removed, see FINAL_RELEASE_ACCEPTANCE.md. GitHub branch protection is not enabled (owner setting) |
+| Spent-holdout rule, stop-aware null, null limitations | Engineering | Done and tested; first Step Index rejected result preserved |
+| Execution gates in exports and notifications | Engineering | Done and tested |
+| cTrader compile/parity package | Engineering | Prepared; C# compatibility UNVERIFIED until it passes in cTrader |
+| Production restart cycles | Operational | 4 runs in 24 h, no duplicates, no stuck jobs, fence never exceeded 1; crash recovery not observed |
+| Full-day D1 reconciliation, Dec 11-13 Friday-close and weekend, Premium Fusion M15 | Operational | Open |
