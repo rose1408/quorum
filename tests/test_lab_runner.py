@@ -40,7 +40,7 @@ class RunnerTests(unittest.TestCase):
         from quorum.lab_runner import TARGETS, SLOW_TARGETS, BASE_TF
         hourly = len([t for t in TARGETS if t not in SLOW_TARGETS])      # the clock is not on a 6-hour boundary, so slow targets are absent
         daily_checks = len([t for t in TARGETS if t[2] > BASE_TF])        # one cross-check per stream per UTC day
-        first = hourly + daily_checks + 1 + 1                             # + the hourly ALERT_CHECK + the daily Step Index DISCOVERY_ROUND
+        first = hourly + daily_checks + 1 + 4                             # + the hourly ALERT_CHECK + one daily DISCOVERY_ROUND per active market
         self.assertEqual(clk.t // 86400, (clk.t + 3600) // 86400)
         a = r.tick()
         r.tick()
@@ -62,7 +62,7 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual((q["gap_total"], q["classes"], q["verdict"]), (1, {"UNEXPLAINED_MISSING": 1}, "NOT_QUALIFIED"))
         self.assertEqual(q["gaps"][0]["bars"], 10)
         from quorum.lab_runner import TARGETS, SLOW_TARGETS, BASE_TF
-        self.assertEqual(r.queue.summary().get("DONE"), len([t for t in TARGETS if t not in SLOW_TARGETS]) + len([t for t in TARGETS if t[2] > BASE_TF]) + 1 + 1)   # + ALERT_CHECK + daily DISCOVERY_ROUND
+        self.assertEqual(r.queue.summary().get("DONE"), len([t for t in TARGETS if t not in SLOW_TARGETS]) + len([t for t in TARGETS if t[2] > BASE_TF]) + 1 + 4)   # + ALERT_CHECK + one daily DISCOVERY_ROUND per active market
 
     def test_crashed_runner_job_is_recovered_by_another_runner(self):
         d1, clk, a = make()
@@ -522,6 +522,6 @@ class StepIndexDiscoveryRunner(unittest.TestCase):
         while r.run_one():
             pass
         rows = d1.query("SELECT status FROM lab_jobs WHERE kind='DISCOVERY_ROUND'")
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["status"], "DONE")
+        self.assertEqual(len(rows), 4)
+        self.assertEqual({r["status"] for r in rows}, {"DONE"})
         self.assertEqual(d1.query("SELECT COUNT(*) n FROM lab_outbox WHERE kind!='DAILY_RESEARCH_REPORT'")[0]["n"], 0)

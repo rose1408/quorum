@@ -191,3 +191,52 @@ class RoundTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ExecutionModel(unittest.TestCase):
+    def test_owner_ticket_values_are_reproduced(self):
+        from quorum import step_execution as ex
+        self.assertEqual(ex.trade_cost_usd(0.1), 0.1)            # 1 pip at 0.1 lot = 0.10 USD
+        self.assertEqual(ex.scenarios(0.1)["spread_5_pips_hypothetical"], 0.5)
+        self.assertEqual(ex.scenarios(0.1)["slippage_1.0_pips_per_side_hypothetical"], 0.3)
+
+    def test_size_is_provisional_until_the_step_is_verified(self):
+        from quorum import step_execution as ex
+        self.assertEqual(ex.check_size(0.3)[:2], (True, "PROVISIONAL_STEP"))
+        self.assertFalse(ex.check_size(0.05)[0])
+        self.assertFalse(ex.check_size(100.1)[0])
+        self.assertFalse(ex.check_size(0.15)[0])
+        self.assertEqual(ex.check_size(0.5, verified_step=0.5)[1], "VERIFIED_STEP")
+
+    def test_stop_floor(self):
+        from quorum import step_execution as ex
+        self.assertEqual(ex.check_stops(7300, 7299.2, 7300.8), [])
+        self.assertEqual(len(ex.check_stops(7300, 7299.5, 7300.5)), 2)
+
+    def test_verification_needs_source_and_flips_status_only_when_complete(self):
+        d = SqliteD1()
+        d.query("CREATE TABLE lab_control(k TEXT PRIMARY KEY, v TEXT, updated_at INTEGER, updated_by TEXT)")
+        spec.seed(d, 100)
+        with self.assertRaises(ValueError):
+            spec.record_verification(d, "volume_step", 0.1, " ", 200, recorded_by="owner")
+        with self.assertRaises(ValueError):
+            spec.record_verification(d, "made_up", 1, "x", 200, recorded_by="owner")
+        for i, f in enumerate(spec.REQUIRED_VERIFICATIONS):
+            self.assertTrue(spec.execution_status(d)["provisional"])
+            spec.record_verification(d, f, "checked", "owner statement test", 200 + i, recorded_by="owner")
+        self.assertTrue(spec.execution_status(d)["verified"])
+
+
+class OtherMarkets(unittest.TestCase):
+    def test_other_markets_use_no_assumed_floor_and_their_own_cost_unit(self):
+        db, ledger, store = env()
+        store2 = EvolutionStore(db, baseline_markets=("XAUUSD",))
+        cs = series(51, vol=2.0)
+        rep = sd.discovery_round(ledger, store2, candles=cs, tf=300, symbol="XAUUSD", provider="BIQUOTE_AGGREGATE", now=1_800_000_000, spread=0.4,
+                                 sims=100, floor=0.0, unit=0.4)
+        self.assertEqual((rep["stop_floor"], rep["scenario_unit"]), (0.0, 0.4)) if "stop_floor" in rep else self.assertIn(rep["status"], ("INSUFFICIENT_DATA",))
+        self.assertFalse(rep.get("orders_enabled", False))
+        self.assertNotEqual(rep["status"], "PASSED_RESEARCH_GATES")
+
+    def test_step_index_and_other_candidates_are_distinct_artifacts(self):
+        self.assertNotEqual(sd.pool()[0].source(), sd.pool(0.0)[0].source())

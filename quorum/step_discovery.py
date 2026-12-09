@@ -44,6 +44,7 @@ class Candidate:
     params: tuple
     sl: float
     rr: float
+    floor: float = spec.MIN_STOP_PRICE      # minimum stop/target distance in price units (Step Index: 8 pips). Other markets pass 0.0: no verified minimum is assumed.
 
     @property
     def label(self):
@@ -58,7 +59,7 @@ class Candidate:
             "momentum": lambda n: (f"ch = ta.change(close, {n})\n", "ch > atr", "ch < -atr"),
         }[self.template](*self.params)
         pre, long_sig, short_sig = sig
-        floor = spec.MIN_STOP_PRICE
+        floor = self.floor
         return (f"//@version=5\nstrategy(\"QD {self.label}\", overlay=true, process_orders_on_close=true)\n"
                 f"// Quorum discovery candidate ({FAMILY}). Exploratory research only; Step Index is synthetic.\n"
                 f"atr = ta.atr(14)\n{pre}longSig = {long_sig}\nshortSig = {short_sig}\nvar float sd = na\nvar float td = na\n"
@@ -73,15 +74,15 @@ PARAMS = {"ema_cross": ((8, 21), (13, 34), (21, 55)), "rsi_revert": ((25, 75), (
           "band_revert": ((1.5,), (2.0,), (2.5,)), "momentum": ((6,), (12,), (24,))}
 
 
-def pool():
+def pool(floor=spec.MIN_STOP_PRICE):
     """Deterministic, bounded candidate pool (60). Order is fixed so every run proposes the same next candidates."""
-    return [Candidate(t, p, sl, rr) for t in sorted(PARAMS) for p in PARAMS[t] for sl, rr in SL_RR][:MAX_TOTAL]
+    return [Candidate(t, p, sl, rr, floor) for t in sorted(PARAMS) for p in PARAMS[t] for sl, rr in SL_RR][:MAX_TOTAL]
 
 
 def neighbours(c):
     """Same template with one thing changed: another parameter set, or another stop/target pairing."""
-    out = [Candidate(c.template, p, c.sl, c.rr) for p in PARAMS[c.template] if p != c.params]
-    out += [Candidate(c.template, c.params, sl, rr) for sl, rr in SL_RR if (sl, rr) != (c.sl, c.rr)]
+    out = [Candidate(c.template, p, c.sl, c.rr, c.floor) for p in PARAMS[c.template] if p != c.params]
+    out += [Candidate(c.template, c.params, sl, rr, c.floor) for sl, rr in SL_RR if (sl, rr) != (c.sl, c.rr)]
     return out
 
 
@@ -122,14 +123,15 @@ def _holdout_looks(ledger):
         return 0
 
 
-def discovery_round(ledger, store, *, candles, tf, symbol, provider, now, spread, calendar_version=None, source_label="quorum-discovery", sims=NULL_SIMS):
+def discovery_round(ledger, store, *, candles, tf, symbol, provider, now, spread, calendar_version=None, source_label="quorum-discovery", sims=NULL_SIMS, floor=spec.MIN_STOP_PRICE, unit=spec.PIP):
+    """floor/unit: Step Index uses its 0.8 stop floor and 0.1 pip. Other markets pass floor=0.0 and unit=their baseline spread, so a '2 pip' scenario means 2x the baseline cost and nothing more."""
     train, hold = split(candles)
     if len(train) < 400 or len(hold) < 200:
         return {"status": "INSUFFICIENT_DATA", "bars": len(candles)}
     batch = []
-    for c in pool():
+    for c in pool(floor):
         art = register_strategy(source=c.source(), language="pine", symbol=symbol, provider=provider, timeframe=tf,
-                                settings={"discovery": c.label, "family": FAMILY, "min_stop_price": spec.MIN_STOP_PRICE})
+                                settings={"discovery": c.label, "family": FAMILY, "min_stop_price": floor})
         if ledger.state(art.artifact_id) is None:
             batch.append((c, art))
         if len(batch) >= MAX_PER_ROUND:
@@ -153,7 +155,7 @@ def discovery_round(ledger, store, *, candles, tf, symbol, provider, now, spread
         else:
             screened.append((m["net"], c, art, parsed, m))
     report = {"status": "NO_CANDIDATE", "candidates_tested": len(batch), "rejected_on_training": rejected, "screened": len(screened),
-              "orders_enabled": False, "execution": "PROVISIONAL", "family": FAMILY}
+              "orders_enabled": False, "execution": "PROVISIONAL", "family": FAMILY, "scenario_unit": unit, "stop_floor": floor}
     if not screened:
         report["explanation"] = "No candidate was profitable on training data after the baseline cost with enough trades. Nothing promoted."
         return report
@@ -189,9 +191,9 @@ def discovery_round(ledger, store, *, candles, tf, symbol, provider, now, spread
     h_trades, h_m = evaluate(parsed, hold, tf, spread=spread)
     scenarios = {}
     for pips in spec.STRESS_SPREAD_PIPS:
-        scenarios[f"spread_{pips}_pips_hypothetical"] = jsonable(evaluate(parsed, hold, tf, spread=pips * spec.PIP)[1])
+        scenarios[f"spread_{pips}_pips_hypothetical"] = jsonable(evaluate(parsed, hold, tf, spread=pips * unit)[1])
     for slip in spec.SLIPPAGE_PIPS_PER_SIDE:
-        scenarios[f"adverse_slippage_{slip}_pips_per_side_hypothetical"] = jsonable(evaluate(parsed, hold, tf, spread=spread + 2 * slip * spec.PIP)[1])
+        scenarios[f"adverse_slippage_{slip}_pips_per_side_hypothetical"] = jsonable(evaluate(parsed, hold, tf, spread=spread + 2 * slip * unit)[1])
     p = random_entry_pvalue(h_trades, hold, spread, h_m["net"], seed=_seed(cid), sims=sims)
     ledger.record_experiment(cid, "discovery_holdout", "RECORDED", {**jsonable(h_m), "random_entry_p": p, "alpha_adjusted": alpha_adj, "holdout_looks": looks},
                              now=now, dataset_id=d_hold)
@@ -213,7 +215,9 @@ def discovery_round(ledger, store, *, candles, tf, symbol, provider, now, spread
         return {**report, "status": "REJECTED", "reason": ", ".join(reasons)}
     ledger.advance(cid, "STRESS_TESTED", {"stress_net_r": scenarios["spread_2_pips_hypothetical"]["net"]}, now=now)
     text = champ.source()
-    return {**report, "status": "PASSED_RESEARCH_GATES", "classification": "EXPLORATORY",
+    from .ctrader_export import export_for_survivor
+    cs = export_for_survivor(champ, {"status": "PASSED_RESEARCH_GATES"})
+    return {**report, "ctrader_export": cs, "status": "PASSED_RESEARCH_GATES", "classification": "EXPLORATORY",
             "next": "prospective paper testing only; execution assumptions are PROVISIONAL, so no alert and no demo eligibility until the owner's account-specific checks are VERIFIED",
             "exportable_source": export_source(text, parent="none (original Quorum discovery candidate)", change=champ.label,
                                                why="Exploratory candidate on a synthetic index. Step Index data may not exist on TradingView; compare against the cTrader/Deriv feed before any use.")}

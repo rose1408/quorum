@@ -52,6 +52,7 @@ def shared_schema():
 
 
 # Assumed round-trip costs in price units (documented assumptions, not broker quotes): gold USD/oz, US30 points, BTC USD.
+DISCOVERY_MARKETS = (("XAUUSD", "BIQUOTE_AGGREGATE"), ("US30", "BIQUOTE_AGGREGATE"), ("BTCUSD", "BIQUOTE_AGGREGATE"), ("STEP_INDEX", "DERIV_PUBLIC"))   # the four active markets
 SPREAD = {"XAUUSD": 0.40, "US30": 3.0, "BTCUSD": 25.0}
 # Step Index is a synthetic Deriv instrument whose real execution cost has not been verified. No value is guessed: research and
 # paper testing for it wait (EXECUTION_COST_UNVERIFIED) until a verified round-trip cost is recorded in lab_control as 'cost:STEP_INDEX'.
@@ -217,8 +218,9 @@ class Runner:
         except Exception:
             pass                            # evidence seeding must never stop scheduling
         if not self.paused():
-            self.queue.enqueue("DISCOVERY_ROUND", f"STEP_INDEX:DERIV_PUBLIC:300:{now // 86400}", {"symbol": "STEP_INDEX", "provider": "DERIV_PUBLIC", "tf": 300, "day": now // 86400}, now)
-            n += 1
+            for sym, prov in DISCOVERY_MARKETS:
+                self.queue.enqueue("DISCOVERY_ROUND", f"{sym}:{prov}:300:{now // 86400}", {"symbol": sym, "provider": prov, "tf": 300, "day": now // 86400}, now)
+                n += 1
             # research: one round per strategy per UTC day (the same experiment is never repeated within the day)
             day = now // 86400
             for r in self.backend.query("SELECT artifact_id,symbol,provider,timeframe_seconds FROM lab_strategies ORDER BY uploaded_at LIMIT 20"):
@@ -282,6 +284,7 @@ class Runner:
         from .research_ledger import ResearchLedger
         from .evolution_store import EvolutionStore
         from .step_discovery import discovery_round
+        from . import step_index_spec
         p = job["params"]
         if self.paused():
             return {"status": "PAUSED_BY_OWNER"}
@@ -295,7 +298,9 @@ class Runner:
         if not ok:
             return {"status": "EXECUTION_COST_UNVERIFIED", "symbol": p["symbol"]}
         rep = discovery_round(ResearchLedger(conn), EvolutionStore(conn, baseline_markets=BASELINE_MARKETS), candles=candles, tf=p["tf"], symbol=p["symbol"],
-                              provider=p["provider"], now=self.clock(), spread=spread, source_label="cloud-runner-discovery")
+                              provider=p["provider"], now=self.clock(), spread=spread, source_label="cloud-runner-discovery",
+                              floor=step_index_spec.MIN_STOP_PRICE if p["symbol"] == "STEP_INDEX" else 0.0,
+                              unit=step_index_spec.PIP if p["symbol"] == "STEP_INDEX" else spread)
         conn.commit()
         keep = ("status", "reason", "candidates_tested", "rejected_on_training", "screened", "neighbours_positive", "random_entry_p", "alpha_adjusted", "holdout_looks", "classification", "execution")
         return {k: rep[k] for k in keep if k in rep}

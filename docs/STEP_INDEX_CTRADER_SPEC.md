@@ -61,3 +61,10 @@ Known limit of the null: it re-times entries and keeps each position's side and 
 - Native cTrader C# indicator or cBot export: not generated. No candidate has survived, and no compiler or cTrader runtime is available here to check one.
 - Pine export exists for survivors but is unchecked against TradingView, and Step Index data is not assumed to exist there.
 - Original Step Index strategies and their hashes are untouched.
+
+## Update: execution model, export and four-market discovery
+
+- `quorum/step_execution.py`: size check against the owner-supplied 0.1-100 lot range (volume STEP unverified, so sizes are PROVISIONAL_STEP and never "executable"); 8-pip stop check; spread/slippage cost in USD (1 pip at 0.1 lot = 0.10 USD); hypothetical scenarios; swap is modelled only after `swap_convention_and_timezone` is VERIFIED.
+- `step_index_spec.record_verification(...)` appends a VERIFIED row for one required item. It needs a named source and recorder. Nothing is auto-verified.
+- `quorum/ctrader_export.py`: generates a C# cBot for survivors only. It is UNCOMPILED_UNVERIFIED (no .NET or cTrader toolchain here, and signals are not parity-checked). `ExecuteOrders` defaults to false, so it only logs signals. It refuses live accounts, normalises volume, and keeps the 8-pip floor. A drawing indicator is not generated.
+- Discovery now runs daily on all four active markets (XAUUSD, US30, BTCUSD, Step Index). Non-Step markets assume no stop floor, and their "N-pip" scenarios mean N times that market's baseline spread. No discovery alerts are raised for any of them.
