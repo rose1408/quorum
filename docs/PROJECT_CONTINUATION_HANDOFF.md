@@ -105,3 +105,10 @@ Single status list: docs/COMPLETION_LEDGER.md. Premium Fusion v1.05 source is in
 2. Confirm the first drain-mode runner run in GitHub Actions; roll back with RUNNER_MODE=continuous if needed.
 3. Deploy the Worker (optional upload timeframe) through the release gates, then re-upload Premium Fusion with timeframe M15 only if the owner wants that binding (new upload id, same source hash).
 4. Owner actions pending: MT5 metadata, email secrets, Exness terms review before any tick import.
+
+## Handoff 2026-12-09
+1. Watch qualified bars per stream (latest `lab_quality_reports`); when a stream reaches 1,000 the runner starts its first research round on its own. Do not lower the minimum.
+2. Owner re-uploads Premium Fusion with timeframe M15 and supplies tick size, tick value, point value; until then no genuine Premium Fusion baseline.
+3. Fri Dec 11 22:00 UTC onward: weekend-closure repair and Friday-close evidence (scheduled reminders exist).
+4. Keep dashboards from polling faster; check `worker-http` daily reads stay small.
+5. Daily-report email, if wanted, needs an owner decision (new outbox kind); not implemented.
