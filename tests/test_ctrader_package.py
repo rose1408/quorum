@@ -27,7 +27,8 @@ class Package(unittest.TestCase):
                 self.assertIn("ExecutionVerifiedBuild = false", code)
                 self.assertIn("if (!ExecutionVerifiedBuild) return;", code)
                 self.assertLess(code.index("if (!ExecutionVerifiedBuild) return;"), code.index("ExecuteMarketOrder"))
-            self.assertIn("UNVERIFIED", open(os.path.join(d, "README.md")).read())
+            with open(os.path.join(d, "README.md"), encoding="utf-8") as fh:
+                self.assertIn("UNVERIFIED", fh.read())
 
     def test_compare_script_passes_identical_signals_and_fails_perturbed_ones(self):
         with tempfile.TemporaryDirectory() as d:
@@ -82,10 +83,11 @@ class Zip(unittest.TestCase):
             a, b = os.path.join(d, "a.zip"), os.path.join(d, "b.zip")
             pk.build_zip(a)
             pk.build_zip(b)
-            self.assertEqual(open(a, "rb").read(), open(b, "rb").read())
-            z = zipfile.ZipFile(a)
-            self.assertIsNone(z.testzip())
-            names = {n.split("/", 1)[1]: z.read(n) for n in z.namelist()}
+            with open(a, "rb") as fa, open(b, "rb") as fb:
+                self.assertEqual(fa.read(), fb.read())
+            with zipfile.ZipFile(a) as z:                # closed before the temp dir is removed (Windows cannot delete an open file)
+                self.assertIsNone(z.testzip())
+                names = {n.split("/", 1)[1]: z.read(n) for n in z.namelist()}
             self.assertEqual(len([n for n in names if n.endswith(".cs")]), 5)
             for line in names["SHA256SUMS.txt"].decode().splitlines():
                 h, n = line.split("  ")
