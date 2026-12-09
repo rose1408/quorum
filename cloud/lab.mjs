@@ -228,10 +228,13 @@ export async function dailyReport(db,now){
 }
 
 // ---- routes --------------------------------------------------------------------------------------------------------------
+const OVERVIEW={v:null,at:0},OVERVIEW_TTL=60;
+export const resetOverviewCache=()=>{OVERVIEW.v=null;OVERVIEW.at=0;};
 export async function labRoute(request,env,ctx,{authorizeOwner,authorizeAutomation=async()=>false,budget=async()=>null,now=()=>Math.floor(Date.now()/1000)}){
   const url=new URL(request.url),path=url.pathname;
   if(path!=="/lab"&&!path.startsWith("/api/lab/"))return null;
   const db=env.RESEARCH_DB,t=now();
+  if(request.method!=="GET")resetOverviewCache();   // any write (test notification, upload, pause) shows up immediately
   const automationPaths=path==="/api/lab/outbox/pending"||path==="/api/lab/outbox/ack"||path==="/api/lab/report/daily";
   const ok=(await authorizeOwner(request,env,ctx))||(automationPaths&&await authorizeAutomation(request,env,ctx));
   if(!ok)return j({error:"OWNER_AUTH_REQUIRED"},403);
@@ -239,7 +242,10 @@ export async function labRoute(request,env,ctx,{authorizeOwner,authorizeAutomati
     "Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"}});
   try{
     if(request.method==="GET"){
-      if(path==="/api/lab/overview")return j(await overview(db,t,await budget()));
+      if(path==="/api/lab/overview"){            // short server-side memo: several open tabs cost one set of D1 reads per minute
+        if(OVERVIEW.v&&t-OVERVIEW.at<OVERVIEW_TTL&&url.searchParams.get("fresh")!=="1")return j(OVERVIEW.v);
+        const v=await overview(db,t,await budget());OVERVIEW.v=v;OVERVIEW.at=t;return j(v);
+      }
       if(path==="/api/lab/strategy"||path==="/api/lab/export"){
         const d=await strategyDetail(db,url.searchParams.get("id")||"");if(!d)return j({error:"NOT_FOUND"},404);
         if(path==="/api/lab/strategy")return j(d);
@@ -355,5 +361,9 @@ async function sendFile(){
 $("fgo").onclick=sendFile;
 async function loadFiles(){const r=await fetch("/api/lab/files");if(!r.ok)return;const d=await r.json();
   $("files").innerHTML=tbl(["File","Kind","Market","Provider","Pieces","Status","Reason"],d.files.map(x=>[esc(x.filename),esc(x.kind+(x.fixture?" (FIXTURE)":"")),esc(x.symbol),esc(x.provider),x.chunks_received+"/"+x.chunk_count,esc(x.status),esc(x.reason||"")]));}
-load();loadFiles();setInterval(()=>{load();loadFiles();},60000);
+// Poll politely: every 5 minutes, never while the tab is hidden, and once on return to the tab (each refresh costs about a dozen D1 queries).
+let lastPoll=Date.now();
+function poll(){if(document.hidden)return;lastPoll=Date.now();load();loadFiles();}
+load();loadFiles();setInterval(()=>{if(Date.now()-lastPoll>=290000)poll();},30000);
+document.addEventListener("visibilitychange",()=>{if(!document.hidden&&Date.now()-lastPoll>=60000)poll();});
 </script></main></body></html>`;

@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {DatabaseSync} from "node:sqlite";
-import {labRoute,emailSection,LAB_PAGE,validateUpload,exportText,LAB_LIMITS,FILE_LIMITS} from "./lab.mjs";
+import {labRoute,resetOverviewCache,emailSection,LAB_PAGE,validateUpload,exportText,LAB_LIMITS,FILE_LIMITS} from "./lab.mjs";
 
 // D1-shaped shim over node:sqlite
 function d1(){
@@ -245,7 +245,20 @@ test("page script renders the Email Notifications section with a stub DOM",async
   const ov={email,runner:{healthy:false,status:"X",ageSeconds:null},paused:false,orders:"DISABLED",strategies:[],uploads:[],paper:[],rejected:[],experiments:[],datasets:[],quality:[],jobs:{},outbox:{},budget:null,meaning:{}};
   const fetchStub=async u=>({ok:true,status:200,json:async()=>String(u).includes("overview")?ov:{files:[]}});
   const run=new Function("document","fetch","crypto","setInterval","window",m);
-  run({getElementById:el},fetchStub,{randomUUID:()=>"n"},()=>0,{});
+  run({getElementById:el,addEventListener(){},hidden:false},fetchStub,{randomUUID:()=>"n"},()=>0,{});
   await new Promise(r=>setTimeout(r,50));
   assert.match(els.emailstat.innerHTML,/NOT CONFIGURED/);assert.match(els.emailstat.innerHTML,/TEST PENDING/);assert.match(els.emailstat.innerHTML,/EMAIL_SMTPAuthenticationError/);
+});
+
+test("overview is memoised for 60 s, refreshed by writes, and the page polls politely",async()=>{
+  resetOverviewCache();
+  const db=d1();db.exec(schema());
+  let calls=0;const raw=db.prepare.bind(db);
+  const spy={prepare:sql=>{if(/FROM lab_jobs GROUP BY status/.test(sql))calls++;return raw(sql);}};
+  const env={RESEARCH_DB:spy};
+  const get=async(u,t)=>labRoute(new Request("https://x"+u),env,{}, {authorizeOwner:async()=>true,now:()=>t});
+  await get("/api/lab/overview",1000);await get("/api/lab/overview",1030);assert.equal(calls,1);
+  await get("/api/lab/overview",1061);assert.equal(calls,2);
+  await get("/api/lab/overview?fresh=1",1062);assert.equal(calls,3);
+  assert.match(LAB_PAGE,/document\.hidden/);assert.doesNotMatch(LAB_PAGE,/setInterval\([^)]*60000\)/);
 });

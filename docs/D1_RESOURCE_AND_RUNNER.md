@@ -39,3 +39,11 @@ notification waited, and the dashboard read the finished run's STOPPED heartbeat
 has not fired reliably. Fix: the runner stays alive (290-minute window, restart job and cron safety net restored) and checks for due work every 600 seconds
 (`RUNNER_IDLE_SECONDS`, clamped to 30-600) instead of every 120. That keeps the heartbeat under the 900-second health rule, bounds delivery latency to about 10 minutes,
 and cuts idle polling about fivefold. Quota backoff, transient-error backoff and heartbeat throttling are unchanged. `RUNNER_MODE=drain` remains available for an external trigger.
+
+## Attribution of the +1,000 queries/hour step (2026-12-09)
+Evidence (Cloudflare analytics plus `quorum_read_budget`): with no runner active on Dec 9 01:00-04:00 UTC, Quorum's baseline was 1,755-1,901 read queries
+and 57-66k rows per hour (Dec 7 baseline: about 1,930 queries and 75-90k rows per hour). On Dec 8 01:00-04:00 UTC it ran 2,995-3,315 queries and 139-192k rows per hour.
+`worker-http` reads were 0 on Dec 6 and Dec 7, 279,718 on Dec 8 and 10,389 on Dec 9 (no dashboard open). Lab job creation was identical before and after the step.
+Conclusion supported by this evidence: the extra load was dashboard traffic. Open `/lab` tabs refreshed `/api/lab/overview` (about 13 D1 queries) every 60 seconds.
+Fix: the page polls every 5 minutes, never while hidden, and refreshes once on return; the Worker memoises the overview for 60 s (writes and `?fresh=1` bypass it).
+Not claimed: which specific tabs or devices were open. After this deploys, `worker-http` per-day reads with a dashboard open should stay near the Dec 9 level.
