@@ -262,3 +262,8 @@ test("overview is memoised for 60 s, refreshed by writes, and the page polls pol
   await get("/api/lab/overview?fresh=1",1062);assert.equal(calls,3);
   assert.match(LAB_PAGE,/document\.hidden/);assert.doesNotMatch(LAB_PAGE,/setInterval\([^)]*60000\)/);
 });
+
+test("upload form offers a timeframe and sends it",()=>{
+  assert.match(LAB_PAGE,/<select id="utf"[^>]*><option value="M5">M5<\/option><option value="M15">M15/);
+  assert.match(LAB_PAGE,/symbol:\$\("sym"\)\.value,timeframe:\$\("utf"\)\.value/);
+});
