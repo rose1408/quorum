@@ -239,3 +239,7 @@ Owner confirmed Gmail delivery. Added: DAILY_RESEARCH_REPORT email (quorum/daily
 (quorum/aggregate.py; 712/712 complete buckets match the provider's native M15), Step Index back in the lab (M5 and derived M15 quality assessment; research gated on a verified
 execution cost and an uploaded strategy), exponential rate-limit backoff in the Deriv collector, daily AGGREGATION_CHECK evidence job, cache-authorization test. Runner changes take
 effect at the next runner restart (workflows run from main); the collector change at the next collector chain restart. No Worker deploy was needed.
+
+
+## Step Index (Dec 9 evening)
+Owner-supplied cTrader specs are stored as append-only evidence. Execution assumptions are PROVISIONAL (1-pip baseline). Daily DISCOVERY_ROUND runs on qualified bars only. Alerts are suppressed until every required item is VERIFIED. See docs/STEP_INDEX_CTRADER_SPEC.md.

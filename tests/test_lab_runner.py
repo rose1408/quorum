@@ -40,7 +40,7 @@ class RunnerTests(unittest.TestCase):
         from quorum.lab_runner import TARGETS, SLOW_TARGETS, BASE_TF
         hourly = len([t for t in TARGETS if t not in SLOW_TARGETS])      # the clock is not on a 6-hour boundary, so slow targets are absent
         daily_checks = len([t for t in TARGETS if t[2] > BASE_TF])        # one cross-check per stream per UTC day
-        first = hourly + daily_checks + 1                                 # + the hourly ALERT_CHECK
+        first = hourly + daily_checks + 1 + 1                             # + the hourly ALERT_CHECK + the daily Step Index DISCOVERY_ROUND
         self.assertEqual(clk.t // 86400, (clk.t + 3600) // 86400)
         a = r.tick()
         r.tick()
@@ -48,7 +48,7 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(r.queue.summary(), {"PENDING": first})
         clk.t += 3600
         r.tick()
-        self.assertEqual(r.queue.summary(), {"PENDING": first + hourly + 1})   # new hour: quality + alert again; daily checks are idempotent
+        self.assertEqual(r.queue.summary(), {"PENDING": first + hourly + 1})   # new hour: quality + alert again; daily checks and the daily discovery are idempotent
 
     def test_quality_report_flags_gaps_and_is_stored(self):
         d1, clk, r = make()
@@ -62,7 +62,7 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual((q["gap_total"], q["classes"], q["verdict"]), (1, {"UNEXPLAINED_MISSING": 1}, "NOT_QUALIFIED"))
         self.assertEqual(q["gaps"][0]["bars"], 10)
         from quorum.lab_runner import TARGETS, SLOW_TARGETS, BASE_TF
-        self.assertEqual(r.queue.summary().get("DONE"), len([t for t in TARGETS if t not in SLOW_TARGETS]) + len([t for t in TARGETS if t[2] > BASE_TF]) + 1)
+        self.assertEqual(r.queue.summary().get("DONE"), len([t for t in TARGETS if t not in SLOW_TARGETS]) + len([t for t in TARGETS if t[2] > BASE_TF]) + 1 + 1)   # + ALERT_CHECK + daily DISCOVERY_ROUND
 
     def test_crashed_runner_job_is_recovered_by_another_runner(self):
         d1, clk, a = make()
@@ -501,3 +501,27 @@ class DerivedAndStepIndex(unittest.TestCase):
         self.assertTrue(any(k.startswith("STEP_INDEX:DERIV_PUBLIC:300:") for k in keys))
         self.assertFalse(any(k.startswith("STEP_INDEX:DERIV_PUBLIC:900:") for k in keys))
         self.assertTrue(self.d1.query("SELECT 1 FROM lab_jobs WHERE kind='AGGREGATION_CHECK' LIMIT 1"))
+
+
+class StepIndexDiscoveryRunner(unittest.TestCase):
+    def test_seed_runs_on_tick_and_cost_becomes_provisional_not_verified(self):
+        from quorum import step_index_spec as spec
+        from quorum.lab_runner import spread_for, alerts_allowed
+        d1, clk, r = make()
+        r.tick()
+        self.assertEqual(spread_for(d1, "STEP_INDEX"), (0.1, True))
+        self.assertFalse(alerts_allowed(d1, "STEP_INDEX"))
+        self.assertTrue(spec.execution_status(d1)["provisional"])
+        n = d1.query("SELECT COUNT(*) n FROM lab_instrument_evidence")[0]["n"]
+        r.tick()
+        self.assertEqual(d1.query("SELECT COUNT(*) n FROM lab_instrument_evidence")[0]["n"], n)
+
+    def test_discovery_job_is_blocked_without_qualified_bars_and_never_alerts(self):
+        d1, clk, r = make()
+        r.tick()
+        while r.run_one():
+            pass
+        rows = d1.query("SELECT status FROM lab_jobs WHERE kind='DISCOVERY_ROUND'")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["status"], "DONE")
+        self.assertEqual(d1.query("SELECT COUNT(*) n FROM lab_outbox WHERE kind!='DAILY_RESEARCH_REPORT'")[0]["n"], 0)

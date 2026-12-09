@@ -1,5 +1,7 @@
 # Step Index reactivation (2026-12-09)
 
+> Update (Dec 9 evening): a Pine upload is no longer required for Step Index research. Original discovery runs automatically; see STEP_INDEX_CTRADER_SPEC.md.
+
 ## Audit of the Deriv HTTP 429 problem
 - 429s came from the **Cloudflare Worker's** poller (shared Cloudflare egress addresses), about 21-26 a day, plus the
   Worker's history backfill. They did not come from the GitHub collector.
