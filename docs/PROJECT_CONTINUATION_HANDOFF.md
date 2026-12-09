@@ -117,5 +117,5 @@ Single status list: docs/COMPLETION_LEDGER.md. Premium Fusion v1.05 source is in
 1. After merge, confirm the first DAILY_RESEARCH_REPORT row appears at the next ALERT_CHECK after 00:00 UTC and reaches DELIVERED; ask the owner to confirm receipt.
 2. Confirm the runner restarted on the new code (new job kinds AGGREGATION_CHECK; STEP_INDEX quality reports under `STEP_INDEX:DERIV_PUBLIC:300`) and that at least three interval-mode restarts keep the heartbeat under 900 s.
 3. Owner inputs still needed: Premium Fusion M15 registration + MT5 tick size/value/point value; Step Index Pine source (upload on M5) and a verified execution cost (`lab_control` key `cost:STEP_INDEX`); Exness terms review.
-4. Pull Cloudflare D1 analytics for a complete UTC day and compare to `quorum_read_budget` (Dec 8 recorded 573,859 rows read) before claiming reconciliation.
+4. D1 reconciliation measured (Dec 8: platform 775,598 vs Quorum-recorded 573,859 rows read, 74%); the ~26% gap is unattributed. Next: find which statements are unmetered (profile table `quorum_query_profile`) and repeat for Dec 10.
 5. Fri Dec 11 22:00 UTC onward: Friday-close and weekend observations (reminders exist). Do not declare calendar acceptance on one Friday.
