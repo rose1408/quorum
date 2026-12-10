@@ -22,7 +22,7 @@ TERMINAL = {
     "volume_in_units_min": 1, "volume_in_units_max": 1000, "volume_in_units_step": 0.1,
     "derived_min_lots": 0.1, "derived_max_lots": 100, "derived_volume_step_lots": 0.01,
     "commission": 0, "commission_type": "UsdPerMillionUsdVolume", "swap_long": -1, "swap_short": -1, "swap_calculation_type": "Percentage",
-    "swap_3_days_rollover": None, "trading_mode": "FullAccess", "terminal_margin_estimate_0_1_lot_usd": 0.73, "owner_calculated_margin_0_1_lot_usd": 0.73021,
+    "swap_3_days_rollover": None, "trading_mode": "FullAccess", "ask_at_spec_read": 7302.1, "terminal_margin_estimate_0_1_lot_usd": 0.73, "owner_calculated_margin_0_1_lot_usd": 0.73021,
 }
 SPREAD_SMOKE = {"duration_seconds": 78, "samples": 80, "min_pips": 1, "median_pips": 1, "mean_pips": 1, "p95_pips": 1, "p99_pips": 1, "max_pips": 1, "histogram": {"1": 80}}
 
@@ -41,8 +41,11 @@ def reconcile():
     out.append(("baseline_spread_cost_per_0_1_lot_usd", round(spec.BASELINE_SPREAD_PIPS * t["pip_value_per_unit_usd"] * t["lot_size_units"] * 0.1, 10), "DERIVED_CONSISTENT",
                 "1 pip x pip value x 0.1 lot; Quorum charges the spread in price units (1 pip = 0.1), independent of lot size, so volume step does not change the research cost model"))
     out.append(("min_stop_price_from_8_pips", spec.MIN_STOP_PRICE, "DERIVED_CONSISTENT", "8 pips x 0.1 = 0.8 price units: the floor the Quorum candidates use; the minimum stop itself was not re-read from the terminal in this run"))
-    implied_ask = round(t["owner_calculated_margin_0_1_lot_usd"] * t["account_precise_leverage"] / (0.1 * t["lot_size_units"]), 2)
-    out.append(("implied_ask_from_owner_margin_calc", implied_ask, "DERIVED_NOT_VERIFIED", "0.73021 x 10000 / 1 unit; the ask price used is implied, not logged"))
+    formula = round(0.1 * t["lot_size_units"] * t["ask_at_spec_read"] / t["account_precise_leverage"], 5)
+    out.append(("margin_formula_with_logged_ask", formula, "DERIVED_CONSISTENT" if abs(formula - t["owner_calculated_margin_0_1_lot_usd"]) < 1e-9 else "CONSISTENCY_FLAG",
+                "1 unit x logged Ask 7302.1 / 10000 equals the owner's calculated margin 0.73021"))
+    out.append(("correction_implied_ask", 7302.1, "CORRECTION", "an earlier row (implied_ask_from_owner_margin_calc, 7302.1, DERIVED_NOT_VERIFIED) described the ask as implied; the original terminal specification log explicitly contained Ask=7302.1. "
+                "The earlier row is preserved (append-only) and is superseded by ask_at_spec_read"))
     out.append(("margin_terminal_vs_formula_agree_at_2dp", round(t["owner_calculated_margin_0_1_lot_usd"], 2) == t["terminal_margin_estimate_0_1_lot_usd"], "DERIVED_CONSISTENT",
                 "formula margin (units x ask / account leverage) rounds to the terminal estimate 0.73; this shows the terminal margin follows the account leverage figure for this instrument at this volume"))
     out.append(("swap_calculation_type_vs_support", t["swap_calculation_type"], "DERIVED_NOT_VERIFIED", "Percentage is compatible with the support-documented formula (rate/100); the formula, day-count and rollover time zone remain pending"))
@@ -80,6 +83,28 @@ def public_doc_records():
     ]
 
 
+FEED_SOURCE = "owner-reported review of the recovered QuorumFeedExport output, 2026-12-10 (the file itself had not reached Quorum when this was recorded)"
+D1_SOURCE = "Quorum read-only D1 query, 2026-12-10: quorum_candles STEP_INDEX DERIV_PUBLIC 300s"
+API_SOURCE = "Deriv public API active_symbols read by Quorum in a browser session, 2026-12-10 (wss://api.derivws.com/trading/v1/options/ws/public)"
+
+
+def feed_records():
+    """(field, value, status, note, source). Owner-reported items are NOT reviewed by Quorum and prove nothing about feed identity."""
+    rep = "OWNER_REPORTED_UNREVIEWED"
+    return [
+        ("native_export_file", {"sha256": "7530423fbf1783ddf8eedd1076bf1d4400bb1748143b99de7e2f85dcd25ee5d4", "bytes": 180921, "name": "Pasted text.txt"}, rep, "checksum recorded so the file can be matched when it is supplied; Quorum has not seen the bytes", FEED_SOURCE),
+        ("native_export_summary", {"instrument": "Step Index", "timeframe": "M5", "kind": "NATIVE_CTRADER_BARS", "is_backtesting": False, "bars_available": 2237, "requested": 2000, "exported": 2000,
+                                   "first_bar_open_utc": "2026-12-03T08:10:00Z", "last_bar_open_utc": "2026-12-10T07:00:00Z", "duplicates": 0, "invalid_ohlc": 0, "off_grid": 0, "misaligned": 0}, rep, "owner-reported inspection; to be reproduced from the file", FEED_SOURCE),
+        ("native_export_missing_slots", ["2026-12-05T08:10:00Z", "2026-12-05T08:15:00Z", "2026-12-05T08:50:00Z"], rep, "owner-reported; the native export has no candle in these slots; not repaired, interpolated or filled", FEED_SOURCE),
+        ("public_candles_present_in_native_window", {"window_utc": ["2026-12-03T08:10:00Z", "2026-12-10T07:00:00Z"], "expected_slots": 2003, "public_candles_found": 2003, "missing_public_slots": 0,
+                                                       "slots_0810_0815_0850_on_2026_12_05": "present in the public data"}, "QUORUM_D1_OBSERVED",
+         "the stored DERIV_PUBLIC Step Index M5 data has every slot of the native window including the three native-missing slots, so these are NOT shared gaps; the stored public data are not a verified archive and no OHLC comparison was possible without the native file", D1_SOURCE),
+        ("public_api_underlying_symbol", {"underlying_symbol": "stpRNG", "underlying_symbol_name": "Step Index 100", "submarket": "step_index", "pip_size": 0.1,
+                                          "siblings": ["stpRNG2 Step Index 200", "stpRNG3 Step Index 300", "stpRNG4 Step Index 400", "stpRNG5 Step Index 500"]}, "PUBLIC_API_OBSERVED",
+         "live active_symbols lists stpRNG as Step Index 100 with pip 0.1; it matches the cTrader base asset name and pip, but the identity of the cTrader instrument with this symbol still needs the candle comparison and is not assumed; the cTrader Open API symbol identifier remains UNVERIFIED", API_SOURCE),
+    ]
+
+
 def verification_rows():
     """The only VERIFIED rows this evidence supports, each scoped in its note."""
     t = TERMINAL
@@ -101,8 +126,15 @@ def seed(backend, now):
     items = [(f, v, s, n, "runner-seed") for f, v, s, n in records()] + [(f, v, "VERIFIED", n, "owner-terminal-evidence") for f, v, n in verification_rows()]
     items += [(f, v, s_, n, "runner-seed") for f, v, s_, n in public_doc_records()]
     added = 0
+    feed = [(f, v, s_, n, "runner-seed", src) for f, v, s_, n, src in feed_records()]
     for field, value, status, note, by in items:
         source = PUBLIC_DOCS_SOURCE if status in ("PUBLIC_DOCS_CONSISTENT", "CONFLICTING_GENERIC_PAGE", "NOT_FOUND") or field == "terminal_swap_time_display_zone" else SOURCE
+        eid = _id(field, value, status, source)
+        if backend.query("SELECT 1 FROM lab_instrument_evidence WHERE evidence_id=?", [eid]):
+            continue
+        backend.query("INSERT INTO lab_instrument_evidence VALUES (?,?,?,?,?,?,?,?,?,?)", [eid, SYMBOL, field, json.dumps(value, sort_keys=True), status, source, OBSERVED_ON, note, int(now), by])
+        added += 1
+    for field, value, status, note, by, source in feed:
         eid = _id(field, value, status, source)
         if backend.query("SELECT 1 FROM lab_instrument_evidence WHERE evidence_id=?", [eid]):
             continue

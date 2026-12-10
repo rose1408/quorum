@@ -57,9 +57,10 @@ What this is: a LIVE OBSERVATION of your demo feed over the time window it ran. 
 1. Add `QuorumFeedExport` to the demo Step Index chart. Leave "Closed M5 candles to export" at 2000 (about 7 days) or lower it if cTrader has less history. Press **Start**.
 2. It prints `FEEDINFO` and `FEEDBAR` lines and then stops itself. Copy every line containing `FEEDBAR` or `FEEDINFO` into `feed_log.txt`. The first and last FEEDBAR times tell you the window.
 3. Get the Deriv public API candles for the SAME window. In the Deriv API playground (developers.deriv.com) send a `ticks_history` request with `"style": "candles"`, `"granularity": 300`, `"end": "latest"` and a `"count"` of about 2500, using the symbol that the `active_symbols` call shows for Step Index. Quorum's research used the identifier `stpRNG`. If `active_symbols` shows a different identifier, write it down: that is itself evidence. Save the reply as `deriv_candles.json`.
-4. Run: `python compare_feed.py --ctrader feed_log.txt --api deriv_candles.json`
+4. Run: `python compare_feed.py --ctrader feed_log.txt --api deriv_candles.json --api-symbol stpRNG`
 5. Send back the JSON it prints, plus the first lines of `FEEDINFO`. If you cannot run Python, send `feed_log.txt` and `deriv_candles.json` and Quorum will run the comparison.
 How to read it: `IDENTICAL` means every candle in the overlap window matched exactly with none missing. `SHIFTED` means a constant timestamp offset (reported in minutes). `PARTIAL` or `DIFFERENT` lists the price differences. `INSUFFICIENT_OVERLAP` means too few candles were compared to conclude anything.
+`MATCH_WITH_GAPS` means every candle present in both feeds is exact but some slots are missing in one or both feeds (reported separately: missing native, missing public, shared gaps). `INVALID_INPUT` means a data-quality or metadata problem (duplicates, invalid or off-grid prices, wrong timeframe or symbol) must be explained first. Prices are compared exactly on the 0.1 tick grid.
 Even `IDENTICAL` only describes that window. It does not by itself prove the two feeds are the same product, that the symbol identifiers are the same, or that ticks are the same.
 
 ## What to send back
