@@ -62,6 +62,24 @@ def records():
     return rows
 
 
+PUBLIC_DOCS_SOURCE = "Deriv public pages read by Quorum, 2026-12-10: deriv.com/trading-calculators/swap-calculator; blog.deriv.com/blog/weekend-swap-free-trading-synthetic-indices (and deriv.be mirror, 2025-11-21); deriv.com/trading-specifications (no Step Index row visible)"
+
+
+def public_doc_records():
+    """What Deriv's own public pages say about swap and rollover. Corroborates the support reply; none of it is a measurement, so nothing here is VERIFIED."""
+    return [
+        ("public_swap_formula", "Swap = (lots x contract size x rollover price) x (swap rate / 100) / 360 x QTE/USD", "PUBLIC_DOCS_CONSISTENT",
+         "matches the support formula; the price is the ROLLOVER price (the last price of the day before the swap is processed), not the ask; QTE/USD is 1 for a USD-quoted index"),
+        ("public_rollover_time_gmt", "20:59 or 21:59 GMT (summer or winter)", "PUBLIC_DOCS_CONSISTENT", "matches support: 21:59 UTC now, 20:59 UTC from 2027-03-14"),
+        ("public_weekend_swap_free_synthetics", "no swap from Friday 21:59 GMT to Monday 21:59 GMT", "PUBLIC_DOCS_CONSISTENT",
+         "stated for all Synthetic Indices on Deriv MT5 and Deriv cTrader; consistent with the screenshot's weekend swaps = disabled; a Step Index-specific statement was not seen"),
+        ("public_page_conflict", "one generic swap FAQ says swaps are normally charged at 00:00 GMT", "CONFLICTING_GENERIC_PAGE", "not instrument-specific and contradicted by the calculator, the blog and support; recorded, not relied on"),
+        ("trading_specifications_page_step_index_row", None, "NOT_FOUND", "the public specifications page showed no Step Index row (first 10 of 70 rows visible), so no published Step Index swap rate, spread or volume step was found"),
+        ("terminal_swap_time_display_zone", "05:59 shown; 21:59 UTC would display as 05:59 only in UTC+8", "UNVERIFIED",
+         "the owner's own zone is UTC+8 (Asia/Manila) but the cTrader display time zone setting was not reported; no swap charge has been observed on a position"),
+    ]
+
+
 def verification_rows():
     """The only VERIFIED rows this evidence supports, each scoped in its note."""
     t = TERMINAL
@@ -81,11 +99,13 @@ def seed(backend, now):
     for sql in spec.SCHEMA:
         backend.query(sql)
     items = [(f, v, s, n, "runner-seed") for f, v, s, n in records()] + [(f, v, "VERIFIED", n, "owner-terminal-evidence") for f, v, n in verification_rows()]
+    items += [(f, v, s_, n, "runner-seed") for f, v, s_, n in public_doc_records()]
     added = 0
     for field, value, status, note, by in items:
-        eid = _id(field, value, status, SOURCE)
+        source = PUBLIC_DOCS_SOURCE if status in ("PUBLIC_DOCS_CONSISTENT", "CONFLICTING_GENERIC_PAGE", "NOT_FOUND") or field == "terminal_swap_time_display_zone" else SOURCE
+        eid = _id(field, value, status, source)
         if backend.query("SELECT 1 FROM lab_instrument_evidence WHERE evidence_id=?", [eid]):
             continue
-        backend.query("INSERT INTO lab_instrument_evidence VALUES (?,?,?,?,?,?,?,?,?,?)", [eid, SYMBOL, field, json.dumps(value, sort_keys=True), status, SOURCE, OBSERVED_ON, note, int(now), by])
+        backend.query("INSERT INTO lab_instrument_evidence VALUES (?,?,?,?,?,?,?,?,?,?)", [eid, SYMBOL, field, json.dumps(value, sort_keys=True), status, source, OBSERVED_ON, note, int(now), by])
         added += 1
     return added

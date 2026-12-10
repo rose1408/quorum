@@ -177,6 +177,21 @@ class TerminalEvidence(unittest.TestCase):
         self.assertEqual(tm.TERMINAL["derived_volume_step_lots"], tm.TERMINAL["volume_in_units_step"] / tm.TERMINAL["lot_size_units"])
 
 
+class PublicDocsEvidence(unittest.TestCase):
+    def test_swap_public_docs_recorded_but_nothing_verified(self):
+        from quorum import step_index_terminal as tm
+        d = SqliteD1()
+        d.query("CREATE TABLE lab_control(k TEXT PRIMARY KEY, v TEXT, updated_at INTEGER, updated_by TEXT)")
+        spec.seed(d, 100)
+        self.assertEqual(tm.seed(d, 200), 0)
+        rows = {r["field"]: r["status"] for r in d.query("SELECT field,status FROM lab_instrument_evidence WHERE source=?", [tm.PUBLIC_DOCS_SOURCE])}
+        self.assertEqual(rows["public_swap_formula"], "PUBLIC_DOCS_CONSISTENT")
+        self.assertEqual(rows["public_page_conflict"], "CONFLICTING_GENERIC_PAGE")
+        self.assertEqual(rows["terminal_swap_time_display_zone"], "UNVERIFIED")
+        self.assertNotIn("VERIFIED", set(rows.values()))
+        self.assertIn("swap_convention_and_timezone", spec.execution_status(d)["missing"])
+
+
 class SpreadMonitor24h(unittest.TestCase):
     def test_histogram_summary_is_exact_and_memory_is_bounded(self):
         import random

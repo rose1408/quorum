@@ -51,3 +51,6 @@ See docs/COMPLETION_LEDGER.md (last section). Core contract fields VERIFIED for 
 
 ## Dec 10 update: Premium Fusion hash investigation; Step Index terminal evidence
 See docs/COMPLETION_LEDGER.md (last two sections). M5 vs M15 Premium Fusion source difference is line endings only (CRLF vs LF); logic identical; both registrations untouched. Step Index: volume_step and account_specifications VERIFIED (demo terminal, scoped); swap/timezone, spread distribution, feed identity pending; gate closed. Owner next: 24-hour QuorumSpreadMonitor (updated version in the ZIP) and QuorumFeedExport.
+
+## Dec 10: byte-level confirmation of the M5/M15 difference
+The owner's original uploaded file (`XAUUSD_Premium_Fusion_v1_05.pine`, 34,293 bytes, LF line endings) has SHA-256 `9bf23fa6fe4ff1d174ac50a69b3fd3cbce5f298c782e7b493c9c9784509865d9`, exactly the stored M15 hash. Converting that same file to CRLF line endings gives `7c33930f3979a724318ea0b58be2db55e72b860d4495b2cd5e461adba540fe93`, exactly the stored M5 hash. The two registrations are therefore the same source in two line-ending forms: formatting-only, no strategy change. Neither registration was modified.
