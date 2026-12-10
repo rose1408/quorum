@@ -94,3 +94,6 @@ See docs/COMPLETION_LEDGER.md (last section). Support statements recorded append
 
 ## Dec 10 update: Premium Fusion hash investigation; Step Index terminal evidence
 See docs/COMPLETION_LEDGER.md (last two sections). M5 vs M15 Premium Fusion source difference is line endings only (CRLF vs LF); logic identical; both registrations untouched. Step Index: volume_step and account_specifications VERIFIED (demo terminal, scoped); swap/timezone, spread distribution, feed identity pending; gate closed. Owner next: 24-hour QuorumSpreadMonitor (updated version in the ZIP) and QuorumFeedExport.
+
+## Dec 10 evening update
+Consolidated completion ledger added to docs/COMPLETION_LEDGER.md. Premium Fusion M5/M15: byte-level formatting-only proof. Swap/rollover corroborated by Deriv public pages (still PENDING: terminal display zone, real swap). Feed comparison waits for the owner existing QuorumFeedExport log.

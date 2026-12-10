@@ -378,3 +378,52 @@ Recorded append-only by `quorum/step_index_terminal.py` (source: owner-run Quoru
 | `feed_identity` | Operational | PENDING (native feed export vs Deriv API) |
 | Execution gate (all five required) | Operational | CLOSED: three of five still pending |
 | QuorumSpreadMonitor 24-hour safety | Engineering | Hardened: exact histogram storage (no list, no cap, no silent truncation), change-or-60-second logging (~1,500 lines/day), `max_gap_seconds`, interim blocks every 10 minutes survive a crash; Python recompute from SPREADHIST. C# still UNCOMPILED beyond the owner's first run of the previous version |
+
+## CONSOLIDATED COMPLETION LEDGER: Thu 2026-12-10 (about 17:30 Manila / 09:30 UTC)
+Three levels are kept separate. Every row cites evidence; nothing is declared complete without it. Automated trading, demo-order placement and real trading are disabled everywhere.
+
+### Level 1: Engineering (code, tests, CI, repository)
+| Item | Status | Evidence |
+|---|---|---|
+| Test suites | PASS | 588 Python (1 skipped), 264 Node, before the final PR of this day |
+| Required CI on `main` | PASS and ENFORCED | six checks required; `enforce_admins` true; no force-push or deletion (branch protection read live) |
+| cTrader parity tooling (CSV route, harness, BarDump, compare tools) | COMPLETE | PRs #36 to #42 |
+| Append-only evidence for Exness XAUUSDm Standard, Deriv support, Step Index terminal and public docs | COMPLETE | PRs #43 to #46; no row of support or public-doc evidence is VERIFIED |
+| Verification utilities (spec, spread monitor, native feed export, compare_feed.py, summarise_spread.py) | COMPLETE as code | C# UNCOMPILED by Quorum; QuorumStepIndexSpec and an earlier QuorumSpreadMonitor ran for the owner; QuorumFeedExport was run by the owner (evidence not yet seen by Quorum) |
+| Spread monitor 24-hour safety (exact histogram, no truncation) | COMPLETE | tests including a simulated 86,400-sample day; updated cBot not yet run by the owner |
+
+### Level 2: Operational (production behaviour and owner-side observation)
+| Item | Status | Evidence |
+|---|---|---|
+| Daily research report | CONFIRMED twice | Dec 9 and Dec 10 reports delivered (attempts 1, one per day) and both owner-confirmed |
+| Jobs in the last 24 h | all DONE | AGGREGATION_CHECK 2, ALERT_CHECK 23, DATA_QUALITY 119, DISCOVERY_ROUND 4, RESEARCH_ROUND 2, VALIDATE_UPLOAD 1 |
+| Collection (M5 unless stated) | RUNNING | BTCUSD 2,299 bars to 09:05Z; US30 2,445; XAUUSD 2,443 (and M15 919); STEP_INDEX 4,105 (DERIV_PUBLIC); USTEC and DE30 stopped on Dec 4 as intended |
+| Friday close Dec 11, weekend and reopening Dec 12 to 14, Dec 14 and 15 report/runner dedupe | SCHEDULED, NOT YET OBSERVED | two scheduled tasks enabled (next runs Dec 12 00:30Z and Dec 15 00:30Z) |
+| Runner restart and crash recovery in production | NOT OBSERVED (not manufactured) | |
+| Heartbeat age | not readable from `lab_control` (behind Access) | |
+| D1 Dec 9 read gap 550,140 rows | UNEXPLAINED | no query changed |
+| Step Index cTrader parity | VERIFIED for one dataset | candles 1,152/1,152; signals 859/859 |
+| Step Index volume step and account specifications | VERIFIED (DEMO account terminal, scoped) | PR #45 |
+| Step Index swap convention and rollover time zone | PENDING | formula and rollover (21:59 UTC; 20:59 UTC from 2027-03-14) agree across Deriv support, Deriv's public swap calculator and its public weekend swap-free page; the cTrader display time zone of the 05:59 swap time and a real swap charge have not been observed. Needed: the owner confirms cTrader's display time zone setting |
+| Step Index spread distribution | PENDING | smoke test only (78 s, 80 samples, all 1 pip); owner's 24-hour run under way |
+| Step Index feed identity | PENDING | QuorumFeedExport log not available to Quorum; comparison not run |
+| Exness XAUUSDm Standard core contract | VERIFIED for that account and symbol only | spread distribution, commission, margin, sessions, feed identity and file provenance UNVERIFIED |
+| Premium Fusion v1.05 M15 registration | ACCEPTED; same source as M5 | byte-level proof: owner file hash equals the M15 hash; its CRLF form equals the M5 hash |
+| Premium Fusion M15 qualified research | NOT YET PERMITTED | XAUUSD M15 round: 910 bars, 307 qualified, DATA_NOT_QUALIFIED (needs 1,000 qualified); an estimate, not evidence, is about 7 to 8 more trading days with no new defect |
+| Step Index execution assumptions | PROVISIONAL | three of five required verifications pending; gate CLOSED |
+
+### Level 3: Strategy and demo eligibility
+| Market | Latest result (Dec 10 00:50Z round) | Status |
+|---|---|---|
+| XAUUSD (M5) | 849 qualified of 2,343 bars | DATA_NOT_QUALIFIED; may cross 1,000 later today if no new defect; the next scheduled round tests it |
+| US30 | 318 qualified | DATA_NOT_QUALIFIED |
+| BTCUSD | 20 candidates tested: 18 too few train trades, 2 train not profitable | NO_CANDIDATE (valid negative result, preserved) |
+| Step Index | 139 of 200 fresh bars at that round | AWAITING_FRESH_HOLDOUT (spent holdouts preserved; first result a valid negative) |
+| Profitability; supervised-demo eligibility | NOT ESTABLISHED; NOT ELIGIBLE | no strategy has passed the research gates; Premium Fusion has no qualified baseline |
+
+### Owner-only items still open
+1. Send the QuorumFeedExport log (`feed_log.txt`, FEEDBAR lines) from the earlier run, plus the Deriv API candles for the same window if you have them. No new run is needed.
+2. Run the updated QuorumSpreadMonitor for 24 hours (in progress).
+3. Confirm cTrader's display time zone (the 05:59 swap time check).
+4. Exness: spread distribution, commission, margin, sessions, and where the earlier XAUUSD files came from.
+5. Tick CSV layout, only if a tick-level test is wanted.
