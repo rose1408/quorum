@@ -20,3 +20,11 @@ Quorum D1 `quorum_candles`, STEP_INDEX / DERIV_PUBLIC / 300s, 2026-12-06T00:00Z 
 ## Claims kept separate
 1. Signal parity: same candles in, same signals out (Python reference vs cBot). PENDING.
 2. Broker-feed identity: Deriv public candles equal the owner's cTrader feed. UNVERIFIED; the carrier route cannot establish it.
+
+## Dec 10 update: owner-observed data sources and harness
+- **Owner-observed (preserved, authoritative for this install):** M1 bars from server, M1 bars from CSV, Tick data from server, M5 bars from server, Tick data from CSV. All three server options (tick, M1, M5) failed with the same cached-data / missing-quotes errors. Public documentation lists fewer options; it is not assumed complete.
+- **Tick CSV:** no public source Quorum found documents the "Tick data from CSV file" layout (public forum threads describe only M1 CSV, and Spotware has not published the binary tick cache format). Quorum does not guess it. Quorum holds no genuine Step Index ticks or M1 candles, only M5 from the Deriv public API, so nothing tick-level can be produced without fabrication. Next step is owner-side: read the layout cTrader shows for that option and name an authorised source of real ticks.
+- **CSV pitfalls from public forum reports (unverified in this build):** quotation marks or a space after commas cause "Invalid date at line"; cTrader logs a "CSV time zone" line for CSV backtests, so a constant time shift is plausible, which `compare_bars.py` is built to detect.
+- **Added:** `QuorumSignalHarness.cs` (fallback 8): embeds the genuine candles and computes the five rules in C# without cTrader data or indicators; `compare_signals.py --tag`. It tests C# signal LOGIC only. UNCOMPILED (no .NET toolchain here); output not yet compared.
+- **Acceptance rule kept:** the carrier route counts only if `compare_bars.py` shows exact reconstruction of the original M5 candles.
+- **Seven verifications kept separate:** compile (five cBots OWNER-CONFIRMED; BarDump and Harness not yet compiled), candle reconstruction PENDING, signal parity PENDING, native runtime compatibility PENDING, feed identity UNVERIFIED, execution accuracy PROVISIONAL, supervised-demo eligibility NOT ELIGIBLE.

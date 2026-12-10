@@ -151,3 +151,57 @@ class PackageWithData(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SignalHarness(unittest.TestCase):
+    def _cands(self):
+        from quorum import step_discovery as sd
+        seen, out = set(), []
+        for c in sd.pool():
+            if c.template not in seen:
+                seen.add(c.template)
+                out.append(c)
+        return out
+
+    def _candles(self):
+        from types import SimpleNamespace as C
+        import random
+        r, p, out = random.Random(7), 100.0, []
+        for i in range(400):
+            o = p
+            p = round(p + r.uniform(-1, 1), 1)
+            out.append(C(ts=1796515200 + i * 300, open=o, high=max(o, p) + 0.3, low=min(o, p) - 0.3, close=p))
+        return out
+
+    def test_harness_embeds_exactly_the_supplied_candles_and_has_no_order_calls(self):
+        from quorum import ctrader_export as ex
+        cs, cands = self._candles(), self._cands()
+        code = ex.signal_harness_cbot(cs, cands)
+        self.assertTrue(ex.has_no_order_calls(code))
+        self.assertEqual(ex.structural_check(code), [])
+        data = code.split('private const string Data = "', 1)[1].split('";', 1)[0]
+        rows = [r.split(",") for r in data.split(";")]
+        self.assertEqual(len(rows), len(cs))
+        for r, c in zip(rows, cs):
+            self.assertEqual((int(r[0]), float(r[1]), float(r[2]), float(r[3]), float(r[4])), (c.ts, c.open, c.high, c.low, c.close))
+        for c in cands:
+            self.assertIn(f'Emit("{c.template}"', code)
+        self.assertEqual(code.count("{"), code.count("}"))
+
+    def test_compare_signals_tag_filters_one_template(self):
+        import importlib.util, os, tempfile
+        spec = importlib.util.spec_from_file_location("cs_tag", os.path.join(os.path.dirname(__file__), "..", "quorum", "ctrader_assets", "compare_signals.py"))
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        with tempfile.TemporaryDirectory() as d:
+            f = os.path.join(d, "log.txt")
+            open(f, "w").write("[ema_cross] SIGNAL 2026-12-06T01:00:00Z Buy\n[momentum] SIGNAL 2026-12-06T02:00:00Z Sell\n")
+            self.assertEqual(m.from_log(f, 0, "ema_cross"), {("2026-12-06T01:00:00Z", "Buy")})
+            self.assertEqual(len(m.from_log(f)), 2)
+
+    def test_package_with_data_includes_harness(self):
+        import tempfile
+        from quorum import ctrader_package as pk
+        with tempfile.TemporaryDirectory() as d:
+            names = pk.build(d, data={"candles": self._candles(), "symbol": "X", "provider": "P", "source": "test", "queried_at": "2026-12-10T00:00:00Z"})
+            self.assertIn("QuorumSignalHarness.cs", names)

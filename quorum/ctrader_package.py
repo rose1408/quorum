@@ -34,14 +34,29 @@ Two different questions are kept apart:
 ## What is inside
 - `QuorumParity_<template>.cs` x5: the strategy cBots (they only log `SIGNAL <bar open time UTC> <Buy|Sell> ...`).
 - `QuorumBarDump.cs`: a no-strategy cBot that logs every bar cTrader builds (`BAR <time> <o> <h> <l> <c>`).
+- `QuorumSignalHarness.cs`: signal-only harness. It embeds the genuine candles and computes the five rules in C# itself. It needs NO backtest data, so it works even when every server-data option fails.
 - `data/step_index_m5_quorum.csv`: genuine Quorum Step Index M5 candles (see `data/PROVENANCE.json`: provider, window, gaps (none were filled), checksum).
 - `data/step_index_m1format_carrier.csv`: the same candles in cTrader's "M1 bars in CSV file" layout. CARRIER ENCODING, NOT GENUINE M1 DATA: one row per M5 candle at its open minute, nothing invented for the other four minutes.
 - `data/expected_signals_<template>.csv`: reference signals computed from the same candles (rows marked `warmup` are not counted).
 - `compare_bars.py`, `compare_signals.py`, `step_signals.py`, `candidates.json`: plain Python 3 tools.
 - `QuorumParity.csproj` (optional, UNVERIFIED), `SHA256SUMS.txt`.
 
-## Why the server-data backtest failed (and what is supported instead)
-"Cached data not available or corrupted" and "Failed to get symbol ... quotes" mean cTrader could not get history for that symbol from the broker's server in the data mode you chose. That is a broker data limitation, not a problem with the cBots. cTrader's documented alternative is a backtest data source of "M1 bars in CSV file". cTrader documents no tick or M5 CSV import, so the carrier file above is the only way to feed it these exact candles.
+## What your cTrader reported (owner-observed, preserved as evidence)
+Your installed cTrader lists these backtest data sources: M1 bars from server (opening prices), M1 bars from CSV file (opening prices), Tick data from server (accurate), M5 bars from server (opening prices), Tick data from CSV file. Generic public documentation lists fewer options, so your own list is treated as authoritative.
+Tick data from server, M1 bars from server and M5 bars from server all failed with the same cached-data / missing-symbol-quotes errors. That is a broker-history limitation, not a problem with the cBots.
+The CSV layout is publicly documented ONLY for "M1 bars in CSV file" (`Date,Time,Open,High,Low,Close,Volume`, comma separated, no quotation marks, no space after commas). The layout of "Tick data from CSV file" is NOT documented in any source Quorum could find, so Quorum does not guess it. Genuine Step Index ticks or M1 candles are not held by Quorum (only M5), so nothing tick-level can be produced without inventing data. When you pick "Tick data from CSV file" cTrader may show the format it expects; if it does, send that text and Quorum will only convert real tick data you obtain from an authorised source.
+
+## Seven separate verifications (passing one never marks another verified)
+| Verification | Status |
+|---|---|
+| 1. C# compilation (five strategy cBots) | OWNER-CONFIRMED |
+| 1b. C# compilation (QuorumBarDump, QuorumSignalHarness) | NOT YET COMPILED |
+| 2. Candle reconstruction (compare_bars.py on the carrier route) | PENDING |
+| 3. Strategy signal parity | PENDING (harness gives logic parity only; carrier route gives cBot parity) |
+| 4. Native cTrader runtime compatibility (built-in indicators on cTrader-built bars) | PENDING |
+| 5. Broker-feed identity (Deriv public candles vs your cTrader feed) | UNVERIFIED |
+| 6. Execution accuracy (volume step, swap, spread, margin) | PROVISIONAL, owner items open |
+| 7. Supervised-demo eligibility | NOT ELIGIBLE: no strategy has passed the research gates |
 
 ## Step 1: carrier check (mandatory before any signal result)
 1. In cTrader open Automate, add `QuorumBarDump.cs` as a new cBot and Build it.
@@ -58,6 +73,22 @@ For each template (`ema_cross`, `rsi_revert`, `donchian_break`, `band_revert`, `
 1. Run `QuorumParity_<template>` the same way (Execute orders OFF), save the log as `log_<template>.txt`.
 2. `python compare_signals.py --history data/step_index_m5_quorum.csv --log log_<template>.txt --template <template> [--offset-minutes N]`
 3. Exit code 0 and `"verdict": "PASS"`: after a 200-bar warm-up, signal sets differ on at most 1% of signal bars. This is signal parity on identical candles only.
+
+## Alternative B: signal-only harness (works without any backtest data)
+This tests the C# strategy logic on the exact genuine candles. It does NOT test cTrader's data handling, cTrader's built-in indicators, or the broker feed, so it proves less than Steps 1 and 2 and never replaces them.
+1. Automate > New cBot > paste `QuorumSignalHarness.cs` > Build. Start ONE instance on any chart of a DEMO account (the symbol does not matter; it uses only its embedded candles). It prints `HARNESS ...` and tagged `[template] SIGNAL ...` lines, then stops itself.
+2. Save the log text as `harness_log.txt`, then for each template:
+   `python compare_signals.py --history data/step_index_m5_quorum.csv --log harness_log.txt --template ema_cross --tag ema_cross`
+3. PASS means the C# maths reproduces the Python reference on identical candles (verification 3, logic only).
+
+## Troubleshooting
+- Build errors: send the first error line exactly. The five strategy cBots already compiled for you; only the two new files are untested.
+- "Invalid date at line": the CSV must have no header, no quotation marks and no space after commas. Do not open and re-save it in Excel.
+- Dates look shifted in the log: run `compare_bars.py`; a constant `SHIFTED` offset means cTrader read the CSV in another time zone (cTrader logs a "CSV time zone" line at the start of a CSV backtest).
+- Errors mentioning cached data or symbol quotes: that is the broker server history. Use the CSV data source, or Alternative B.
+- The log is empty: confirm the instance is running (Automate shows it), then copy the whole log, not a screenshot.
+- Python not installed: install Python 3 from python.org and run the commands from the folder that contains `compare_bars.py`.
+- Checksums: `SHA256SUMS.txt` lists every file; a changed file means the package was edited after it was made.
 
 ## Step 3: what to send back
 The JSON from compare_bars.py, the JSON from each compare_signals.py, any cTrader messages, and your cTrader version.
@@ -88,7 +119,12 @@ def _write_data(outdir, data, cands):
         raise RuntimeError("bar dump contains order calls")
     with open(os.path.join(outdir, "QuorumBarDump.cs"), "w", encoding="utf-8") as f:
         f.write(dump)
-    return list(files) + ["QuorumBarDump.cs"]
+    harness = ex.signal_harness_cbot(candles, cands)
+    if not ex.has_no_order_calls(harness) or ex.structural_check(harness):
+        raise RuntimeError("signal harness failed its safety lint")
+    with open(os.path.join(outdir, "QuorumSignalHarness.cs"), "w", encoding="utf-8") as f:
+        f.write(harness)
+    return list(files) + ["QuorumBarDump.cs", "QuorumSignalHarness.cs"]
 
 
 def build(outdir, execution_verified=False, data=None):

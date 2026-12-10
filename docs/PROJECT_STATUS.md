@@ -248,3 +248,5 @@ Owner-supplied cTrader specs are stored as append-only evidence. Execution assum
 The first daily report was delivered and owner-confirmed (VERIFIED COMPLETE). Engineering and operational acceptance are assessed separately in docs/FINAL_RELEASE_ACCEPTANCE.md. Neither is declared complete. Open: second live daily report, full-day D1 reconciliation, Dec 11-13 observations, cTrader compile/parity, owner-supplied Step Index verifications, Premium Fusion M15 registration and metadata.
 
 Dec 9 night: five cBots compiled in owner's cTrader (owner-confirmed); signal parity PENDING; feed identity UNVERIFIED. CSV carrier package prepared (docs/CTRADER_CSV_PARITY.md). Order placement remains compiled out.
+
+Dec 10: four active markets confirmed (no replacement of BTCUSD). cTrader package now also carries QuorumSignalHarness (signal logic only, uncompiled). Compile of five cBots OWNER-CONFIRMED; parity PENDING; feed identity UNVERIFIED. D1 read gap diagnosed but not fully explained (ledger).
