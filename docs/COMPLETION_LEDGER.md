@@ -321,3 +321,17 @@ Cloudflare GraphQL `d1AnalyticsAdaptiveGroups` (00:00Z to 24:00Z) versus Quorum'
 | Broker-feed identity | Operational | UNVERIFIED |
 | SL/TP numerical parity; execution parity | Operational | UNVERIFIED (not tested) |
 | Profitability; supervised-demo eligibility | Strategy | NOT ESTABLISHED; NOT ELIGIBLE |
+
+## Dec 10: Exness MT5 core contract (XAUUSDm, Standard) and repository controls
+Profile key `XAUUSDm@Exness-MT5Real28/Standard`: a separate profile, NOT the original XAUUSD Pro research profile. Costs, swaps, spreads and historical feed identity are not assumed equal.
+| Item | Level | Status |
+|---|---|---|
+| Core contract spec (digits 3, point/tick 0.001, tick value $0.10, contract 100, volume 0.01/200/0.01, swap long -627.4 pts, short 0, points mode) | Operational | VERIFIED for this account and symbol only (owner-run read-only script `QuorumSymbolSpec`, 2026-12-10) |
+| Pip 0.01, pip $1.00/lot, point $0.10/lot, server UTC+0, rollover 21:00/22:00 UTC, triple swap Wednesday, MT5 history = Bid OHLC at bar-open server time | Operational | BROKER_SUPPORT_CONFIRMED (Exness support, via owner); not terminal-observed |
+| Tick value, pip value, server=GMT sample arithmetic checks | Engineering | DERIVED_CONSISTENT; USD swap per night DERIVED_NOT_VERIFIED |
+| Evidence recorded append-only (`quorum/exness_spec.py`, seeded idempotently by the runner, no gate touched) | Engineering | Implemented and tested |
+| Spread distribution; commission; margin/leverage; trading sessions | Operational | UNVERIFIED |
+| Identity of stored XAUUSD research candles (BIQUOTE_AGGREGATE) with this account's MT5 bars; provenance of previously uploaded files | Operational | UNVERIFIED (not assumed) |
+| Premium Fusion v1.05 M15 upload | Operational | ACCEPTED in production Lab: artifact e6d315d1…b433eb324, tf 900, SHA-256 9bf23fa6…865d9; M5 registration (7c33930f…fe93) untouched. Owner to compare hash with local `sha256sum` |
+| GitHub `main` branch protection | Operational | VERIFIED live: six required checks, enforce_admins, no force-push/deletion |
+| Baseline, profitability, supervised-demo eligibility, automated trading | Strategy | NOT ESTABLISHED; disabled |

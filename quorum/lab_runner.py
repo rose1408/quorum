@@ -217,6 +217,13 @@ class Runner:
             raise
         except Exception:
             pass                            # evidence seeding must never stop scheduling
+        try:
+            from .exness_spec import seed as exness_seed
+            exness_seed(self.backend, now)  # idempotent, append-only; separate profile key, touches no gate
+        except D1QuotaError:
+            raise
+        except Exception:
+            pass
         if not self.paused():
             for sym, prov in DISCOVERY_MARKETS:
                 self.queue.enqueue("DISCOVERY_ROUND", f"{sym}:{prov}:300:{now // 86400}", {"symbol": sym, "provider": prov, "tf": 300, "day": now // 86400}, now)

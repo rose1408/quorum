@@ -256,3 +256,6 @@ Dec 10: C# signal-only logic parity VERIFIED by owner (859/859 on 993 genuine ba
 Dec 10: candle reconstruction first run PARTIAL (992/993 exact, offset 0; terminal bar not logged). Package updated with genuine run-out bars, scope.json and OnStop FINAL; retest pending. Native indicator parity not started; feed identity UNVERIFIED; orders disabled.
 
 Dec 10: native cTrader candle reconstruction (1,152/1,152) and signal parity (859/859, five cBots) VERIFIED for the scoped dataset and parameter sets (owner-reported). Evidence integrated into the qualification workflow as scoped, append-only parity rows; execution gates unchanged. Feed identity UNVERIFIED; SL/TP, execution parity, profitability not established; orders disabled.
+
+## Dec 10 update: Exness XAUUSDm Standard evidence and Premium Fusion M15
+See docs/COMPLETION_LEDGER.md (last section). Core contract fields VERIFIED for XAUUSDm@Exness-MT5Real28/Standard only; support-confirmed items labelled separately; spread distribution, commission, margin/leverage, sessions, feed identity and file provenance remain UNVERIFIED; Premium Fusion M15 ACCEPTED (tf 900, sha 9bf23fa6…865d9), M5 registration untouched; branch protection verified; automated trading disabled.
