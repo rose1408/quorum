@@ -335,3 +335,18 @@ Profile key `XAUUSDm@Exness-MT5Real28/Standard`: a separate profile, NOT the ori
 | Premium Fusion v1.05 M15 upload | Operational | ACCEPTED in production Lab: artifact e6d315d1…b433eb324, tf 900, SHA-256 9bf23fa6…865d9; M5 registration (7c33930f…fe93) untouched. Owner to compare hash with local `sha256sum` |
 | GitHub `main` branch protection | Operational | VERIFIED live: six required checks, enforce_admins, no force-push/deletion |
 | Baseline, profitability, supervised-demo eligibility, automated trading | Strategy | NOT ESTABLISHED; disabled |
+
+## Dec 10: Deriv support reply on Step Index specifications, and verification package
+Evidence recorded append-only in `lab_instrument_evidence` (source: Deriv support reply relayed by the owner; refs deriv.com/trading-specifications, developers.deriv.com/llms/active-symbols.md, developers.deriv.com/llms/ticks-history.md). No row is VERIFIED; the five `REQUIRED_VERIFICATIONS` stay open and Step Index execution stays PROVISIONAL.
+| Item | Level | Status |
+|---|---|---|
+| 0.01-lot volume increment | Operational | SUPPORT_NOT_CONFIRMED (not in published specifications); `volume_step` UNVERIFIED |
+| 1:10000 leverage | Operational | TERMINAL_OBSERVED_NOT_CONFIRMED as instrument-specific |
+| Margin = volume x contract size x price / leverage | Operational | SUPPORT_REPORTED; 0.1 lot at ask 7310.1 gives 0.73101 USD, DERIVED_CONSISTENT with the ticket's 0.73 (relies on the unconfirmed leverage) |
+| Swap = volume x contract size x price x (rate/100) / 360 | Operational | SUPPORT_REPORTED (documented formula); about -0.2031 USD per day at 0.1 lot, ask 7310.1 is DERIVED_NOT_VERIFIED; `swap_convention_and_timezone` UNVERIFIED |
+| Rollover 21:59 UTC, 20:59 UTC from 2027-03-14 | Operational | SUPPORT_REPORTED; the owner's swap time 05:59 equals 21:59 UTC only if the terminal shows UTC+8 (terminal time zone not stated): DERIVED_NOT_VERIFIED |
+| 1-pip spread fixed | Operational | SUPPORT_NOT_CONFIRMED |
+| Historical bid/ask spread distribution | Operational | SUPPORT_UNAVAILABLE; must be observed live; `spread_distribution` UNVERIFIED |
+| Public API underlying_symbol; cTrader Open API symbol identifier; public API vs cTrader feed equivalence | Operational | UNVERIFIED |
+| Read-only utilities: QuorumStepIndexSpec, QuorumSpreadMonitor, QuorumFeedExport, compare_feed.py, summarise_spread.py, beginner README, one ZIP | Engineering | Implemented and unit-tested (Python tools tested; C# UNCOMPILED_UNVERIFIED); no trading functionality, AccessRights None; no gate reads their output |
+| Spec read, live spread distribution, native feed comparison | Operational | PENDING owner runs |
