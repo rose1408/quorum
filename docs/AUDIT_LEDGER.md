@@ -241,3 +241,6 @@ See docs/COMPLETION_LEDGER.md (last two sections). M5 vs M15 Premium Fusion sour
 
 ## Dec 10 evening update
 Consolidated completion ledger added to docs/COMPLETION_LEDGER.md. Premium Fusion M5/M15: byte-level formatting-only proof. Swap/rollover corroborated by Deriv public pages (still PENDING: terminal display zone, real swap). Feed comparison waits for the owner existing QuorumFeedExport log.
+
+## Dec 10 night update
+See docs/COMPLETION_LEDGER.md (last section). The recovered QuorumFeedExport log did not reach Quorum (checksum recorded as owner-reported). Public D1 data cover all 2,003 slots including the three native-missing Dec 5 slots. compare_feed.py hardened. Ask=7302.1 correction recorded. Open API: no OAuth state ever issued; externally blocked.

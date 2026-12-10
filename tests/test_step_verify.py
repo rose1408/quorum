@@ -15,16 +15,25 @@ def _load(name):
 cf, ss = _load("compare_feed"), _load("summarise_spread")
 
 
-def series(n=150, start=1796515200, bump=None):
-    out = {}
+from decimal import Decimal as D
+
+META = {"kind": "NATIVE_CTRADER_BARS", "timeframe": "M5", "is_backtesting": "False", "closed_candles_only": "true", "forming_bar_excluded": "true"}
+
+
+def series(n=150, start=1796515200, bump=None, kind="ctrader", meta=True):
+    s = cf._new(kind)
+    s["meta"] = dict(META) if kind == "ctrader" else {"symbol": "stpRNG", "granularity": 300, "style": "candles"}
     for i in range(n):
         t = start + 300 * i
-        o = 7300 + i * 0.1
-        out[t] = (o, o + 0.5, o - 0.4, o + 0.1)
-    if bump:
-        for t, d in bump.items():
-            out[t] = tuple(x + d for x in out[t])
-    return out
+        o = D("7300") + D(i) / 10
+        s["candles"][t] = (o, o + D("0.5"), o - D("0.4"), o + D("0.1"))
+    for t, d in (bump or {}).items():
+        s["candles"][t] = tuple(x + D(d) for x in s["candles"][t])
+    return s
+
+
+def cmp_(ct, api, **k):
+    return cf.compare(ct, api, api_symbol="stpRNG", **k)
 
 
 class CBots(unittest.TestCase):
@@ -61,38 +70,80 @@ class Package(unittest.TestCase):
 
 class FeedCompare(unittest.TestCase):
     def test_identical(self):
-        r = cf.compare(series(), series())
-        self.assertEqual((r["verdict"], r["exact_ohlc_matches"], r["missing_from_ctrader"], r["missing_from_api"]), ("IDENTICAL", 150, 0, 0))
+        r = cmp_(series(), series(kind="api"))
+        self.assertEqual((r["verdict"], r["exact_ohlc_matches"], r["missing_native_candles"], r["missing_public_candles"], r["shared_gaps"]), ("IDENTICAL", 150, 0, 0, 0))
 
-    def test_missing_and_differences_are_reported_not_filled(self):
-        ct, api = series(), series(bump={1796515200 + 300 * 10: 0.1})
-        del ct[1796515200 + 300 * 20]
-        del api[1796515200 + 300 * 30]
-        r = cf.compare(ct, api)
-        self.assertEqual((r["missing_from_ctrader"], r["missing_from_api"], r["candles_with_price_differences"]), (1, 1, 1))
-        self.assertNotEqual(r["verdict"], "IDENTICAL")
-        self.assertAlmostEqual(r["price_difference_stats"]["open"]["max_abs_diff"], 0.1)
+    def test_missing_each_side_and_shared_gap_are_reported_not_filled(self):
+        ct, api = series(), series(kind="api")
+        t0 = 1796515200
+        del ct["candles"][t0 + 300 * 20]
+        del api["candles"][t0 + 300 * 30]
+        del ct["candles"][t0 + 300 * 40]
+        del api["candles"][t0 + 300 * 40]
+        r = cmp_(ct, api)
+        self.assertEqual((r["missing_native_candles"], r["missing_public_candles"], r["shared_gaps"], r["ohlc_mismatches"]), (1, 1, 1, 0))
+        self.assertEqual(r["verdict"], "MATCH_WITH_GAPS")          # never IDENTICAL while any slot is missing
+        self.assertEqual(r["expected_timestamps_in_overlap_window"], 150)
+
+    def test_price_differences_in_ticks_per_component(self):
+        t0 = 1796515200
+        r = cmp_(series(), series(kind="api", bump={t0 + 3000: "0.1", t0 + 6000: "-0.3"}))
+        self.assertEqual(r["ohlc_mismatches"], 2)
+        self.assertEqual(r["per_component_difference_ticks"]["open"]["max_abs_diff_ticks"], 3)
+        self.assertEqual(r["mismatch_evidence"][0]["diff_ticks"]["close"], -1)
+        self.assertNotIn(r["verdict"], ("IDENTICAL", "MATCH_WITH_GAPS"))
 
     def test_offset_detected(self):
-        api = series()
-        ct = {t + 3600: v_ for t, v_ in api.items()}
-        r = cf.compare(ct, api)
-        self.assertEqual(r["best_offset_minutes"], 60)
-        self.assertEqual(r["exact_matches_at_best_offset"], 150)
+        api = series(kind="api")
+        ct = series()
+        ct["candles"] = {t + 3600: v_ for t, v_ in api["candles"].items()}
+        r = cmp_(ct, api)
+        self.assertEqual((r["best_offset_minutes"], r["exact_matches_at_best_offset"]), (60, 150))
 
-    def test_small_overlap_is_insufficient_and_no_overlap_reported(self):
-        self.assertEqual(cf.compare(series(20), series(20))["verdict"], "INSUFFICIENT_OVERLAP")
-        self.assertEqual(cf.compare(series(150), series(150, start=1700000000))["verdict"], "NO_OVERLAP")
-        self.assertIn("feed identity", cf.compare(series(), series())["gate_note"])
+    def test_small_and_no_overlap(self):
+        self.assertEqual(cmp_(series(20), series(20, kind="api"))["verdict"], "INSUFFICIENT_OVERLAP")
+        self.assertEqual(cmp_(series(150), series(150, start=1700000000, kind="api"))["verdict"], "NO_OVERLAP")
+        self.assertIn("verify feed identity in general", cmp_(series(), series(kind="api"))["gate_note"])
+
+    def test_input_quality_defects_invalidate_the_verdict(self):
+        t0 = 1796515200
+        for defect in ("invalid", "offgrid", "misaligned", "meta"):
+            ct, api = series(), series(kind="api")
+            if defect == "invalid":
+                o, h, l, c = ct["candles"][t0 + 300]
+                ct["candles"][t0 + 300] = (o, h - D("5"), l, c)
+            elif defect == "offgrid":
+                o, h, l, c = ct["candles"][t0 + 300]
+                ct["candles"][t0 + 300] = (o + D("0.05"), h + D("0.05"), l, c)
+            elif defect == "misaligned":
+                ct["candles"][t0 + 301] = ct["candles"][t0 + 300]
+            else:
+                ct["meta"]["timeframe"] = "M15"
+            self.assertEqual(cmp_(ct, api)["verdict"], "INVALID_INPUT", defect)
+
+    def test_duplicates_malformed_and_wrong_public_metadata(self):
+        with tempfile.TemporaryDirectory() as d:
+            log = os.path.join(d, "l.txt")
+            open(log, "w").write("FEEDINFO kind=NATIVE_CTRADER_BARS timeframe=M5 is_backtesting=False closed_candles_only=true forming_bar_excluded=true\n"
+                                 "FEEDBAR 2026-12-06T00:00:00Z 1 2 0.5 1.5\nFEEDBAR 2026-12-06T00:00:00Z 1 2 0.5 1.5\nFEEDBAR 2026-12-06T00:00:00Z 1 2 0.6 1.5\nFEEDBAR garbage\n")
+            s = cf.load_ctrader(log)
+        self.assertEqual((len(s["candles"]), len(s["duplicates_identical"]), len(s["duplicates_conflicting"]), len(s["malformed"])), (1, 1, 1, 1))
+        self.assertEqual(s["candles"][1796515200], (D("1"), D("2"), D("0.5"), D("1.5")))      # first record kept, conflict reported
+        api = series(kind="api")
+        api["meta"] = {"symbol": "stpRNG2", "granularity": 900, "style": "candles"}
+        r = cmp_(series(), api)
+        self.assertEqual(r["verdict"], "INVALID_INPUT")
+        self.assertEqual(len(r["metadata_findings"]), 2)
 
     def test_loaders(self):
         with tempfile.TemporaryDirectory() as d:
             log, js, cs = (os.path.join(d, x) for x in ("l.txt", "a.json", "a.csv"))
             open(log, "w").write("FEEDINFO x\nFEEDBAR 2026-12-06T00:00:00Z 1 2 0.5 1.5\nnoise\n")
-            self.assertEqual(cf.load_ctrader(log), {1796515200: (1.0, 2.0, 0.5, 1.5)})
-            json.dump({"candles": [{"epoch": 1796515200, "open": 1, "high": 2, "low": 0.5, "close": 1.5}]}, open(js, "w"))
+            self.assertEqual(cf.load_ctrader(log)["candles"], {1796515200: (D("1"), D("2"), D("0.5"), D("1.5"))})
+            json.dump({"echo_req": {"ticks_history": "stpRNG", "granularity": 300, "style": "candles"}, "candles": [{"epoch": 1796515200, "open": 1, "high": 2, "low": 0.5, "close": 1.5}]}, open(js, "w"))
             open(cs, "w").write("time,open,high,low,close\n2026-12-06T00:00:00Z,1,2,0.5,1.5\n")
-            self.assertEqual(cf.load_api(js), cf.load_api(cs))
+            self.assertEqual(cf.load_api(js)["candles"], cf.load_api(cs)["candles"])
+            self.assertEqual(cf.load_api(js)["meta"]["symbol"], "stpRNG")
 
 
 class SpreadSummary(unittest.TestCase):
@@ -190,6 +241,24 @@ class PublicDocsEvidence(unittest.TestCase):
         self.assertEqual(rows["terminal_swap_time_display_zone"], "UNVERIFIED")
         self.assertNotIn("VERIFIED", set(rows.values()))
         self.assertIn("swap_convention_and_timezone", spec.execution_status(d)["missing"])
+
+
+class FeedEvidence(unittest.TestCase):
+    def test_recorded_unreviewed_and_never_verified(self):
+        from quorum import step_index_terminal as tm
+        d = SqliteD1()
+        d.query("CREATE TABLE lab_control(k TEXT PRIMARY KEY, v TEXT, updated_at INTEGER, updated_by TEXT)")
+        spec.seed(d, 100)
+        self.assertEqual(tm.seed(d, 200), 0)
+        rows = {r["field"] + "|" + r["status"]: r for r in d.query("SELECT field,status,value FROM lab_instrument_evidence")}
+        self.assertIn("native_export_file|OWNER_REPORTED_UNREVIEWED", rows)
+        self.assertIn("7530423f", rows["native_export_file|OWNER_REPORTED_UNREVIEWED"]["value"])
+        self.assertIn("public_candles_present_in_native_window|QUORUM_D1_OBSERVED", rows)
+        self.assertIn("public_api_underlying_symbol|PUBLIC_API_OBSERVED", rows)
+        self.assertIn("correction_implied_ask|CORRECTION", rows)
+        self.assertIn("ask_at_spec_read|TERMINAL_OBSERVED_LIVE", rows)
+        self.assertNotIn("feed_identity|VERIFIED", rows)
+        self.assertIn("feed_identity", spec.execution_status(d)["missing"])
 
 
 class SpreadMonitor24h(unittest.TestCase):
