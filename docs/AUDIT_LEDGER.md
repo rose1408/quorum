@@ -235,3 +235,6 @@ See docs/COMPLETION_LEDGER.md (last section). Core contract fields VERIFIED for 
 
 ## Dec 10 update: Deriv support reply and Step Index verification package
 See docs/COMPLETION_LEDGER.md (last section). Support statements recorded append-only with non-VERIFIED statuses; all five Step Index verifications remain open. Owner next: build and run QuorumStepIndexSpec, QuorumSpreadMonitor (live, ideally 24h+) and QuorumFeedExport, then compare_feed.py against Deriv public API candles. C# is UNCOMPILED_UNVERIFIED; no orders anywhere.
+
+## Dec 10 update: Premium Fusion hash investigation; Step Index terminal evidence
+See docs/COMPLETION_LEDGER.md (last two sections). M5 vs M15 Premium Fusion source difference is line endings only (CRLF vs LF); logic identical; both registrations untouched. Step Index: volume_step and account_specifications VERIFIED (demo terminal, scoped); swap/timezone, spread distribution, feed identity pending; gate closed. Owner next: 24-hour QuorumSpreadMonitor (updated version in the ZIP) and QuorumFeedExport.

@@ -83,7 +83,7 @@ class SpecTests(unittest.TestCase):
         spec.seed(d, 100)
         st = spec.execution_status(d)
         self.assertEqual((st["verified"], st["provisional"]), (False, True))
-        self.assertEqual(set(st["missing"]), set(spec.REQUIRED_VERIFICATIONS))
+        self.assertEqual(set(st["missing"]), set(spec.REQUIRED_VERIFICATIONS) - {"volume_step", "account_specifications"})  # settled by owner terminal evidence, Dec 10
 
 
 class CandidateTests(unittest.TestCase):
@@ -322,7 +322,7 @@ class ParityEvidence(unittest.TestCase):
         d = self._db()
         st = spec.execution_status(d)
         self.assertEqual((st["verified"], st["provisional"]), (False, True))
-        self.assertEqual(set(st["missing"]), set(spec.REQUIRED_VERIFICATIONS))
+        self.assertEqual(set(st["missing"]), set(spec.REQUIRED_VERIFICATIONS) - {"volume_step", "account_specifications"})  # settled by owner terminal evidence, Dec 10
         self.assertNotIn(spec.PARITY_STATUS, ("VERIFIED",))
         self.assertTrue(all(not f.startswith("ctrader_") for f in spec.REQUIRED_VERIFICATIONS))
         with self.assertRaises(ValueError):
