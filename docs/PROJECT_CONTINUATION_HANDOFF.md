@@ -140,3 +140,5 @@ Code: quorum/step_index_spec.py, quorum/step_discovery.py, runner h_discovery. O
 5. Premium Fusion v1.05 M15 registration and Exness MT5 tick size/value/point value (docs/PREMIUM_FUSION_M15.md, docs/OWNER_MT5_METADATA.md). Status: OPEN.
 6. Daily Gmail report: confirm the Dec 10 report reached the inbox (Dec 9 report already confirmed). Status: OPEN.
 Dates: Dec 11 Friday-close, Dec 12-14 weekend/reopening scheduled checks (four markets).
+
+- cTrader (Dec 10): harness compiled and logic parity VERIFIED (859/859, owner-reported). Owner next: compile QuorumBarDump and run the candle reconstruction check; then the cBots on cTrader-built bars for native indicator parity. Do not mark those verified before compare_bars.py / compare_signals.py pass.

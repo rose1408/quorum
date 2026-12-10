@@ -76,3 +76,6 @@ Trading and order placement remain disabled.
 
 ## 9. Dec 10 directive: markets, cTrader, D1
 Active markets unchanged (XAUUSD, US30, BTCUSD, Step Index); BTCUSD not replaced; USTEC/DE30 stay retired. Stale scheduled observation tasks updated to the four markets. cTrader parity package extended with the signal-only harness and troubleshooting; owner-observed data sources recorded; tick CSV layout undocumented and not guessed (docs/CTRADER_CSV_PARITY.md). D1 read gap diagnosed to the extent evidence allows; unexplained remainder reported in the ledger.
+
+## 10. C# signal-only logic parity
+VERIFIED by owner on Dec 10 (859/859, mismatch 0.0, five candidates, 993 genuine bars). Scope-limited; see docs/CTRADER_CSV_PARITY.md.
