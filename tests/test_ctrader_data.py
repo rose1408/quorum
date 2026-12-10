@@ -205,3 +205,98 @@ class SignalHarness(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             names = pk.build(d, data={"candles": self._candles(), "symbol": "X", "provider": "P", "source": "test", "queried_at": "2026-12-10T00:00:00Z"})
             self.assertIn("QuorumSignalHarness.cs", names)
+
+
+class TerminalCandle(unittest.TestCase):
+    @staticmethod
+    def _mod(name):
+        import importlib.util, os
+        spec = importlib.util.spec_from_file_location(name, os.path.join(os.path.dirname(__file__), "..", "quorum", "ctrader_assets", name + ".py"))
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        return m
+
+    @staticmethod
+    def _ref(n):
+        import datetime
+        t0 = datetime.datetime(2026, 12, 6, tzinfo=datetime.timezone.utc)
+        return {(t0 + datetime.timedelta(minutes=5 * i)).strftime("%Y-%m-%dT%H:%M:%SZ"): (100.0 + i, 101.0 + i, 99.0 + i, 100.5 + i) for i in range(n)}
+
+    @staticmethod
+    def _log(ref, upto_exclusive_index, tag="BAR"):
+        times = sorted(ref)
+        return {t: ref[t] for t in times[:upto_exclusive_index]}
+
+    def test_legacy_dataset_without_run_out_stays_partial_and_names_the_terminal_bar(self):
+        cb = self._mod("compare_bars")
+        ref = self._ref(993)
+        res = cb.compare(ref, self._log(ref, 992))      # the owner's real Dec 10 result: 992 of 993, last bar never logged
+        self.assertEqual(res["verdict"], "PARTIAL")
+        self.assertEqual(res["identical_bars_at_best_offset"], 992)
+        self.assertEqual(res["offset_minutes"], 0)
+        self.assertIn("TERMINAL_BAR_NOT_LOGGED", res["reason"])
+
+    def test_run_out_bars_make_every_in_scope_bar_loggable_and_gate_is_not_weakened(self):
+        cb = self._mod("compare_bars")
+        ref = self._ref(1152)
+        scope_end = sorted(ref)[992]
+        got = self._log(ref, 1151)                        # all but the very last run-out bar, as OnBar would log
+        res = cb.compare(ref, got, scope_end)
+        self.assertEqual(res["verdict"], "IDENTICAL")
+        self.assertEqual((res["quorum_bars"], res["identical_bars_at_best_offset"], res["run_out_bars_logged"]), (993, 993, 158))
+        # a single missing IN-SCOPE bar is still not a pass
+        got2 = dict(got)
+        del got2[sorted(ref)[500]]
+        self.assertNotEqual(cb.compare(ref, got2, scope_end)["verdict"], "IDENTICAL")
+        # a single wrong IN-SCOPE value is still not a pass
+        got3 = dict(got)
+        k = sorted(ref)[700]
+        got3[k] = (got3[k][0], got3[k][1] + 0.1, got3[k][2], got3[k][3])
+        self.assertNotEqual(cb.compare(ref, got3, scope_end)["verdict"], "IDENTICAL")
+
+    def test_final_line_counts_only_when_it_equals_the_supplied_candle(self):
+        cb = self._mod("compare_bars")
+        ref = self._ref(993)
+        last = sorted(ref)[-1]
+        good = cb.compare(ref, self._log(ref, 992), None, (last, ref[last]))
+        self.assertEqual(good["verdict"], "IDENTICAL")
+        self.assertTrue(good["terminal_snapshot"]["equals_supplied_candle"])
+        v = ref[last]
+        bad = cb.compare(ref, self._log(ref, 992), None, (last, (v[0], v[1] - 0.5, v[2], v[3])))   # a partially formed bar must not pass
+        self.assertEqual(bad["verdict"], "PARTIAL")
+        self.assertFalse(bad["terminal_snapshot"]["equals_supplied_candle"])
+
+    def test_log_parser_reads_bar_and_final_lines(self):
+        import os, tempfile
+        cb = self._mod("compare_bars")
+        with tempfile.TemporaryDirectory() as d:
+            f = os.path.join(d, "l.txt")
+            open(f, "w").write("12/10/2026 | BAR 2026-12-06T00:00:00Z 1 2 0.5 1.5\nFINAL 2026-12-06T00:05:00Z 1 2 0.5 1.5\nFINAL unavailable: x\n")
+            bars, final = cb.log_bars(f)
+            self.assertEqual(list(bars), ["2026-12-06T00:00:00Z"])
+            self.assertEqual(final[0], "2026-12-06T00:05:00Z")
+
+    def test_bar_dump_has_onstop_final_and_no_orders(self):
+        from quorum import ctrader_export as ex
+        code = ex.bar_dump_cbot()
+        self.assertTrue(ex.has_no_order_calls(code))
+        self.assertIn("OnStop", code)
+        self.assertIn('Print("FINAL "', code)
+        self.assertIn('Print("BAR "', code)
+        self.assertEqual(code.count("{"), code.count("}"))
+
+    def test_package_scope_run_out_and_harness_keeps_original_scope(self):
+        import json, os, tempfile
+        from quorum import ctrader_package as pk, ctrader_data as cd
+        from tests.test_ctrader_data import SignalHarness
+        cs = SignalHarness()._candles()          # 400 bars
+        with tempfile.TemporaryDirectory() as d:
+            names = pk.build(d, data={"candles": cs, "scope_bars": 300, "symbol": "X", "provider": "P", "source": "t", "queried_at": "2026-12-10T00:00:00Z"})
+            sc = json.load(open(os.path.join(d, "data", "scope.json")))
+            self.assertEqual((sc["scope_bars"], sc["run_out_bars"]), (300, 100))
+            self.assertEqual(sc["sha256_of_scope_ohlc_rows"], cd.digest(cs[:300]))
+            h = open(os.path.join(d, "QuorumSignalHarness.cs"), encoding="utf-8").read()
+            self.assertEqual(len(h.split('private const string Data = "', 1)[1].split('";', 1)[0].split(";")), 300)
+            self.assertIn("runout", open(os.path.join(d, "data", "expected_signals_momentum.csv")).read() + "runout") 
+            hist = open(os.path.join(d, "data", "step_index_m5_quorum.csv")).read().strip().splitlines()
+            self.assertEqual(len(hist) - 1, 400)

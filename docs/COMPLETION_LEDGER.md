@@ -301,3 +301,12 @@ Cloudflare GraphQL `d1AnalyticsAdaptiveGroups` (00:00Z to 24:00Z) versus Quorum'
 | Candle reconstruction (BarDump + compare_bars.py) | Operational | PENDING (BarDump not yet compiled) |
 | Broker-feed identity | Operational | UNVERIFIED |
 | Profitability / supervised-demo eligibility | Strategy | NOT ESTABLISHED / NOT ELIGIBLE |
+
+## Dec 10: candle reconstruction, first owner run
+| Item | Level | Status |
+|---|---|---|
+| QuorumBarDump v1 run in cTrader on the carrier CSV | Operational | OWNER-CONFIRMED |
+| Candle reconstruction, first run | Operational | PARTIAL: 992/993 exact, offset 0, last bar (2026-12-09T10:40Z) not logged (end-of-data behaviour; evidence preserved) |
+| Terminal-bar fix (genuine run-out bars, declared scope, OnStop FINAL) | Engineering | Implemented and unit-tested; not yet run in cTrader |
+| Candle reconstruction, retest on the new package | Operational | PENDING |
+| Native cTrader indicator parity (five cBots) | Operational | PENDING until reconstruction is IDENTICAL |

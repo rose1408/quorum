@@ -35,7 +35,8 @@ Two different questions are kept apart:
 - `QuorumParity_<template>.cs` x5: the strategy cBots (they only log `SIGNAL <bar open time UTC> <Buy|Sell> ...`).
 - `QuorumBarDump.cs`: a no-strategy cBot that logs every bar cTrader builds (`BAR <time> <o> <h> <l> <c>`).
 - `QuorumSignalHarness.cs`: signal-only harness. It embeds the genuine candles and computes the five rules in C# itself. It needs NO backtest data, so it works even when every server-data option fails.
-- `data/step_index_m5_quorum.csv`: genuine Quorum Step Index M5 candles (see `data/PROVENANCE.json`: provider, window, gaps (none were filled), checksum).
+- `data/scope.json`: declares the 993 original candles under test and the 159 genuine run-out bars after them.
+- `data/step_index_m5_quorum.csv`: genuine Quorum Step Index M5 candles (993 in scope + 159 run-out) (see `data/PROVENANCE.json`: provider, window, gaps (none were filled), checksum).
 - `data/step_index_m1format_carrier.csv`: the same candles in cTrader's "M1 bars in CSV file" layout. CARRIER ENCODING, NOT GENUINE M1 DATA: one row per M5 candle at its open minute, nothing invented for the other four minutes.
 - `data/expected_signals_<template>.csv`: reference signals computed from the same candles (rows marked `warmup` are not counted).
 - `compare_bars.py`, `compare_signals.py`, `step_signals.py`, `candidates.json`: plain Python 3 tools.
@@ -50,30 +51,37 @@ The CSV layout is publicly documented ONLY for "M1 bars in CSV file" (`Date,Time
 | Verification | Status |
 |---|---|
 | 1. C# compilation (five strategy cBots) | OWNER-CONFIRMED |
-| 1b. C# compilation | QuorumSignalHarness OWNER-CONFIRMED; QuorumBarDump NOT YET COMPILED |
-| 2. Candle reconstruction (compare_bars.py on the carrier route) | PENDING |
+| 1b. C# compilation | QuorumSignalHarness OWNER-CONFIRMED; QuorumBarDump v1 OWNER-CONFIRMED (ran); v2 with OnStop not yet compiled |
+| 2. Candle reconstruction (compare_bars.py on the carrier route) | PARTIAL: 992/993 exact at offset 0 (owner, Dec 10); the last bar was never logged (end-of-data behaviour). Retest with this package |
 | 3a. C# signal-only logic parity (harness) | VERIFIED by owner for the 993-bar Step Index dataset and these five candidates: 859/859 signals after warm-up, mismatch 0.0 |
-| 3b. cBot signal parity on cTrader-built bars | PENDING |
+| 3b. cBot signal parity on cTrader-built bars (native indicators) | PENDING, only after step 2 is IDENTICAL |
 | 4. Native cTrader runtime compatibility (built-in indicators on cTrader-built bars) | PENDING |
 | 5. Broker-feed identity (Deriv public candles vs your cTrader feed) | UNVERIFIED |
 | 6. Execution accuracy (volume step, swap, spread, margin) | PROVISIONAL, owner items open |
 | 7. Supervised-demo eligibility | NOT ELIGIBLE: no strategy has passed the research gates |
 
-## Step 1: carrier check (mandatory before any signal result)
-1. In cTrader open Automate, add `QuorumBarDump.cs` as a new cBot and Build it.
-2. Add an instance on Step Index, M5 chart. In Backtesting settings set Data = "M1 bars in CSV file" and choose `data/step_index_m1format_carrier.csv`. Set the period to the file's window (see PROVENANCE.json). Run.
-3. Save the cBot log text (the `BAR` lines) as `bardump_log.txt`.
-4. `python compare_bars.py --history data/step_index_m5_quorum.csv --log bardump_log.txt`
-   - `IDENTICAL`: cTrader built exactly Quorum's candles. Go to Step 2.
-   - `SHIFTED`: identical after a constant time offset (cTrader read the CSV times in another time zone). Use `--offset-minutes` with that value in Step 2.
-   - `PARTIAL` / `MISMATCH`, or cTrader still reports missing symbol quotes: STOP. Send the printed JSON and the log. Signal parity cannot be tested this way, and nothing is marked verified.
-If cTrader refuses the file or the symbol, record the exact message; that is a result.
+## Step 1: carrier check (mandatory before any native signal result)
+Result so far (owner, first dataset of 993 bars): 992 of 993 candles matched exactly at offset 0 minutes; the last bar (2026-12-09T10:40Z) was not logged. Reason: `OnBar` logs the bar that just closed, so the last bar of a backtest has no successor and is never logged. This is preserved as evidence. It is NOT treated as a pass: the missing bar stays unverified until it is shown.
+This package fixes that WITHOUT inventing a candle:
+- `data/step_index_m1format_carrier.csv` now holds the original 993 candles (the scope, declared in `data/scope.json`) followed by 159 more GENUINE Quorum candles (2026-12-09T10:45Z to 23:55Z). Those run-out bars exist only so cTrader opens a successor bar after 10:40. They are reported separately and are not required.
+- `QuorumBarDump.cs` is updated: it still logs `BAR` lines and now also prints a `FINAL` line from `OnStop`. A `FINAL` line counts only if it equals the supplied candle exactly; it is a snapshot, not proof of completeness, and whether `OnStop` can read the bar in your build is itself untested.
+Steps:
+1. Automate: open `QuorumBarDump`, paste the new `QuorumBarDump.cs` over it, Build.
+2. New instance on Step Index, M5 chart. Backtesting: Data = "M1 bars in CSV file", choose `data/step_index_m1format_carrier.csv`. Start 2026-12-06, end 2026-12-09 (the file ends 2026-12-09 23:55). Run.
+3. Copy the whole cBot log text into `bardump_log.txt`.
+4. `python compare_bars.py --history data/step_index_m5_quorum.csv --log bardump_log.txt` (it finds `data/scope.json` by itself).
+   - `IDENTICAL`: all 993 original candles reconstructed exactly (run-out bars are listed separately). Go to Step 2.
+   - `SHIFTED`: identical after a constant offset (use `--offset-minutes` in Step 2). Any other verdict: STOP and send the JSON and the log.
+5. If the log still ends before 2026-12-09T23:50Z, tell me the last `BAR` and any `FINAL` line; do not shorten the end date.
+If cTrader refuses the file or symbol, record the exact message; that is a result.
 
-## Step 2: signal parity
-For each template (`ema_cross`, `rsi_revert`, `donchian_break`, `band_revert`, `momentum`):
-1. Run `QuorumParity_<template>` the same way (Execute orders OFF), save the log as `log_<template>.txt`.
-2. `python compare_signals.py --history data/step_index_m5_quorum.csv --log log_<template>.txt --template <template> [--offset-minutes N]`
-3. Exit code 0 and `"verdict": "PASS"`: after a 200-bar warm-up, signal sets differ on at most 1% of signal bars. This is signal parity on identical candles only.
+## Step 2: native cTrader signal parity (the five strategy cBots, built-in indicators)
+This is a different question from the harness result. The cBots use cTrader's own indicators on bars cTrader built, so Step 1 must be IDENTICAL first.
+For each template (`ema_cross`, `rsi_revert`, `donchian_break`, `band_revert`, `momentum`), using the SAME data source and dates as Step 1:
+1. Run `QuorumParity_<template>` (Execute orders OFF), copy the log to `log_<template>.txt`.
+2. `python compare_signals.py --history data/step_index_m5_quorum.csv --log log_<template>.txt --template <template>`
+3. `"verdict": "PASS"` means the signal sets differ on at most 1% after a 200-bar warm-up, inside the declared scope. Differences are expected only from indicator seeding in the first bars; send any FAIL with its `only_in_reference` / `only_in_cbot` lists, unedited.
+Do all five. One PASS never marks another strategy verified.
 
 ## Alternative B: signal-only harness (works without any backtest data)
 This tests the C# strategy logic on the exact genuine candles. It does NOT test cTrader's data handling, cTrader's built-in indicators, or the broker feed, so it proves less than Steps 1 and 2 and never replaces them.
@@ -107,11 +115,13 @@ def _write_data(outdir, data, cands):
     from . import ctrader_data as cd
     os.makedirs(os.path.join(outdir, "data"), exist_ok=True)
     candles = data["candles"]
+    scope_bars = data.get("scope_bars") or len(candles)
     prov = cd.provenance(candles, symbol=data["symbol"], provider=data["provider"], tf=data.get("tf", 300), source=data["source"], queried_at=data["queried_at"])
     files = {"data/step_index_m5_quorum.csv": cd.quorum_csv(candles), "data/step_index_m1format_carrier.csv": cd.carrier_csv(candles),
-             "data/PROVENANCE.json": json.dumps(prov, indent=2) + "\n"}
+             "data/PROVENANCE.json": json.dumps(prov, indent=2) + "\n",
+             "data/scope.json": json.dumps(cd.scope_json(candles, scope_bars), indent=2) + "\n"}
     for c in cands:
-        files[f"data/expected_signals_{c.template}.csv"] = cd.expected_signals_csv(candles, c, WARMUP_BARS)
+        files[f"data/expected_signals_{c.template}.csv"] = cd.expected_signals_csv(candles, c, WARMUP_BARS, scope_bars)
     for n, text in files.items():
         with open(os.path.join(outdir, n), "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
@@ -120,7 +130,7 @@ def _write_data(outdir, data, cands):
         raise RuntimeError("bar dump contains order calls")
     with open(os.path.join(outdir, "QuorumBarDump.cs"), "w", encoding="utf-8") as f:
         f.write(dump)
-    harness = ex.signal_harness_cbot(candles, cands)
+    harness = ex.signal_harness_cbot(candles[:scope_bars], cands)  # the harness embeds ONLY the original scope, so its verified result is unchanged
     if not ex.has_no_order_calls(harness) or ex.structural_check(harness):
         raise RuntimeError("signal harness failed its safety lint")
     with open(os.path.join(outdir, "QuorumSignalHarness.cs"), "w", encoding="utf-8") as f:

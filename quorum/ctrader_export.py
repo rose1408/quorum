@@ -152,7 +152,9 @@ def export_for_survivor(candidate, report, execution_verified=False):
 
 
 def bar_dump_cbot(cls="QuorumBarDump"):
-    """Logs every closed bar the cBot sees so the owner can check that cTrader built the same candles Quorum supplied. It contains no order calls at all."""
+    """Logs every closed bar the cBot sees so the owner can check that cTrader built the same candles Quorum supplied. It contains no order calls at all.
+    OnBar sees a bar only after the NEXT bar opens (Last(1)), so the last bar of a backtest is never logged by OnBar. OnStop additionally prints a FINAL line for the
+    current (last) bar. FINAL is a snapshot, not a completeness guarantee: it counts only if it equals the supplied candle exactly."""
     return (_HEADER.format(status=STATUS, label="bar dump (no strategy)", h="n/a") + f"""using System;
 using System.Globalization;
 using cAlgo.API;
@@ -167,6 +169,24 @@ namespace Quorum
             string t = Bars.OpenTimes.Last(1).ToString("yyyy-MM-ddTHH:mm:ssZ");
             Print("BAR " + t + " " + Bars.OpenPrices.Last(1).ToString(CultureInfo.InvariantCulture) + " " + Bars.HighPrices.Last(1).ToString(CultureInfo.InvariantCulture)
                   + " " + Bars.LowPrices.Last(1).ToString(CultureInfo.InvariantCulture) + " " + Bars.ClosePrices.Last(1).ToString(CultureInfo.InvariantCulture));
+        }}
+
+        protected override void OnStop()
+        {{
+            try
+            {{
+                if (Bars.Count > 0)
+                {{
+                    string t = Bars.OpenTimes.Last(0).ToString("yyyy-MM-ddTHH:mm:ssZ");
+                    Print("FINAL " + t + " " + Bars.OpenPrices.Last(0).ToString(CultureInfo.InvariantCulture) + " " + Bars.HighPrices.Last(0).ToString(CultureInfo.InvariantCulture)
+                          + " " + Bars.LowPrices.Last(0).ToString(CultureInfo.InvariantCulture) + " " + Bars.ClosePrices.Last(0).ToString(CultureInfo.InvariantCulture));
+                }}
+                else Print("FINAL unavailable: no bars");
+            }}
+            catch (Exception e)
+            {{
+                Print("FINAL unavailable: " + e.Message);
+            }}
         }}
     }}
 }}
