@@ -131,3 +131,12 @@ Code: quorum/step_index_spec.py, quorum/step_discovery.py, runner h_discovery. O
 - Next observations: Dec 10 report (first cycle after 00:00Z), Dec 10 full-day D1 query (reminder trig_015GQALAL75CNRSZXWqFCjVA), Dec 11-13 Friday close and weekend (trig_01WiCWTMSfgrDK9MyqD6xaqP).
 
 - cTrader: compile OWNER-CONFIRMED for the five parity cBots. Next: owner runs QuorumBarDump on the carrier CSV, sends the log; run `compare_bars.py` then `compare_signals.py`. Record parity only on a passing result. Feed identity stays UNVERIFIED. See docs/CTRADER_CSV_PARITY.md.
+
+## Owner checklist (consolidated, Dec 10; evidence already supplied is not requested again)
+1. GitHub branch protection: apply `docs/branch_protection.json` (Settings > Branches or Rulesets); blocked from the sandbox. Status: OPEN.
+2. cTrader parity: compile QuorumBarDump and QuorumSignalHarness; run Step 1 carrier check, then Step 2 or Alternative B; send the JSON/logs. Status: OPEN.
+3. Tick CSV: tell Quorum the layout cTrader shows for "Tick data from CSV file" and any authorised genuine tick/M1 source. Status: OPEN.
+4. Step Index account specs, volume increment, margin/leverage (~1:10,000 implied), swap basis and timezone, spread distribution, Deriv-vs-cTrader feed identity: owner screenshots/values. Status: OPEN (execution stays PROVISIONAL).
+5. Premium Fusion v1.05 M15 registration and Exness MT5 tick size/value/point value (docs/PREMIUM_FUSION_M15.md, docs/OWNER_MT5_METADATA.md). Status: OPEN.
+6. Daily Gmail report: confirm the Dec 10 report reached the inbox (Dec 9 report already confirmed). Status: OPEN.
+Dates: Dec 11 Friday-close, Dec 12-14 weekend/reopening scheduled checks (four markets).

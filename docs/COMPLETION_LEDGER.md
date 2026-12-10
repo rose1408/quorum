@@ -268,3 +268,14 @@ Engineering completion is not declared: runner restart cycles, a full-day reconc
 | Carrier bar check (cTrader-built bars equal input) | Operational | PENDING |
 | Signal parity | Operational | PENDING |
 | Broker-feed identity | Operational | UNVERIFIED |
+
+## Dec 10: D1 read-gap diagnostic (bounded, evidence only; no code changed)
+- Dec 9 platform 2,359,769 vs counters 1,809,629 (gap 550,140). `quorum_query_profile` for Dec 9 attributes the Worker's metered reads to designed candle-window loads: rule-runner history reads (`ORDER BY epoch DESC LIMIT ?`, 382 calls, 446,565 rows: the XAU fusion M15 and Step Q M5 windows of 1,500 bars on each new bar), the hourly live-profile refresh (120 calls, 172,496 rows), and the V12 supervisor window (685 calls, 93,160 rows). Together about 712k of the 947,939 worker-scheduled rows. Remaining top statements are small per-call lookups.
+- No redundant or repeated read defect was found in those paths, so no query change was made. Shrinking the 1,500-bar windows would change indicator warm-up and is not justified by this evidence.
+- The counters by design exclude dashboard, MCP and wrangler queries (`BUDGET_COVERAGE`), and the platform also counts index and write-side rows; the writes gap (32,034 vs 14,796) shows the same pattern. The part of the 550,140 gap caused by my own MCP/console investigation queries on Dec 9 cannot be separated from the rest after the fact. The gap therefore stays UNEXPLAINED; platform analytics, not the counter, is the authority.
+- Savings: none claimed. Verification route for any later change: Cloudflare `d1AnalyticsAdaptiveGroups` hourly rows read for this database id, compared on a day with no investigation traffic (Dec 10 or later).
+
+## Dec 10: three completion levels (separate)
+1. Engineering completion: NOT declared. Open: cTrader harness and BarDump unverified in a real build; read-gap unexplained; branch protection not applied.
+2. Full operational acceptance: NOT declared. Open: mailbox receipt of the Dec 10 report, runner restart cycles and crash recovery observed in production, Friday-close/weekend observations Dec 11-14, cTrader parity, owner verifications.
+3. Strategy supervised-demo eligibility: NONE. No strategy has passed the research gates; BTCUSD and Step Index first results are accepted negative results; XAUUSD and US30 not yet qualified.

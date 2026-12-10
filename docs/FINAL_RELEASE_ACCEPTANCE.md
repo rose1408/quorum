@@ -73,3 +73,6 @@ Evidence queried from D1; nothing changed.
 - **Duplicates:** zero duplicate (kind, idem_key) groups in `lab_jobs`.
 - **Not demonstrated by this check:** heartbeat age (not stored in `lab_control`; the heartbeat is read through the Access-protected health endpoint), full-day D1 reconciliation for UTC Dec 9 (separate 10:00 Manila task), observed crash recovery in production, Friday-close/weekend observations.
 Trading and order placement remain disabled.
+
+## 9. Dec 10 directive: markets, cTrader, D1
+Active markets unchanged (XAUUSD, US30, BTCUSD, Step Index); BTCUSD not replaced; USTEC/DE30 stay retired. Stale scheduled observation tasks updated to the four markets. cTrader parity package extended with the signal-only harness and troubleshooting; owner-observed data sources recorded; tick CSV layout undocumented and not guessed (docs/CTRADER_CSV_PARITY.md). D1 read gap diagnosed to the extent evidence allows; unexplained remainder reported in the ledger.
