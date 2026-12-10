@@ -114,6 +114,37 @@ def parity_for(candidate):
             "not_covered": ["broker feed identity", "SL/TP numerical parity", "execution parity", "profitability", "supervised-demo eligibility"]}
 
 
+# ---- Deriv support reply (relayed by the owner, Dec 10 2026). Support statements are NOT terminal measurements and never become VERIFIED here:
+# they use their own statuses and cannot satisfy REQUIRED_VERIFICATIONS. The earlier append-only rows (including the implied-leverage flag) are left as they are.
+SUPPORT_SOURCE = "Deriv support reply relayed by the owner, 2026-12-10 (refs: deriv.com/trading-specifications; developers.deriv.com/llms/active-symbols.md; developers.deriv.com/llms/ticks-history.md)"
+SUPPORT_ON = "2026-12-10"
+SUPPORT_REFERENCES = ("https://deriv.com/trading-specifications", "https://developers.deriv.com/llms/active-symbols.md", "https://developers.deriv.com/llms/ticks-history.md")
+
+
+def support_records():
+    pip = 0.1
+    lots, units, ask, rate, lev = 0.1, 10, 7310.1, -1.0, 10000
+    margin = round(lots * units * ask / lev, 5)
+    swap_day = round(lots * units * ask * (rate / 100) / 360, 5)
+    return [
+        ("volume_increment_0_01_lots", 0.01, "SUPPORT_NOT_CONFIRMED", "the 0.01-lot increment the owner observed is not confirmed by published specifications; volume_step stays UNVERIFIED"),
+        ("account_leverage", "1:10000", "TERMINAL_OBSERVED_NOT_CONFIRMED", "terminal-observed on the account; not independently confirmed as the instrument-specific leverage"),
+        ("margin_formula", "volume x contract size x asset price / leverage", "SUPPORT_REPORTED", "support: observed margin is consistent with this formula"),
+        ("margin_formula_check_usd_0_1_lot", margin, "DERIVED_CONSISTENT", f"0.1 lot x 10 units x {ask} / {lev} = {margin}; the ticket showed 0.73 (consistent; relies on the unconfirmed 1:10000)"),
+        ("swap_formula", "volume x contract size x asset price x (swap rate / 100) / 360", "SUPPORT_REPORTED", "documented formula (per day, notional-based, 360-day year); rate field is a percent"),
+        ("swap_per_day_usd_0_1_lot_at_ticket_ask", swap_day, "DERIVED_NOT_VERIFIED", f"formula with rate {rate}, ask {ask}; one price only, price varies; weekend/triple-day handling not stated; not a terminal measurement"),
+        ("rollover_current_utc", "21:59", "SUPPORT_REPORTED", "current rollover; summer change below"),
+        ("rollover_summer_utc", "20:59", "SUPPORT_REPORTED", "changes to 20:59 UTC on 2027-03-14"),
+        ("rollover_summer_change_date", "2027-03-14", "SUPPORT_REPORTED", ""),
+        ("swap_time_0559_vs_rollover_2159_utc", "8h offset", "DERIVED_NOT_VERIFIED", "the owner's screenshot swap time 05:59 equals 21:59 UTC only if the terminal displays UTC+8; the terminal time zone is not stated in the evidence"),
+        ("spread_1_pip_fixed", None, "SUPPORT_NOT_CONFIRMED", "the observed 1-pip spread is not confirmed as fixed"),
+        ("historical_spread_distribution", None, "SUPPORT_UNAVAILABLE", "not available from the published documentation support reviewed; must be observed live (QuorumSpreadMonitor)"),
+        ("public_api_underlying_symbol", None, "UNVERIFIED", "exact Deriv public API underlying_symbol not confirmed by support"),
+        ("ctrader_open_api_symbol_identifier", None, "UNVERIFIED", "exact cTrader Open API symbol identifier not confirmed; FIX id 270 is not assumed to be it"),
+        ("public_api_ctrader_feed_equivalence", None, "UNVERIFIED", "equivalence of the public API and the cTrader feed remains unverified"),
+    ]
+
+
 SCHEMA = [
     """CREATE TABLE IF NOT EXISTS lab_instrument_evidence(
         evidence_id TEXT PRIMARY KEY, symbol TEXT NOT NULL, field TEXT NOT NULL, value TEXT, status TEXT NOT NULL, source TEXT NOT NULL,
@@ -147,6 +178,13 @@ def seed(backend, now):
             continue
         backend.query("INSERT INTO lab_instrument_evidence VALUES (?,?,?,?,?,?,?,?,?,?)",
                       [eid, SYMBOL, field, json.dumps(value, sort_keys=True), status, PARITY_SOURCE, "2026-12-10", note, int(now), "runner-seed"])
+        added += 1
+    for field, value, status, note in support_records():
+        eid = hashlib.sha256(f"{SYMBOL}|{field}|{json.dumps(value, sort_keys=True)}|{status}|{SUPPORT_SOURCE}".encode()).hexdigest()[:24]
+        if backend.query("SELECT 1 FROM lab_instrument_evidence WHERE evidence_id=?", [eid]):
+            continue
+        backend.query("INSERT INTO lab_instrument_evidence VALUES (?,?,?,?,?,?,?,?,?,?)",
+                      [eid, SYMBOL, field, json.dumps(value, sort_keys=True), status, SUPPORT_SOURCE, SUPPORT_ON, note, int(now), "runner-seed"])
         added += 1
     if not backend.query("SELECT 1 FROM lab_control WHERE k=?", ["cost:" + SYMBOL]):
         backend.query("INSERT INTO lab_control(k,v,updated_at,updated_by) VALUES (?,?,?,?)",
