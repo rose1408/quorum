@@ -63,3 +63,13 @@ Existing unit tests already cover lease expiry recovery, stale-owner rejection, 
 
 ## 7a. cTrader owner confirmation and CSV route
 All five cBots compiled in the owner's cTrader (owner-confirmed). Server backtest of Step Index failed on broker history. The package now carries genuine Quorum M5 candles in an M1-format carrier CSV, reference signals and a mandatory bar check. Signal parity PENDING; feed identity UNVERIFIED. See docs/CTRADER_CSV_PARITY.md.
+
+## 8. Dec 10 scheduled acceptance check (D1 read-only, 2026-12-10 01:30Z)
+Evidence queried from D1; nothing changed.
+- **Second daily report:** `DAILY_RESEARCH_REPORT` for UTC 2026-12-10 created 00:51:12Z, status DELIVERED at 00:51:20Z, attempts 1 (8 s send latency). Created about 51 minutes after 00:00Z (08:00 Manila), because creation is driven by the hourly runner cycle, not by a clock-exact trigger. One row per UTC day; no duplicate row; previous report (Dec 9 09:07Z) unchanged. D1 shows provider-accepted delivery; mailbox receipt of the Dec 10 report is NOT yet owner-confirmed.
+- **Step Index discovery:** latest round `AWAITING_FRESH_HOLDOUT` (fresh_bars 139, needed 200, last spent holdout end 1796806800 = 2026-12-09 09:00Z). The spent holdout was not retried.
+- **Other markets (same round):** XAUUSD `DATA_NOT_QUALIFIED` (849 qualified bars), US30 `DATA_NOT_QUALIFIED` (318), BTCUSD `NO_CANDIDATE` (20 tested, 0 screened). No thresholds changed; no alerts for rejected candidates.
+- **Runner:** in the last 24 h all jobs DONE (DATA_QUALITY 98, ALERT_CHECK 21, AGGREGATION_CHECK 4, DISCOVERY_ROUND 8, RESEARCH_ROUND 2), max fence 1, none failed or stuck. Last job update 00:52:31Z.
+- **Duplicates:** zero duplicate (kind, idem_key) groups in `lab_jobs`.
+- **Not demonstrated by this check:** heartbeat age (not stored in `lab_control`; the heartbeat is read through the Access-protected health endpoint), full-day D1 reconciliation for UTC Dec 9 (separate 10:00 Manila task), observed crash recovery in production, Friday-close/weekend observations.
+Trading and order placement remain disabled.
