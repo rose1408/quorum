@@ -50,15 +50,15 @@ The CSV layout is publicly documented ONLY for "M1 bars in CSV file" (`Date,Time
 ## Seven separate verifications (passing one never marks another verified)
 | Verification | Status |
 |---|---|
-| 1. C# compilation (five strategy cBots) | OWNER-CONFIRMED |
-| 1b. C# compilation | QuorumSignalHarness OWNER-CONFIRMED; QuorumBarDump v1 OWNER-CONFIRMED (ran); v2 with OnStop not yet compiled |
-| 2. Candle reconstruction (compare_bars.py on the carrier route) | PARTIAL: 992/993 exact at offset 0 (owner, Dec 10); the last bar was never logged (end-of-data behaviour). Retest with this package |
-| 3a. C# signal-only logic parity (harness) | VERIFIED by owner for the 993-bar Step Index dataset and these five candidates: 859/859 signals after warm-up, mismatch 0.0 |
-| 3b. cBot signal parity on cTrader-built bars (native indicators) | PENDING, only after step 2 is IDENTICAL |
-| 4. Native cTrader runtime compatibility (built-in indicators on cTrader-built bars) | PENDING |
-| 5. Broker-feed identity (Deriv public candles vs your cTrader feed) | UNVERIFIED |
-| 6. Execution accuracy (volume step, swap, spread, margin) | PROVISIONAL, owner items open |
-| 7. Supervised-demo eligibility | NOT ELIGIBLE: no strategy has passed the research gates |
+| 1. C# compilation (five strategy cBots, harness, QuorumBarDump) | OWNER-CONFIRMED (the OnStop `FINAL` line of the updated BarDump has not been reported; the run-out bars made it unnecessary) |
+| 2. Candle reconstruction | VERIFIED for this dataset (owner-reported, Dec 10): 993/993 original + 159/159 run-out = 1,152/1,152 exact, offset 0 minutes. First run was 992/993 (terminal bar not logged); preserved as evidence |
+| 3a. C# signal-only logic parity (harness) | VERIFIED (owner-reported): 859/859 signals after the 200-bar warm-up, mismatch 0.0 |
+| 3b. Native cTrader signal parity (five cBots, built-in indicators, cTrader-built bars) | VERIFIED for this dataset and these five parameter sets (owner-reported): EMA 49/49, RSI 16/16, Donchian 103/103, Band 220/220, Momentum 471/471 = 859/859, mismatch 0% |
+| 4. Native runtime compatibility | Demonstrated only as above (compile + run + signal logging, ExecuteOrders=False); order placement was never exercised |
+| 5. Broker-feed identity (Deriv public candles vs your cTrader feed) | UNVERIFIED. Parity on identical candles says nothing about the feeds |
+| 6. SL/TP numerical parity, execution accuracy (volume step, swap, spread, margin) | UNVERIFIED / PROVISIONAL; owner items open |
+| 7. Profitability and supervised-demo eligibility | NOT ESTABLISHED / NOT ELIGIBLE: no strategy has passed the research gates |
+Scope: only the 993 original candles plus 159 run-out candles in this package, the five parameter sets in `candidates.json`, and a 200-bar warm-up exclusion. Any other dataset or parameter set needs its own comparison.
 
 ## Step 1: carrier check (mandatory before any native signal result)
 Result so far (owner, first dataset of 993 bars): 992 of 993 candles matched exactly at offset 0 minutes; the last bar (2026-12-09T10:40Z) was not logged. Reason: `OnBar` logs the bar that just closed, so the last bar of a backtest has no successor and is never logged. This is preserved as evidence. It is NOT treated as a pass: the missing bar stays unverified until it is shown.

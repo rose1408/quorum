@@ -310,3 +310,14 @@ Cloudflare GraphQL `d1AnalyticsAdaptiveGroups` (00:00Z to 24:00Z) versus Quorum'
 | Terminal-bar fix (genuine run-out bars, declared scope, OnStop FINAL) | Engineering | Implemented and unit-tested; not yet run in cTrader |
 | Candle reconstruction, retest on the new package | Operational | PENDING |
 | Native cTrader indicator parity (five cBots) | Operational | PENDING until reconstruction is IDENTICAL |
+
+## Dec 10: native cTrader parity (scoped)
+| Item | Level | Status |
+|---|---|---|
+| Candle reconstruction, carrier CSV (993 + 159 run-out) | Operational | VERIFIED for this dataset (owner-reported 1,152/1,152, offset 0) |
+| Native signal parity, five cBots, native indicators | Operational | VERIFIED for this dataset and these parameter sets (owner-reported 859/859, mismatch 0%) |
+| All five cBot compiles; ExecuteOrders=False throughout | Operational | OWNER-CONFIRMED |
+| Parity evidence in the qualification workflow (append-only, scoped, cannot open execution gates) | Engineering | Implemented and tested |
+| Broker-feed identity | Operational | UNVERIFIED |
+| SL/TP numerical parity; execution parity | Operational | UNVERIFIED (not tested) |
+| Profitability; supervised-demo eligibility | Strategy | NOT ESTABLISHED; NOT ELIGIBLE |

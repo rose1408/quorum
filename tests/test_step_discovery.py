@@ -297,3 +297,59 @@ class HoldoutDiscipline(unittest.TestCase):
     def test_limitations_are_stated_and_no_gate_relies_on_a_single_null(self):
         self.assertTrue(any("stops" in t for t in sd.NULL_LIMITATIONS))
         self.assertTrue(any("not proof" in t for t in sd.NULL_LIMITATIONS))
+
+
+class ParityEvidence(unittest.TestCase):
+    def _db(self):
+        d = SqliteD1()
+        d.query("CREATE TABLE lab_control(k TEXT PRIMARY KEY, v TEXT, updated_at INTEGER, updated_by TEXT)")
+        spec.seed(d, 100)
+        return d
+
+    def test_parity_rows_are_recorded_scoped_and_idempotent(self):
+        d = self._db()
+        rows = d.query("SELECT field,status,value FROM lab_instrument_evidence WHERE source=?", [spec.PARITY_SOURCE])
+        fields = {r["field"]: r for r in rows}
+        for t, (params, n) in spec.PARITY_RESULTS.items():
+            self.assertEqual(fields[f"ctrader_signal_parity:{t}"]["status"], spec.PARITY_STATUS)
+        self.assertEqual(sum(spec.PARITY_RESULTS[t][1] for t in spec.PARITY_RESULTS), 859)
+        self.assertEqual(spec.PARITY_CANDLES["total_matched"], 1152)
+        for f in ("ctrader_sl_tp_numeric_parity", "ctrader_execution_parity", "ctrader_profitability"):
+            self.assertEqual(fields[f]["status"], "UNVERIFIED")
+        self.assertEqual(spec.seed(d, 300), 0)
+
+    def test_parity_never_opens_an_execution_gate(self):
+        d = self._db()
+        st = spec.execution_status(d)
+        self.assertEqual((st["verified"], st["provisional"]), (False, True))
+        self.assertEqual(set(st["missing"]), set(spec.REQUIRED_VERIFICATIONS))
+        self.assertNotIn(spec.PARITY_STATUS, ("VERIFIED",))
+        self.assertTrue(all(not f.startswith("ctrader_") for f in spec.REQUIRED_VERIFICATIONS))
+        with self.assertRaises(ValueError):
+            spec.record_verification(d, "ctrader_signal_parity:ema_cross", 1, "x", 1, recorded_by="y")
+
+    def test_parity_applies_only_to_the_exact_tested_parameters(self):
+        from types import SimpleNamespace as C
+        tested = C(template="ema_cross", params=(8, 21))
+        self.assertEqual(spec.parity_for(tested)["scoped_signal_parity"], spec.PARITY_STATUS)
+        self.assertEqual(spec.parity_for(C(template="ema_cross", params=(9, 21)))["scoped_signal_parity"], "NOT_VERIFIED_FOR_THESE_PARAMETERS")
+        self.assertIsNone(spec.parity_for(C(template="ema_cross", params=(9, 21)))["scope"])
+        self.assertEqual(spec.parity_for(C(template="unknown", params=()))["scoped_signal_parity"], "NOT_VERIFIED_FOR_THESE_PARAMETERS")
+        self.assertIn("execution parity", spec.parity_for(tested)["not_covered"])
+
+    def test_every_tested_candidate_matches_the_package_candidates(self):
+        seen = {}
+        for c in sd.pool():
+            seen.setdefault(c.template, c)
+        for t, (params, n) in spec.PARITY_RESULTS.items():
+            self.assertEqual(tuple(seen[t].params), tuple(params), t)
+
+    def test_export_carries_parity_scope_and_still_compiles_orders_out(self):
+        from quorum import ctrader_export as ex
+        first = {}
+        for x in sd.pool():
+            first.setdefault(x.template, x)
+        c = first["momentum"]
+        out = ex.export_for_survivor(c, {"status": "PASSED_RESEARCH_GATES"})
+        self.assertEqual(out["parity"]["scoped_signal_parity"], spec.PARITY_STATUS)
+        self.assertFalse(out["orders_compiled_in"])

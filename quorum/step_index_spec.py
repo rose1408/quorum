@@ -79,6 +79,41 @@ def records():
     return rows
 
 
+# ---- cTrader parity evidence (owner-reported, Dec 10 2026). It is evidence about SIGNAL logic on one dataset, kept apart from the execution items above:
+# it uses its own status (never 'VERIFIED') and its own fields, so it can never satisfy REQUIRED_VERIFICATIONS or open an execution gate.
+PARITY_SOURCE = "owner-reported cTrader logs reviewed with compare_bars.py / compare_signals.py, 2026-12-10"
+PARITY_STATUS = "PARITY_VERIFIED_SCOPED"
+PARITY_SCOPE = {"symbol": SYMBOL, "provider": "DERIV_PUBLIC", "timeframe_seconds": 300, "first_bar_open_utc": "2026-12-06T00:00:00Z",
+                "last_scope_bar_open_utc": "2026-12-09T10:40:00Z", "scope_bars": 993, "run_out_bars": 159, "sha256_of_scope_ohlc_rows":
+                "f391bbf1881846ab0c3c13973cd6c38137720de5ba1fcf5e517601497a60d042", "warmup_bars_excluded": 200, "offset_minutes": 0}
+PARITY_CANDLES = {"scope_matched": 993, "scope_total": 993, "run_out_matched": 159, "run_out_total": 159, "total_matched": 1152, "total_total": 1152}
+PARITY_RESULTS = {"ema_cross": ((8, 21), 49), "rsi_revert": ((25, 75), 16), "donchian_break": ((20,), 103), "band_revert": ((1.5,), 220), "momentum": ((6,), 471)}
+PARITY_NOT_COVERED = (("ctrader_sl_tp_numeric_parity", "stop-loss and take-profit distances were not compared; only signal timestamps and directions"),
+                      ("ctrader_execution_parity", "no order was placed (ExecuteOrders=False); fills, spread, slippage, volume and swap were not tested"),
+                      ("ctrader_profitability", "parity says nothing about profitability"))
+
+
+def parity_records():
+    """(field, value, status, note). Scoped to the dataset and parameter sets above; never reused for another dataset or parameter set."""
+    rows = [("ctrader_candle_reconstruction", {**PARITY_CANDLES, "scope": PARITY_SCOPE}, PARITY_STATUS,
+             "exact OHLC reconstruction of the carrier CSV at offset 0; scope = the original 993 candles plus 159 genuine run-out candles"),
+            ("ctrader_cbot_compile", {"cbots": sorted(PARITY_RESULTS), "execute_orders": False}, PARITY_STATUS, "owner-confirmed builds; ExecuteOrders=False throughout")]
+    for tpl, (params, n) in PARITY_RESULTS.items():
+        rows.append((f"ctrader_signal_parity:{tpl}", {"params": list(params), "matched": n, "total": n, "mismatch_fraction": 0.0, "scope": PARITY_SCOPE}, PARITY_STATUS,
+                     "signal timestamps and directions after the 200-bar warm-up on the native cTrader indicators; not feed identity, SL/TP, execution or profitability"))
+    rows += [(f, None, "UNVERIFIED", note) for f, note in PARITY_NOT_COVERED]
+    return rows
+
+
+def parity_for(candidate):
+    """Does scoped signal-parity evidence apply to this exact template AND parameter set? It never applies to anything else."""
+    hit = PARITY_RESULTS.get(getattr(candidate, "template", None))
+    ok = bool(hit) and tuple(hit[0]) == tuple(candidate.params)
+    return {"scoped_signal_parity": PARITY_STATUS if ok else "NOT_VERIFIED_FOR_THESE_PARAMETERS",
+            "scope": PARITY_SCOPE if ok else None,
+            "not_covered": ["broker feed identity", "SL/TP numerical parity", "execution parity", "profitability", "supervised-demo eligibility"]}
+
+
 SCHEMA = [
     """CREATE TABLE IF NOT EXISTS lab_instrument_evidence(
         evidence_id TEXT PRIMARY KEY, symbol TEXT NOT NULL, field TEXT NOT NULL, value TEXT, status TEXT NOT NULL, source TEXT NOT NULL,
@@ -105,6 +140,13 @@ def seed(backend, now):
             continue
         backend.query("INSERT INTO lab_instrument_evidence VALUES (?,?,?,?,?,?,?,?,?,?)",
                       [eid, SYMBOL, field, json.dumps(value), status, SOURCE, OBSERVED_ON, note, int(now), "runner-seed"])
+        added += 1
+    for field, value, status, note in parity_records():
+        eid = hashlib.sha256(f"{SYMBOL}|{field}|{json.dumps(value, sort_keys=True)}|{status}|{PARITY_SOURCE}".encode()).hexdigest()[:24]
+        if backend.query("SELECT 1 FROM lab_instrument_evidence WHERE evidence_id=?", [eid]):
+            continue
+        backend.query("INSERT INTO lab_instrument_evidence VALUES (?,?,?,?,?,?,?,?,?,?)",
+                      [eid, SYMBOL, field, json.dumps(value, sort_keys=True), status, PARITY_SOURCE, "2026-12-10", note, int(now), "runner-seed"])
         added += 1
     if not backend.query("SELECT 1 FROM lab_control WHERE k=?", ["cost:" + SYMBOL]):
         backend.query("INSERT INTO lab_control(k,v,updated_at,updated_by) VALUES (?,?,?,?)",
