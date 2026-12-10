@@ -254,3 +254,5 @@ Dec 10: four active markets confirmed (no replacement of BTCUSD). cTrader packag
 Dec 10: C# signal-only logic parity VERIFIED by owner (859/859 on 993 genuine bars, five candidates). Native indicator parity, candle reconstruction and feed identity NOT verified; order placement disabled.
 
 Dec 10: candle reconstruction first run PARTIAL (992/993 exact, offset 0; terminal bar not logged). Package updated with genuine run-out bars, scope.json and OnStop FINAL; retest pending. Native indicator parity not started; feed identity UNVERIFIED; orders disabled.
+
+Dec 10: native cTrader candle reconstruction (1,152/1,152) and signal parity (859/859, five cBots) VERIFIED for the scoped dataset and parameter sets (owner-reported). Evidence integrated into the qualification workflow as scoped, append-only parity rows; execution gates unchanged. Feed identity UNVERIFIED; SL/TP, execution parity, profitability not established; orders disabled.

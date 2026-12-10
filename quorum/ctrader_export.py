@@ -144,7 +144,7 @@ def export_for_survivor(candidate, report, execution_verified=False):
     """Only a candidate that passed the research gates is exported. Returns None otherwise."""
     if report.get("status") != "PASSED_RESEARCH_GATES":
         return None
-    out = {"status": STATUS, "cbot_cs": cbot(candidate, execution_verified), "orders_compiled_in": bool(execution_verified), "note": "cBot in signal-log mode (ExecuteOrders=false) stands in for an indicator; a drawing indicator is not generated."}
+    out = {"status": STATUS, "parity": spec.parity_for(candidate), "cbot_cs": cbot(candidate, execution_verified), "orders_compiled_in": bool(execution_verified), "note": "cBot in signal-log mode (ExecuteOrders=false) stands in for an indicator; a drawing indicator is not generated."}
     bad = structural_check(out["cbot_cs"])
     if bad:
         return {"status": "GENERATION_FAILED", "problems": bad}

@@ -82,3 +82,6 @@ VERIFIED by owner on Dec 10 (859/859, mismatch 0.0, five candidates, 993 genuine
 
 ## 11. Candle reconstruction, first run
 PARTIAL (992/993 exact, offset 0, terminal bar not logged). Fix delivered without weakening the gate; retest pending. See docs/CTRADER_CSV_PARITY.md.
+
+## 12. Native cTrader parity
+Candle reconstruction and native signal parity VERIFIED (owner-reported) for the scoped dataset and five parameter sets; integrated into the qualification workflow without touching any gate. See docs/CTRADER_CSV_PARITY.md.
