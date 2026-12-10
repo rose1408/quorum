@@ -12,3 +12,6 @@ Screenshots are fine. Do not include account numbers, passwords or balances.
 Send these in chat as text or screenshots. Until they arrive the datasets stay NOT_QUALIFIED and no research starts on them.
 Already documented from your earlier screenshots: contract size, volume step 0.01 and digits for the three symbols. Tick size and tick value are still needed for the Premium Fusion slippage and profit conversion.
 Bulk tick downloads from Exness stay off until you have read Exness' terms (the archive page states none) and confirm permitted use.
+
+## Dec 10 update: Exness XAUUSDm Standard evidence and Premium Fusion M15
+See docs/COMPLETION_LEDGER.md (last section). Core contract fields VERIFIED for XAUUSDm@Exness-MT5Real28/Standard only; support-confirmed items labelled separately; spread distribution, commission, margin/leverage, sessions, feed identity and file provenance remain UNVERIFIED; Premium Fusion M15 ACCEPTED (tf 900, sha 9bf23fa6…865d9), M5 registration untouched; branch protection verified; automated trading disabled.

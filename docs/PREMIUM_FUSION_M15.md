@@ -45,3 +45,6 @@ this provider; the 5-minute collector history and the provider's own M15 history
   unknown mintick, so no execution-cost translation is made. The runner's documented XAUUSD cost assumption (0.40 USD/oz round trip) stays an assumption.
 - M15 research starts only when the M15 stream itself reaches 1,000 qualified bars. Today the M15 stream has 819 stored bars
   and unqualified-gap history, so it has not started.
+
+## Dec 10 update: Exness XAUUSDm Standard evidence and Premium Fusion M15
+See docs/COMPLETION_LEDGER.md (last section). Core contract fields VERIFIED for XAUUSDm@Exness-MT5Real28/Standard only; support-confirmed items labelled separately; spread distribution, commission, margin/leverage, sessions, feed identity and file provenance remain UNVERIFIED; Premium Fusion M15 ACCEPTED (tf 900, sha 9bf23fa6…865d9), M5 registration untouched; branch protection verified; automated trading disabled.
