@@ -350,3 +350,31 @@ Evidence recorded append-only in `lab_instrument_evidence` (source: Deriv suppor
 | Public API underlying_symbol; cTrader Open API symbol identifier; public API vs cTrader feed equivalence | Operational | UNVERIFIED |
 | Read-only utilities: QuorumStepIndexSpec, QuorumSpreadMonitor, QuorumFeedExport, compare_feed.py, summarise_spread.py, beginner README, one ZIP | Engineering | Implemented and unit-tested (Python tools tested; C# UNCOMPILED_UNVERIFIED); no trading functionality, AccessRights None; no gate reads their output |
 | Spec read, live spread distribution, native feed comparison | Operational | PENDING owner runs |
+
+## Dec 10: Premium Fusion v1.05 M5 vs M15 source comparison (read-only, nothing modified)
+Both stored artifacts compared inside D1 (no write): M5 `6f5a1eeb…c16b4f` (sha 7c33930f…fe93, 34,845 bytes) and M15 `e6d315d1…b433eb324` (sha 9bf23fa6…865d9, 34,293 bytes). Each upload equals its artifact text.
+| Check | Result |
+|---|---|
+| Raw bytes | differ by exactly 552 bytes |
+| Line endings | M5: 552 CRLF pairs (CR 552, LF 552). M15: 0 CR, 552 LF. Same number of lines |
+| Encoding | both pure ASCII (bytes = characters), no BOM (both start `//@`), no tabs; both end with a final newline |
+| Normalised (CR removed) | M5 text equals M15 text exactly (34,293 characters each) |
+| Line-by-line diff | 0 differing lines after normalising line endings |
+| Strategy logic | identical (the text is identical, so inputs, indicators, entries, exits, sizing and stops are identical) |
+Verdict: FORMATTING-ONLY (CRLF vs LF). The timeframe is a registration attribute (300 vs 900), not part of the source. Both registrations and their hashes are preserved; the M15 registration is a legitimate separate artifact because the hash is over the raw bytes. Owner confirmed receipt of the Dec 10 daily research report: mailbox receipt CONFIRMED (two reports now owner-confirmed).
+
+## Dec 10: Step Index live terminal evidence (demo account) and spread-monitor hardening
+Recorded append-only by `quorum/step_index_terminal.py` (source: owner-run QuorumStepIndexSpec and QuorumSpreadMonitor, DEMO, Account.IsLive=False).
+| Item | Level | Status |
+|---|---|---|
+| Terminal properties (lot size 10, units 1/1000/step 0.1, pip/tick 0.1, pip value 0.1 per unit, commission 0 UsdPerMillionUsdVolume, swap -1/-1 Percentage, stop-out 50, FullAccess) | Operational | TERMINAL_OBSERVED_LIVE |
+| Lots: min 0.1, max 100, step 0.01 (units/lot size); pip value 1.00 per lot (0.10 per 0.1 lot) | Operational | DERIVED_CONSISTENT with the Dec 9 screenshot and the Quorum model (PIP 0.1, 8-pip floor 0.8, 1-pip spread cost is price-unit based) |
+| Margin at 0.1 lot: terminal 0.73, formula 0.73021 (implied ask 7302.1) | Operational | consistent at 2 dp; follows the ACCOUNT leverage figure |
+| Leverage 1:10000 | Operational | account-level, demo; instrument-specific/dynamic leverage NOT reported and NOT assumed |
+| `volume_step` | Operational | VERIFIED (terminal, demo; support did not confirm from published specifications) |
+| `account_specifications` | Operational | VERIFIED for this DEMO account only |
+| `swap_convention_and_timezone` | Operational | PENDING (formula and rollover are support-reported; nothing measured) |
+| `spread_distribution` | Operational | PENDING. Live smoke test: 78 s, 80 samples, all 1 pip: LIVE_SMOKE_TEST, not a distribution |
+| `feed_identity` | Operational | PENDING (native feed export vs Deriv API) |
+| Execution gate (all five required) | Operational | CLOSED: three of five still pending |
+| QuorumSpreadMonitor 24-hour safety | Engineering | Hardened: exact histogram storage (no list, no cap, no silent truncation), change-or-60-second logging (~1,500 lines/day), `max_gap_seconds`, interim blocks every 10 minutes survive a crash; Python recompute from SPREADHIST. C# still UNCOMPILED beyond the owner's first run of the previous version |

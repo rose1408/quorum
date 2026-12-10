@@ -45,10 +45,12 @@ Notes: the volume step shown is what YOUR terminal reports; Deriv support did no
 
 ## Part C. Run QuorumSpreadMonitor (let it run as long as you can)
 1. On the same demo Step Index chart add `QuorumSpreadMonitor` and press **Start**. Leave the defaults.
-2. Keep cTrader open and the computer awake. The longer it runs, and the more different times of day it covers, the more useful it is. Step Index trades around the clock, so a full 24 hours (and later a full week) is the useful target; a few minutes is only a smoke test.
-3. Every 10 minutes it prints a `SPREADSUMMARY kind=INTERIM` line. When you stop it, it prints `SPREADSUMMARY kind=FINAL` and `SPREADHIST` lines.
-4. Copy the whole log into `spread_log.txt` (a long run can be large; if the Log tab is too slow, un-tick "Print every tick" before starting, and keep only the SPREADSUMMARY and SPREADHIST lines).
-5. Optional cross-check: `python summarise_spread.py --log spread_log.txt` (needs the tick lines).
+2. Keep cTrader open and the computer awake. Step Index trades around the clock, so a full 24 hours (and later a full week) is the useful target; a few minutes is only a smoke test.
+3. It keeps an exact count of every spread value it sees (a small histogram), so nothing is dropped or truncated however long it runs, and memory use stays tiny. By default the log prints a `SPREADOBS` line when the spread changes and at least once a minute (about 1,500 lines a day). Turn "Print every tick" on only for short runs.
+4. Every 10 minutes it prints a `SPREADSUMMARY kind=INTERIM` line and `SPREADHIST` lines for everything seen so far. If cTrader or the computer stops unexpectedly, the latest INTERIM block is still a complete record up to then. When you stop it, it prints `kind=FINAL`.
+5. Copy the whole log into `spread_log.txt`. If the Log tab is too slow or cuts old lines, copy periodically; the most recent SPREADSUMMARY and its SPREADHIST lines are all that is needed for the distribution.
+6. Cross-check: `python summarise_spread.py --log spread_log.txt` recomputes the statistics from the latest SPREADHIST block.
+`max_gap_seconds` in the summary shows the longest pause between ticks, so a feed disconnection is visible instead of hidden.
 What this is: a LIVE OBSERVATION of your demo feed over the time window it ran. It is not the historical spread distribution; Deriv support said no historical bid/ask distribution is published.
 
 ## Part D. Run QuorumFeedExport and compare with the Deriv public API

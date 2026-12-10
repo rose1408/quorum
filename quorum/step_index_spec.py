@@ -9,7 +9,7 @@ Every field carries a status:
   CONSISTENCY_FLAG      computed here and NOT consistent with common sense or another field; needs the owner to verify
   PROVISIONAL_BASELINE  used for research only, from a single observation
   UNVERIFIED            required before supervised demo eligibility and not yet established
-  VERIFIED              only ever written after an account-specific check; never written by this module
+  VERIFIED              only ever written after an account-specific check; never written by this module (step_index_terminal writes the two it can scope)
 
 Quorum treats the instrument's execution assumptions as PROVISIONAL until every item in REQUIRED_VERIFICATIONS has a VERIFIED row.
 Provisional execution assumptions allow exploratory research and paper testing; they never allow a discovery or demo-eligibility alert.
@@ -186,6 +186,8 @@ def seed(backend, now):
         backend.query("INSERT INTO lab_instrument_evidence VALUES (?,?,?,?,?,?,?,?,?,?)",
                       [eid, SYMBOL, field, json.dumps(value, sort_keys=True), status, SUPPORT_SOURCE, SUPPORT_ON, note, int(now), "runner-seed"])
         added += 1
+    from . import step_index_terminal
+    added += step_index_terminal.seed(backend, now)
     if not backend.query("SELECT 1 FROM lab_control WHERE k=?", ["cost:" + SYMBOL]):
         backend.query("INSERT INTO lab_control(k,v,updated_at,updated_by) VALUES (?,?,?,?)",
                       ["cost:" + SYMBOL, str(round(BASELINE_SPREAD_PIPS * PIP, 10)), int(now), "owner-evidence:2026-12-09 (provisional)"])

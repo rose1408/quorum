@@ -128,10 +128,10 @@ class DerivSupportEvidence(unittest.TestCase):
         self.assertEqual(rows["account_leverage"], "TERMINAL_OBSERVED_NOT_CONFIRMED")
         self.assertEqual(rows["public_api_ctrader_feed_equivalence"], "UNVERIFIED")
         self.assertEqual(rows["historical_spread_distribution"], "SUPPORT_UNAVAILABLE")
-        self.assertNotIn("VERIFIED", set(rows.values()))
+        self.assertNotIn("VERIFIED", set(rows.values()))   # support statements never verify anything
         st = spec.execution_status(d)
         self.assertFalse(st["verified"])
-        self.assertEqual(set(st["missing"]), set(spec.REQUIRED_VERIFICATIONS))
+        self.assertEqual(set(st["missing"]), {"spread_distribution", "swap_convention_and_timezone", "feed_identity"})
         with self.assertRaises(Exception):
             d.query("DELETE FROM lab_instrument_evidence WHERE source=?", [spec.SUPPORT_SOURCE])
 
@@ -139,6 +139,77 @@ class DerivSupportEvidence(unittest.TestCase):
         r = {x[0]: x[1] for x in spec.support_records()}
         self.assertAlmostEqual(r["margin_formula_check_usd_0_1_lot"], 0.73101, places=5)
         self.assertAlmostEqual(r["swap_per_day_usd_0_1_lot_at_ticket_ask"], -0.20306, places=5)
+
+
+class TerminalEvidence(unittest.TestCase):
+    def _db(self):
+        d = SqliteD1()
+        d.query("CREATE TABLE lab_control(k TEXT PRIMARY KEY, v TEXT, updated_at INTEGER, updated_by TEXT)")
+        spec.seed(d, 100)
+        return d
+
+    def test_recorded_append_only_idempotent_and_scoped(self):
+        from quorum import step_index_terminal as tm
+        d = self._db()
+        self.assertEqual(tm.seed(d, 200), 0)
+        rows = {r["field"]: r for r in d.query("SELECT field,status,note,recorded_by FROM lab_instrument_evidence WHERE source=?", [tm.SOURCE])}
+        self.assertEqual(rows["volume_in_units_step"]["status"], "TERMINAL_OBSERVED_LIVE")
+        self.assertEqual(rows["spread_live_smoke_test"]["status"], "LIVE_SMOKE_TEST")
+        self.assertIn("ACCOUNT figure", rows["leverage_scope"]["note"])
+        self.assertIn("DEMO", rows["account_specifications"]["note"])
+        verified = {f for f, r in rows.items() if r["status"] == "VERIFIED"}
+        self.assertEqual(verified, {"volume_step", "account_specifications"})
+        for f in ("spread_distribution_status", "swap_convention_and_timezone_status", "feed_identity_status"):
+            self.assertEqual(rows[f]["status"], "UNVERIFIED")
+        with self.assertRaises(Exception):
+            d.query("UPDATE lab_instrument_evidence SET status='VERIFIED' WHERE field='feed_identity_status'")
+
+    def test_gate_stays_closed_with_three_items_pending(self):
+        st = spec.execution_status(self._db())
+        self.assertEqual((st["verified"], st["provisional"]), (False, True))
+        self.assertEqual(set(st["missing"]), {"spread_distribution", "swap_convention_and_timezone", "feed_identity"})
+
+    def test_reconciles_with_the_execution_model(self):
+        from quorum import step_index_terminal as tm
+        for f, v, s, n in tm.reconcile():
+            self.assertNotEqual(s, "CONSISTENCY_FLAG", f)
+        self.assertEqual(tm.TERMINAL["pip_size"], spec.PIP)
+        self.assertEqual(tm.TERMINAL["derived_volume_step_lots"], tm.TERMINAL["volume_in_units_step"] / tm.TERMINAL["lot_size_units"])
+
+
+class SpreadMonitor24h(unittest.TestCase):
+    def test_histogram_summary_is_exact_and_memory_is_bounded(self):
+        import random
+        random.seed(1)
+        vals = [random.choice([1.0] * 95 + [2.0] * 4 + [7.5]) for _ in range(86400)]
+        h = {}
+        for x in vals:
+            h[x] = h.get(x, 0) + 1
+        self.assertLessEqual(len(h), 3)
+        r = ss.stats_from_hist(h)
+        s = sorted(vals)
+        import math
+        self.assertEqual(r["samples"], 86400)
+        for q, k in ((95, "p95"), (99, "p99")):
+            self.assertEqual(r[k], s[math.ceil(q / 100 * 86400) - 1])
+        self.assertEqual((r["min"], r["max"], r["median"]), (s[0], s[-1], s[43199] if False else (s[43199] + s[43200]) / 2))
+        self.assertAlmostEqual(r["mean"], sum(vals) / len(vals), places=5)
+
+    def test_latest_histogram_block_is_used_and_log_volume_is_small(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "s.txt")
+            with open(p, "w") as f:
+                f.write("SPREADHIST kind=INTERIM seq=1 pips=1 count=10\nSPREADHIST kind=INTERIM seq=2 pips=1 count=15\nSPREADHIST kind=INTERIM seq=2 pips=2 count=5\n")
+            h, b = ss.parse_hist(p)
+        self.assertEqual((b, h), ((2, "INTERIM"), {1.0: 15, 2.0: 5}))
+
+    def test_cbot_has_no_truncation_path(self):
+        t = v.spread_cbot()
+        self.assertNotIn("MaxSamples", t)
+        self.assertNotIn("List<double>", t)
+        self.assertIn("SortedDictionary<long, long>", t)
+        self.assertIn("max_gap_seconds", t)
+        self.assertIn("kind=\" + kind + \" seq=", t)
 
 
 if __name__ == "__main__":

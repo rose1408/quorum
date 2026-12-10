@@ -124,22 +124,20 @@ using cAlgo.API;
 
 namespace Quorum
 {
+    // Memory is bounded by the number of DISTINCT spread values (a histogram), not by the number of ticks, so a 24-hour or multi-day run never truncates or drops a sample.
     [Robot(TimeZone = TimeZones.UTC, AccessRights = AccessRights.None)]
     public class QuorumSpreadMonitor : Robot
     {
-        [Parameter("Print every tick (SPREADOBS lines)", DefaultValue = true)]
+        [Parameter("Print every tick (false = print when the spread changes, and at least once a minute)", DefaultValue = false)]
         public bool LogEveryTick { get; set; }
 
         [Parameter("Interim summary every N minutes", DefaultValue = 10, MinValue = 1)]
         public int SummaryMinutes { get; set; }
 
-        [Parameter("Maximum samples kept in memory", DefaultValue = 2000000, MinValue = 1000)]
-        public int MaxSamples { get; set; }
-
-        private readonly List<double> _pips = new List<double>();
-        private DateTime _first, _last, _nextSummary;
-        private long _count;
-        private double _sum;
+        private readonly SortedDictionary<long, long> _hist = new SortedDictionary<long, long>();   // key = spread in pips x 10000, rounded
+        private DateTime _first, _last, _nextSummary, _lastPrinted;
+        private long _count, _lastKey, _seq;
+        private double _sum, _maxGapSeconds;
         private bool _active;
 
         protected override void OnStart()
@@ -151,9 +149,11 @@ namespace Quorum
                 return;
             }
             _active = true;
+            _lastKey = long.MinValue;
             _nextSummary = Server.TimeInUtc.AddMinutes(SummaryMinutes);
             Print("SPREADMONITOR START evidence_type=LIVE_OBSERVATION symbol=" + Symbol.Name + " utc=" + Server.TimeInUtc.ToString("yyyy-MM-ddTHH:mm:ssZ")
-                  + " pip_size=" + Symbol.PipSize.ToString(CultureInfo.InvariantCulture) + " (live demo feed; not historical evidence)");
+                  + " pip_size=" + Symbol.PipSize.ToString(CultureInfo.InvariantCulture) + " log_every_tick=" + LogEveryTick.ToString()
+                  + " storage=histogram_no_truncation (live demo feed; not historical evidence)");
         }
 
         protected override void OnTick()
@@ -163,14 +163,26 @@ namespace Quorum
             double bid = Symbol.Bid, ask = Symbol.Ask;
             double price = Math.Round(ask - bid, Symbol.Digits);
             double pips = price / Symbol.PipSize;
+            long key = (long)Math.Round(pips * 10000.0);
             if (_count == 0) _first = t;
+            else
+            {
+                double gap = (t - _last).TotalSeconds;
+                if (gap > _maxGapSeconds) _maxGapSeconds = gap;
+            }
             _last = t;
             _count++;
             _sum += pips;
-            if (_pips.Count < MaxSamples) _pips.Add(pips);
-            if (LogEveryTick)
+            long c;
+            _hist.TryGetValue(key, out c);
+            _hist[key] = c + 1;
+            if (LogEveryTick || key != _lastKey || (t - _lastPrinted).TotalSeconds >= 60 || _count == 1)
+            {
                 Print("SPREADOBS " + t.ToString("yyyy-MM-ddTHH:mm:ss.fffZ") + " " + bid.ToString(CultureInfo.InvariantCulture) + " " + ask.ToString(CultureInfo.InvariantCulture)
                       + " " + price.ToString(CultureInfo.InvariantCulture) + " " + pips.ToString("0.####", CultureInfo.InvariantCulture));
+                _lastKey = key;
+                _lastPrinted = t;
+            }
             if (t >= _nextSummary)
             {
                 Summary("INTERIM");
@@ -183,36 +195,48 @@ namespace Quorum
             if (_active) Summary("FINAL");
         }
 
-        // Nearest-rank percentile: the value at index ceil(p/100*n)-1 of the sorted samples. Median averages the two middle values for even n.
-        private static double Pct(List<double> sorted, double p)
+        // Nearest-rank percentile on the exact distribution: the value at sorted index ceil(p/100*n)-1. The median averages the two middle values for even n.
+        private double ValueAtRank(long rank)
         {
-            int i = (int)Math.Ceiling(p / 100.0 * sorted.Count) - 1;
+            long run = 0;
+            foreach (KeyValuePair<long, long> kv in _hist)
+            {
+                run += kv.Value;
+                if (rank < run) return kv.Key / 10000.0;
+            }
+            return 0;
+        }
+
+        private double Pct(double p)
+        {
+            long i = (long)Math.Ceiling(p / 100.0 * _count) - 1;
             if (i < 0) i = 0;
-            if (i >= sorted.Count) i = sorted.Count - 1;
-            return sorted[i];
+            if (i >= _count) i = _count - 1;
+            return ValueAtRank(i);
         }
 
         private void Summary(string kind)
         {
-            if (_pips.Count == 0) { Print("SPREADSUMMARY kind=" + kind + " samples=0 (no ticks observed)"); return; }
-            List<double> s = new List<double>(_pips);
-            s.Sort();
-            int n = s.Count;
-            double median = (n % 2 == 1) ? s[n / 2] : (s[n / 2 - 1] + s[n / 2]) / 2.0;
-            double mean = _sum / _count;
+            if (_count == 0) { Print("SPREADSUMMARY kind=" + kind + " samples=0 (no ticks observed)"); return; }
+            _seq++;
+            double median = (_count % 2 == 1) ? ValueAtRank(_count / 2) : (ValueAtRank(_count / 2 - 1) + ValueAtRank(_count / 2)) / 2.0;
+            double min = 0, max = 0;
+            bool first = true;
+            foreach (KeyValuePair<long, long> kv in _hist) { if (first) { min = kv.Key / 10000.0; first = false; } max = kv.Key / 10000.0; }
             Func<double, string> f = d => d.ToString("0.####", CultureInfo.InvariantCulture);
-            Print("SPREADSUMMARY kind=" + kind + " evidence_type=LIVE_OBSERVATION symbol=" + Symbol.Name
+            Print("SPREADSUMMARY kind=" + kind + " seq=" + _seq.ToString(CultureInfo.InvariantCulture) + " evidence_type=LIVE_OBSERVATION symbol=" + Symbol.Name
                   + " first_utc=" + _first.ToString("yyyy-MM-ddTHH:mm:ssZ") + " last_utc=" + _last.ToString("yyyy-MM-ddTHH:mm:ssZ")
                   + " duration_seconds=" + ((long)(_last - _first).TotalSeconds).ToString(CultureInfo.InvariantCulture)
-                  + " samples=" + _count.ToString(CultureInfo.InvariantCulture) + " samples_in_memory=" + n.ToString(CultureInfo.InvariantCulture)
-                  + " unit=pips min=" + f(s[0]) + " median=" + f(median) + " mean=" + f(mean) + " p95=" + f(Pct(s, 95)) + " p99=" + f(Pct(s, 99)) + " max=" + f(s[n - 1]));
-            Dictionary<string, int> h = new Dictionary<string, int>();
-            foreach (double v in s) { string k = f(v); int c; h.TryGetValue(k, out c); h[k] = c + 1; }
-            foreach (KeyValuePair<string, int> kv in h) Print("SPREADHIST " + kind + " pips=" + kv.Key + " count=" + kv.Value.ToString(CultureInfo.InvariantCulture));
+                  + " samples=" + _count.ToString(CultureInfo.InvariantCulture) + " max_gap_seconds=" + ((long)_maxGapSeconds).ToString(CultureInfo.InvariantCulture)
+                  + " distinct_values=" + _hist.Count.ToString(CultureInfo.InvariantCulture)
+                  + " unit=pips min=" + f(min) + " median=" + f(median) + " mean=" + f(_sum / _count) + " p95=" + f(Pct(95)) + " p99=" + f(Pct(99)) + " max=" + f(max));
+            foreach (KeyValuePair<long, long> kv in _hist)
+                Print("SPREADHIST kind=" + kind + " seq=" + _seq.ToString(CultureInfo.InvariantCulture) + " pips=" + f(kv.Key / 10000.0) + " count=" + kv.Value.ToString(CultureInfo.InvariantCulture));
         }
     }
 }
 '''
+
 
 _FEED = r'''using System;
 using System.Globalization;
