@@ -79,3 +79,6 @@ Active markets unchanged (XAUUSD, US30, BTCUSD, Step Index); BTCUSD not replaced
 
 ## 10. C# signal-only logic parity
 VERIFIED by owner on Dec 10 (859/859, mismatch 0.0, five candidates, 993 genuine bars). Scope-limited; see docs/CTRADER_CSV_PARITY.md.
+
+## 11. Candle reconstruction, first run
+PARTIAL (992/993 exact, offset 0, terminal bar not logged). Fix delivered without weakening the gate; retest pending. See docs/CTRADER_CSV_PARITY.md.

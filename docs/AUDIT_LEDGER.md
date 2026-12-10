@@ -225,3 +225,5 @@ Evidence: Cloudflare GraphQL `d1AnalyticsAdaptiveGroups` (signed-in dash tab), b
 - GitHub Actions usage figures are not readable from this environment (billing endpoints return 404). Repository is public, so standard runner minutes are not billed.
 
 - **Dec 10 C# signal-only logic parity: VERIFIED by owner.** QuorumSignalHarness compiled and ran in Deriv cTrader on 993 embedded genuine Step Index M5 candles; compare_signals.py after a 200-bar warm-up: 49/49, 16/16, 103/103, 220/220, 471/471 (859/859), mismatch 0.0. Owner-reported; raw logs not seen by Quorum. Scope limit: the harness uses its own maths, so native indicator parity, candle reconstruction and feed identity remain unverified.
+
+- **Dec 10 candle reconstruction (owner-reported):** 992 of 993 candles matched exactly at offset 0; last candle 2026-12-09T10:40Z not logged; verdict PARTIAL. Cause consistent with OnBar/Last(1) end-of-data behaviour. Fix: genuine run-out bars with a pre-declared scope of the original 993 candles (digest unchanged), plus an OnStop FINAL snapshot that must equal the candle exactly. Acceptance gate unchanged; retest pending.

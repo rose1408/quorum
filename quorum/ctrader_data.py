@@ -70,11 +70,21 @@ def digest(candles):
     return h.hexdigest()
 
 
-def expected_signals_csv(candles, cand, warmup):
+def scope_json(candles, scope_bars):
+    """Declares, BEFORE any test, which candles are under test. The bars after it are genuine run-out bars that only give cTrader a successor bar."""
+    sc = candles[:scope_bars]
+    return {"scope_bars": len(sc), "scope_first_bar_open_utc": iso(sc[0].ts), "scope_last_bar_open_utc": iso(sc[-1].ts), "sha256_of_scope_ohlc_rows": digest(sc),
+            "run_out_bars": len(candles) - len(sc), "run_out_first_bar_open_utc": iso(candles[len(sc)].ts) if len(candles) > len(sc) else None,
+            "run_out_last_bar_open_utc": iso(candles[-1].ts) if len(candles) > len(sc) else None,
+            "rule": "Every in-scope candle must match exactly. Run-out bars are genuine Quorum candles stored after the scope; they are not fabricated and not required."}
+
+
+def expected_signals_csv(candles, cand, warmup, scope_bars=None):
     """Reference signals computed from the SAME candles. Rows before `warmup` bars are marked so the comparison can exclude them."""
     rows = ["time,side,counted"]
     for i, side in ss.signals(candles, cand):
-        rows.append(f"{iso(candles[i].ts)},{side},{'yes' if i >= warmup else 'warmup'}")
+        tag = 'runout' if scope_bars is not None and i >= scope_bars else ('yes' if i >= warmup else 'warmup')
+        rows.append(f"{iso(candles[i].ts)},{side},{tag}")
     return "\n".join(rows) + "\n"
 
 

@@ -252,3 +252,5 @@ Dec 9 night: five cBots compiled in owner's cTrader (owner-confirmed); signal pa
 Dec 10: four active markets confirmed (no replacement of BTCUSD). cTrader package now also carries QuorumSignalHarness (signal logic only, uncompiled). Compile of five cBots OWNER-CONFIRMED; parity PENDING; feed identity UNVERIFIED. D1 read gap diagnosed but not fully explained (ledger).
 
 Dec 10: C# signal-only logic parity VERIFIED by owner (859/859 on 993 genuine bars, five candidates). Native indicator parity, candle reconstruction and feed identity NOT verified; order placement disabled.
+
+Dec 10: candle reconstruction first run PARTIAL (992/993 exact, offset 0; terminal bar not logged). Package updated with genuine run-out bars, scope.json and OnStop FINAL; retest pending. Native indicator parity not started; feed identity UNVERIFIED; orders disabled.

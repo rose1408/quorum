@@ -142,3 +142,5 @@ Code: quorum/step_index_spec.py, quorum/step_discovery.py, runner h_discovery. O
 Dates: Dec 11 Friday-close, Dec 12-14 weekend/reopening scheduled checks (four markets).
 
 - cTrader (Dec 10): harness compiled and logic parity VERIFIED (859/859, owner-reported). Owner next: compile QuorumBarDump and run the candle reconstruction check; then the cBots on cTrader-built bars for native indicator parity. Do not mark those verified before compare_bars.py / compare_signals.py pass.
+
+- cTrader (Dec 10): reconstruction 992/993 preserved. Owner next: paste the updated QuorumBarDump.cs, rerun on the new carrier CSV (end date Dec 9), run `compare_bars.py`; only if IDENTICAL, run the five QuorumParity cBots on the same data and `compare_signals.py` per template. Do not mark reconstruction or native parity verified before those pass.
