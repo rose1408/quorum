@@ -250,3 +250,5 @@ The first daily report was delivered and owner-confirmed (VERIFIED COMPLETE). En
 Dec 9 night: five cBots compiled in owner's cTrader (owner-confirmed); signal parity PENDING; feed identity UNVERIFIED. CSV carrier package prepared (docs/CTRADER_CSV_PARITY.md). Order placement remains compiled out.
 
 Dec 10: four active markets confirmed (no replacement of BTCUSD). cTrader package now also carries QuorumSignalHarness (signal logic only, uncompiled). Compile of five cBots OWNER-CONFIRMED; parity PENDING; feed identity UNVERIFIED. D1 read gap diagnosed but not fully explained (ledger).
+
+Dec 10: C# signal-only logic parity VERIFIED by owner (859/859 on 993 genuine bars, five candidates). Native indicator parity, candle reconstruction and feed identity NOT verified; order placement disabled.

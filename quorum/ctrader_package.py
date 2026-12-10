@@ -50,9 +50,10 @@ The CSV layout is publicly documented ONLY for "M1 bars in CSV file" (`Date,Time
 | Verification | Status |
 |---|---|
 | 1. C# compilation (five strategy cBots) | OWNER-CONFIRMED |
-| 1b. C# compilation (QuorumBarDump, QuorumSignalHarness) | NOT YET COMPILED |
+| 1b. C# compilation | QuorumSignalHarness OWNER-CONFIRMED; QuorumBarDump NOT YET COMPILED |
 | 2. Candle reconstruction (compare_bars.py on the carrier route) | PENDING |
-| 3. Strategy signal parity | PENDING (harness gives logic parity only; carrier route gives cBot parity) |
+| 3a. C# signal-only logic parity (harness) | VERIFIED by owner for the 993-bar Step Index dataset and these five candidates: 859/859 signals after warm-up, mismatch 0.0 |
+| 3b. cBot signal parity on cTrader-built bars | PENDING |
 | 4. Native cTrader runtime compatibility (built-in indicators on cTrader-built bars) | PENDING |
 | 5. Broker-feed identity (Deriv public candles vs your cTrader feed) | UNVERIFIED |
 | 6. Execution accuracy (volume step, swap, spread, margin) | PROVISIONAL, owner items open |
