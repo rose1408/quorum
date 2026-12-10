@@ -279,3 +279,15 @@ Engineering completion is not declared: runner restart cycles, a full-day reconc
 1. Engineering completion: NOT declared. Open: cTrader harness and BarDump unverified in a real build; read-gap unexplained; branch protection not applied.
 2. Full operational acceptance: NOT declared. Open: mailbox receipt of the Dec 10 report, runner restart cycles and crash recovery observed in production, Friday-close/weekend observations Dec 11-14, cTrader parity, owner verifications.
 3. Strategy supervised-demo eligibility: NONE. No strategy has passed the research gates; BTCUSD and Step Index first results are accepted negative results; XAUUSD and US30 not yet qualified.
+
+## Dec 10: D1 reconciliation for the complete UTC day 2026-12-09 (measured 02:00Z Dec 10)
+Cloudflare GraphQL `d1AnalyticsAdaptiveGroups` (00:00Z to 24:00Z) versus Quorum's `quorum_read_budget`. Read-only; no other database was touched beyond reading analytics.
+| Measure | Platform | Quorum counter | Gap |
+|---|---|---|---|
+| quorum-ai-research-db rows read | 2,359,769 | 1,809,629 (github-deriv 91,235; github-lab-runner 607,984; github-news 120; worker-http 162,351; worker-scheduled 947,939) | 550,140 (counter = 76.7% of platform) |
+| quorum-ai-research-db rows written | 32,034 | 14,796 | 17,238 |
+| Platform queries | 49,603 read / 23,665 write | not counted | n/a |
+| Other two databases (read-only analytics) | 163,760 and 5,584 rows read | n/a | n/a |
+- **Shared account allowance:** account-wide rows read 2,529,113 (50.6% of 5M); rows written 32,110. No quota exhaustion is shown: every counter kept updating through 23:59Z and all runner jobs in the window finished DONE. The platform figure, not Quorum's counter, is the one to use against the allowance.
+- **Gap:** reported, not explained. Earlier days were 64.9% (Dec 7) and 74.0% (Dec 8) covered; Dec 9 is 76.7%. Unmetered paths and manual MCP/console queries made during investigation remain candidates, unproven.
+- **Idle comparison:** hourly read queries on Dec 9 were 1,755-1,901 at 01-03Z (the earlier no-runner baseline, rows 57-66k/h) and 1,742-2,018 at 18-23Z with the 10-minute-idle runner active (rows 80-97k/h). Idle query counts did NOT fall measurably; no reduction is claimed. A clean before/after still needs a full day with the new code and no investigation traffic (Dec 10 is the first candidate).
