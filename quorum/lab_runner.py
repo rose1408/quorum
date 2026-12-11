@@ -80,21 +80,32 @@ def spread_for(backend, symbol):
             v = None
         return (v, True) if v is not None and v > 0 else (None, False)
     return 0.0, True
-def instrument_for(backend, symbol):
-    """Owner-supplied instrument metadata (e.g. {"mintick": 0.01}) from lab_control key 'instrument:<SYMBOL>' (JSON). Never guessed: None when absent or invalid."""
+def instrument_for(backend, symbol, provider=None, artifact_id=None):
+    """Owner-supplied instrument metadata, scoped to provider + instrument + account profile (never global).
+    The strategy is bound to a profile by lab_control key 'strategy_profile:<artifact_id>' (the profile id string); the metadata lives at
+    'instrument:<SYMBOL>:<PROVIDER>:<PROFILE>' as JSON {"mintick": x, "provenance": ..., "verification_status": ...}. The legacy global key 'instrument:<SYMBOL>'
+    is deliberately ignored: one symbol's tick size is never assumed for another provider or account. None when anything is absent or invalid."""
     try:
-        r = backend.query("SELECT v FROM lab_control WHERE k=?", ["instrument:" + symbol])
+        if not provider or not artifact_id:
+            return None
+        pr = backend.query("SELECT v FROM lab_control WHERE k=?", ["strategy_profile:" + artifact_id])
+        profile = pr[0]["v"].strip() if pr else ""
+        if not profile or ":" in profile:
+            return None
+        r = backend.query("SELECT v FROM lab_control WHERE k=?", [f"instrument:{symbol}:{provider}:{profile}"])
         d = json.loads(r[0]["v"]) if r else None
     except Exception:
         return None
     if not isinstance(d, dict) or not isinstance(d.get("mintick"), (int, float)) or isinstance(d.get("mintick"), bool) or not d["mintick"] > 0:
         return None
-    return {"mintick": float(d["mintick"])}
+    return {"mintick": float(d["mintick"]), "provider": provider, "instrument": symbol, "account_profile": profile,
+            "provenance": str(d.get("provenance", "owner-supplied, provenance not stated"))[:200], "verification_status": str(d.get("verification_status", "UNVERIFIED"))[:40]}
 
 
 # Labelled research SENSITIVITY scenarios for a strategy whose tick size is not yet verified. They are assumptions chosen by the owner, never broker specifications,
 # and they are evaluated on the TRAIN window only: no holdout is read, so the holdout cannot be used to pick the more favourable cost assumption.
-SENSITIVITY = {"XAUUSD": ({"label": "SCENARIO_A", "mintick": 0.001}, {"label": "SCENARIO_B", "mintick": 0.01})}
+SENSITIVITY = {"XAUUSD": ({"label": "SCENARIO_A", "mintick": 0.001, "matches_verified_profile": "XAUUSDm@Exness-MT5Real28/Standard (owner-observed tick size 0.001); NOT assigned to this strategy, to Exness Pro, BIQUOTE or Deriv"},
+                         {"label": "SCENARIO_B", "mintick": 0.01, "matches_verified_profile": None})}
 
 
 def sensitivity_train_only(parsed, candles, tf, spread, symbol, provider):
@@ -103,7 +114,7 @@ def sensitivity_train_only(parsed, candles, tf, spread, symbol, provider):
     train, _hold_never_read = split(candles)
     out = []
     for sc in SENSITIVITY.get(symbol, ()):
-        row = {"scenario": sc["label"], "mintick": sc["mintick"], "provider": provider, "instrument": symbol,
+        row = {"scenario": sc["label"], "mintick": sc["mintick"], "matches_verified_profile": sc.get("matches_verified_profile"), "provider": provider, "instrument": symbol,
                "account_profile": "unspecified: the strategy is named 'Exness Pro Research'; the observed Exness XAUUSDm Standard profile is NOT assumed to be it",
                "provenance": "owner-directed sensitivity scenario, 2026-12-11", "verification_status": "UNVERIFIED_ASSUMPTION", "execution_eligible": False,
                "window": "TRAIN_ONLY", "train_bars": len(train)}
@@ -388,7 +399,8 @@ class Runner:
         store = EvolutionStore(conn, baseline_markets=BASELINE_MARKETS + ((p["symbol"],) if is_fixture(p["symbol"]) else ()))
         if self.paused():
             return {"status": "PAUSED_BY_OWNER"}
-        instrument = instrument_for(self.backend, p["symbol"])
+        meta = instrument_for(self.backend, p["symbol"], p["provider"], p["artifact_id"])
+        instrument = {"mintick": meta["mintick"]} if meta else None
         try:        # cheap probe on 60 bars: a strategy that needs instrument metadata must be reported as blocked, not retried to DEAD
             from .pine import parse as _parse, PineError as _PineError, PineUnsupported as _Unsupported
             from .pine_lab import evaluate as _evaluate
@@ -402,7 +414,7 @@ class Runner:
                     sens = [{"error": f"{type(e2).__name__}: {str(e2)[:160]}"}]
                 return {"status": "INSTRUMENT_METADATA_REQUIRED", "reason": str(exc)[:200], "symbol": p["symbol"], "provider": p["provider"], "timeframe": p["tf"],
                         "artifact_id": p["artifact_id"], "qualified_bars": len(candles), "sensitivity": sens, "sensitivity_note": "train window only; assumptions, not broker specifications; no holdout read; execution not eligible",
-                        "next": "the owner records the instrument tick size in lab_control key instrument:" + p["symbol"] + " as JSON {\"mintick\": <value>}; nothing is guessed or inferred from data"}
+                        "next": "the owner binds this strategy to an account profile (lab_control strategy_profile:" + p["artifact_id"] + ") and records that profile's tick size at instrument:" + p["symbol"] + ":" + p["provider"] + ":<profile> as JSON {\"mintick\": <value>, \"provenance\": ..., \"verification_status\": ...}; nothing is guessed, inferred from data, or taken from another provider or account"}
         except _PineError:
             pass            # ordinary parse problems are reported by research_round itself
         rep = research_round(ledger, store, source=row[0]["source_text"], candles=candles, tf=p["tf"], symbol=p["symbol"],

@@ -162,19 +162,26 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual((res["provider"], res["timeframe"], res["artifact_id"], res["symbol"]), ("BIQUOTE_AGGREGATE", 300, "artm", "BTCUSD"))
         self.assertEqual(res["sensitivity"], [])                 # no scenarios are defined for BTCUSD
         from quorum.lab_runner import instrument_for
-        self.assertIsNone(instrument_for(d1, "BTCUSD"))
+        K = "instrument:BTCUSD:BIQUOTE_AGGREGATE:acctA"
+        self.assertIsNone(instrument_for(d1, "BTCUSD", "BIQUOTE_AGGREGATE", "artm"))
+        d1.query("INSERT INTO lab_control VALUES ('instrument:BTCUSD','{\"mintick\": 0.01}',1,'owner')")        # legacy global key is ignored
+        d1.query("INSERT INTO lab_control VALUES (?,?,1,'owner')", [K, '{"mintick": 0.01}'])
+        self.assertIsNone(instrument_for(d1, "BTCUSD", "BIQUOTE_AGGREGATE", "artm"))                       # no profile binding yet
+        d1.query("INSERT INTO lab_control VALUES ('strategy_profile:artm','acctA',1,'owner')")
+        got = instrument_for(d1, "BTCUSD", "BIQUOTE_AGGREGATE", "artm")
+        self.assertEqual((got["mintick"], got["account_profile"], got["provider"], got["verification_status"]), (0.01, "acctA", "BIQUOTE_AGGREGATE", "UNVERIFIED"))
+        self.assertIsNone(instrument_for(d1, "BTCUSD", "DERIV_PUBLIC", "artm"))                            # another provider never inherits it
+        d1.query("UPDATE lab_control SET v='acctB' WHERE k='strategy_profile:artm'")
+        self.assertIsNone(instrument_for(d1, "BTCUSD", "BIQUOTE_AGGREGATE", "artm"))                       # nor another account profile
+        d1.query("UPDATE lab_control SET v='acctA' WHERE k='strategy_profile:artm'")
         for bad in ("0", "-1", '"x"', "[1]", "{}", '{"mintick": 0}', '{"mintick": true}', "not json"):
-            d1.query("DELETE FROM lab_control WHERE k='instrument:BTCUSD'")
-            d1.query("INSERT INTO lab_control VALUES ('instrument:BTCUSD',?,1,'owner')", [bad])
-            self.assertIsNone(instrument_for(d1, "BTCUSD"), bad)
-        d1.query("DELETE FROM lab_control WHERE k='instrument:BTCUSD'")
-        d1.query("INSERT INTO lab_control VALUES ('instrument:BTCUSD','{\"mintick\": 0.01}',1,'owner')")
-        self.assertEqual(instrument_for(d1, "BTCUSD"), {"mintick": 0.01})
+            d1.query("UPDATE lab_control SET v=? WHERE k=?", [bad, K])
+            self.assertIsNone(instrument_for(d1, "BTCUSD", "BIQUOTE_AGGREGATE", "artm"), bad)
 
     def test_sensitivity_scenarios_are_train_only_labelled_and_never_eligible(self):
         from quorum import lab_runner
         src = SRC.replace('strategy("t", ', 'strategy("t", slippage=10, ', 1)
-        lab_runner.SENSITIVITY["BTCUSD"] = ({"label": "SCENARIO_A", "mintick": 0.001}, {"label": "SCENARIO_B", "mintick": 0.01})
+        lab_runner.SENSITIVITY["BTCUSD"] = ({"label": "SCENARIO_A", "mintick": 0.001, "matches_verified_profile": "x (NOT assigned)"}, {"label": "SCENARIO_B", "mintick": 0.01})
         self.addCleanup(lab_runner.SENSITIVITY.pop, "BTCUSD", None)
         d1, clk, r = make()
         self.addCleanup(d1.close)
@@ -190,6 +197,8 @@ class RunnerTests(unittest.TestCase):
         for x in (a, b):
             self.assertEqual((x["verification_status"], x["execution_eligible"], x["window"]), ("UNVERIFIED_ASSUMPTION", False, "TRAIN_ONLY"))
             self.assertIn("metrics", x)
+        self.assertIn("NOT assigned", a["matches_verified_profile"])
+        self.assertIsNone(b["matches_verified_profile"])
         self.assertAlmostEqual(a["slippage_price_units"], 0.01, places=9)
         self.assertAlmostEqual(b["slippage_price_units"], 0.10, places=9)
         self.assertLess(a["train_bars"], 3000)                    # the holdout part of the data was never evaluated
