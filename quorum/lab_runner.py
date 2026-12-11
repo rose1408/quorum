@@ -92,6 +92,32 @@ def instrument_for(backend, symbol):
     return {"mintick": float(d["mintick"])}
 
 
+# Labelled research SENSITIVITY scenarios for a strategy whose tick size is not yet verified. They are assumptions chosen by the owner, never broker specifications,
+# and they are evaluated on the TRAIN window only: no holdout is read, so the holdout cannot be used to pick the more favourable cost assumption.
+SENSITIVITY = {"XAUUSD": ({"label": "SCENARIO_A", "mintick": 0.001}, {"label": "SCENARIO_B", "mintick": 0.01})}
+
+
+def sensitivity_train_only(parsed, candles, tf, spread, symbol, provider):
+    from .pine import Interpreter
+    from .pine_lab import split, jsonable, metrics
+    train, _hold_never_read = split(candles)
+    out = []
+    for sc in SENSITIVITY.get(symbol, ()):
+        row = {"scenario": sc["label"], "mintick": sc["mintick"], "provider": provider, "instrument": symbol,
+               "account_profile": "unspecified: the strategy is named 'Exness Pro Research'; the observed Exness XAUUSDm Standard profile is NOT assumed to be it",
+               "provenance": "owner-directed sensitivity scenario, 2026-12-11", "verification_status": "UNVERIFIED_ASSUMPTION", "execution_eligible": False,
+               "window": "TRAIN_ONLY", "train_bars": len(train)}
+        try:
+            it = Interpreter(parsed[0], parsed[1], train, tf, spread=spread, instrument={"mintick": sc["mintick"]})
+            res = it.run()
+            row["slippage_price_units"] = getattr(it, "slip", None)
+            row["metrics"] = jsonable(metrics(res.trades))
+        except Exception as exc:       # a scenario that cannot run is reported, never skipped silently
+            row["error"] = f"{type(exc).__name__}: {str(exc)[:160]}"
+        out.append(row)
+    return out
+
+
 SESSION_MARKETS = {"XAUUSD": "NY17-v1", "US30": "NY17-v1"}   # BTCUSD trades 24/7
 PAPER_STEP_SECONDS = 4 * 3600   # re-evaluation cadence per watch (each step reads the watch's candle window)
 PAPER_WINDOW_BARS = 30000
@@ -298,7 +324,19 @@ class Runner:
         conn.commit()
         return {"status": "MATCH" if cc["compared"] and not cc["mismatched"] else ("MISMATCH" if cc["mismatched"] else "NOTHING_COMPARED"), "compared": cc["compared"], "mismatched": cc["mismatched"]}
 
+    def _attributed(self, job, res):
+        """Every discovery/research result names its market, provider, timeframe, dataset and round, so no result has to be inferred from the job key."""
+        p = job["params"]
+        a = {"instrument": p.get("symbol"), "provider": p.get("provider"), "timeframe_seconds": p.get("tf"), "research_round_day": p.get("day"),
+             "dataset": f"{p.get('symbol')}:{p.get('provider')}:{p.get('tf')}", "job_kind": job.get("kind")}
+        if p.get("artifact_id"):
+            a["artifact_id"] = p["artifact_id"]
+        return {**a, **{k: v for k, v in res.items() if k not in a}}
+
     def h_discovery(self, job, conn):
+        return self._attributed(job, self._discovery_core(job, conn))
+
+    def _discovery_core(self, job, conn):
         """Bounded original discovery on qualified Step Index data (quorum/step_discovery.py). Exploratory; never raises alerts while execution is provisional."""
         from .research_ledger import ResearchLedger
         from .evolution_store import EvolutionStore
@@ -326,6 +364,9 @@ class Runner:
         return {k: rep[k] for k in keep if k in rep}
 
     def h_round(self, job, conn):
+        return self._attributed(job, self._round_core(job, conn))
+
+    def _round_core(self, job, conn):
         from .research_ledger import ResearchLedger
         from .evolution_store import EvolutionStore
         from .pine_lab import research_round
@@ -354,7 +395,13 @@ class Runner:
             _evaluate(_parse(row[0]["source_text"]), candles[:60], p["tf"], spread=spread if spread is not None else 0.0, instrument=instrument)
         except _Unsupported as exc:
             if "instrument metadata" in str(exc):
-                return {"status": "INSTRUMENT_METADATA_REQUIRED", "reason": str(exc)[:200], "symbol": p["symbol"], "qualified_bars": len(candles),
+                sens = []
+                try:
+                    sens = sensitivity_train_only(_parse(row[0]["source_text"]), candles, p["tf"], spread if spread is not None else 0.0, p["symbol"], p["provider"])
+                except Exception as e2:
+                    sens = [{"error": f"{type(e2).__name__}: {str(e2)[:160]}"}]
+                return {"status": "INSTRUMENT_METADATA_REQUIRED", "reason": str(exc)[:200], "symbol": p["symbol"], "provider": p["provider"], "timeframe": p["tf"],
+                        "artifact_id": p["artifact_id"], "qualified_bars": len(candles), "sensitivity": sens, "sensitivity_note": "train window only; assumptions, not broker specifications; no holdout read; execution not eligible",
                         "next": "the owner records the instrument tick size in lab_control key instrument:" + p["symbol"] + " as JSON {\"mintick\": <value>}; nothing is guessed or inferred from data"}
         except _PineError:
             pass            # ordinary parse problems are reported by research_round itself

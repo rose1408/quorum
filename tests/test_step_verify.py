@@ -257,6 +257,12 @@ class FeedEvidence(unittest.TestCase):
         self.assertIn("public_api_underlying_symbol|PUBLIC_API_OBSERVED", rows)
         self.assertIn("correction_implied_ask|CORRECTION", rows)
         self.assertIn("ask_at_spec_read|TERMINAL_OBSERVED_LIVE", rows)
+        import json as _j
+        cmp_ = _j.loads(rows["native_vs_public_ohlc_comparison|QUORUM_D1_OBSERVED"]["value"])
+        self.assertEqual((cmp_["common_timestamps"], cmp_["exact_ohlc_matches"], cmp_["ohlc_mismatches"], cmp_["missing_native"], cmp_["missing_public"]), (2000, 1966, 34, 3, 0))
+        self.assertTrue(cmp_["verdict"].startswith("DIFFERENT"))
+        self.assertIn("native_export_file_reviewed|QUORUM_REPRODUCED", rows)
+        self.assertIn("native_missing_slots_confirmed|QUORUM_REPRODUCED", rows)
         self.assertNotIn("feed_identity|VERIFIED", rows)
         self.assertIn("feed_identity", spec.execution_status(d)["missing"])
 
