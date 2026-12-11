@@ -159,6 +159,8 @@ class RunnerTests(unittest.TestCase):
         job = d1.query("SELECT status,attempts,result_json FROM lab_jobs WHERE kind='RESEARCH_ROUND'")[0]
         res = json.loads(job["result_json"])
         self.assertEqual((job["status"], job["attempts"], res["status"]), ("DONE", 1, "INSTRUMENT_METADATA_REQUIRED"))
+        self.assertEqual((res["provider"], res["timeframe"], res["artifact_id"], res["symbol"]), ("BIQUOTE_AGGREGATE", 300, "artm", "BTCUSD"))
+        self.assertEqual(res["sensitivity"], [])                 # no scenarios are defined for BTCUSD
         from quorum.lab_runner import instrument_for
         self.assertIsNone(instrument_for(d1, "BTCUSD"))
         for bad in ("0", "-1", '"x"', "[1]", "{}", '{"mintick": 0}', '{"mintick": true}', "not json"):
@@ -168,6 +170,45 @@ class RunnerTests(unittest.TestCase):
         d1.query("DELETE FROM lab_control WHERE k='instrument:BTCUSD'")
         d1.query("INSERT INTO lab_control VALUES ('instrument:BTCUSD','{\"mintick\": 0.01}',1,'owner')")
         self.assertEqual(instrument_for(d1, "BTCUSD"), {"mintick": 0.01})
+
+    def test_sensitivity_scenarios_are_train_only_labelled_and_never_eligible(self):
+        from quorum import lab_runner
+        src = SRC.replace('strategy("t", ', 'strategy("t", slippage=10, ', 1)
+        lab_runner.SENSITIVITY["BTCUSD"] = ({"label": "SCENARIO_A", "mintick": 0.001}, {"label": "SCENARIO_B", "mintick": 0.01})
+        self.addCleanup(lab_runner.SENSITIVITY.pop, "BTCUSD", None)
+        d1, clk, r = make()
+        self.addCleanup(d1.close)
+        put_candles(d1, "BTCUSD", walk(4, 3000))
+        d1.query("INSERT INTO lab_strategies VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", ["arts", "arts", None, "t.pine", "pine", "h", src, "BTCUSD", "BIQUOTE_AGGREGATE", 300, 1, "owner"])
+        r.tick()
+        while r.run_one():
+            pass
+        res = json.loads(d1.query("SELECT result_json FROM lab_jobs WHERE kind='RESEARCH_ROUND'")[0]["result_json"])
+        self.assertEqual(res["status"], "INSTRUMENT_METADATA_REQUIRED")
+        a, b = res["sensitivity"]
+        self.assertEqual((a["scenario"], a["mintick"], b["scenario"], b["mintick"]), ("SCENARIO_A", 0.001, "SCENARIO_B", 0.01))
+        for x in (a, b):
+            self.assertEqual((x["verification_status"], x["execution_eligible"], x["window"]), ("UNVERIFIED_ASSUMPTION", False, "TRAIN_ONLY"))
+            self.assertIn("metrics", x)
+        self.assertAlmostEqual(a["slippage_price_units"], 0.01, places=9)
+        self.assertAlmostEqual(b["slippage_price_units"], 0.10, places=9)
+        self.assertLess(a["train_bars"], 3000)                    # the holdout part of the data was never evaluated
+
+    def test_every_discovery_and_round_result_is_attributed_to_its_market(self):
+        d1, clk, r = make()
+        self.addCleanup(d1.close)
+        r.tick()
+        while r.run_one():
+            pass
+        rows = d1.query("SELECT kind, params_json, result_json FROM lab_jobs WHERE kind IN ('DISCOVERY_ROUND','RESEARCH_ROUND') AND status='DONE'")
+        seen = set()
+        for x in rows:
+            res, prm = json.loads(x["result_json"]), json.loads(x["params_json"])
+            self.assertEqual((res["instrument"], res["provider"], res["timeframe_seconds"], res["job_kind"]), (prm["symbol"], prm["provider"], prm["tf"], x["kind"]))
+            self.assertEqual(res["dataset"], f"{prm['symbol']}:{prm['provider']}:{prm['tf']}")
+            if x["kind"] == "DISCOVERY_ROUND":
+                seen.add(res["instrument"])
+        self.assertEqual(seen, {"XAUUSD", "US30", "BTCUSD", "STEP_INDEX"})
 
     def test_minimum_bar_gate_is_exactly_1000_and_is_not_lowered(self):
         for n, expect_round in ((999, False), (1000, True)):
