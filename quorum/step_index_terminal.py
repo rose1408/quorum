@@ -118,6 +118,28 @@ def feed_records():
     ]
 
 
+SPREAD_LOG_SHA256 = "285305824b7dfd7f89eb9fce4cf25a8ad2383eaea5ee023cf62127035d937533"
+SPREAD_SOURCE = "QuorumSpreadMonitor 24 h log, owner-supplied 2026-12-11 (Deriv cTrader DEMO, Step Index)"
+SPREAD_SCOPE = "Deriv cTrader DEMO account, Step Index, 2026-12-10T09:56:35Z to 2026-12-11T10:29:03Z (one weekday, one 21:59Z rollover, no weekend), as observed by the cBot; NOT a broker-guaranteed fixed spread"
+
+
+def spread_records():
+    """Observational evidence from the 24 h spread log, reproduced by Quorum from the original bytes. (field, value, status, note)."""
+    return [
+        ("spread_log_file", {"sha256": SPREAD_LOG_SHA256, "bytes": 7873293, "raw_observations": 88204, "summaries": 148}, "QUORUM_REPRODUCED",
+         "original log through the 'stopped by user' line; the later attached copy carried 8,850 extra bytes (a second monitor start, 96 raw observations, no summaries) that are excluded; the private log is not committed"),
+        ("spread_24h_distribution", {"scope": SPREAD_SCOPE, "duration_seconds": 88348, "samples_reported": 88211, "raw_observations_available": 88204, "distribution_pips": {"1": 88211},
+                                     "min": 1, "median": 1, "mean": 1, "p95": 1, "p99": 1, "max": 1, "zero_or_negative": 0, "raw_ask_minus_bid_all_equal_0_1": True,
+                                     "summary_sequences_present": "1..148, every histogram total equals its sample count", "max_reported_gap_seconds": 46, "max_raw_gap_seconds": 46.713,
+                                     "hours_covered_utc": 26, "rollover_2026_12_10_2159Z_covered": True, "weekend_covered": False, "high_volatility_event_covered": False},
+         "OBSERVED_24H", "observed over 24.5 hours of live demo quotes; the spread was exactly 1 pip in every sample; this is an observation, not a broker guarantee that the spread is fixed"),
+        ("spread_log_anomalies", {"missing_initial_observations": 7, "explanation": "the cBot's first window starts 09:56:35Z but the exported log begins at 09:56:42.286Z (7 s, one tick per second): the reported count exceeds the raw lines by exactly 7; the head of the log was not exported, the histograms are the cBot's own exact counts",
+                                  "out_of_order_timestamps": 5, "largest_reversal_seconds": 0.187, "cause": "tick events logged slightly out of order by the platform; every reversal is below 0.2 s, none changes a spread value",
+                                  "duplicate_millisecond_timestamps": 143, "duplicates_have_distinct_prices": True},
+         "QUORUM_REPRODUCED", "reviewed and judged immaterial to a spread distribution: they cannot create or hide a non-1-pip spread because the cBot's own histogram (88,211 samples) and every raw line agree"),
+    ]
+
+
 def verification_rows():
     """The only VERIFIED rows this evidence supports, each scoped in its note."""
     t = TERMINAL
@@ -125,7 +147,9 @@ def verification_rows():
              "VERIFIED from the terminal's own symbol properties on a DEMO account; Deriv support did not confirm the 0.01 increment from published specifications"),
             ("account_specifications", {"is_live": False, "leverage_account_level": t["account_precise_leverage"], "stop_out_level": t["account_stop_out_level"], "lot_size_units": t["lot_size_units"],
                                         "commission": t["commission"], "commission_type": t["commission_type"], "swap_percent": [t["swap_long"], t["swap_short"]], "trading_mode": t["trading_mode"]},
-             "VERIFIED for this DEMO account only; leverage is the account figure, not instrument-specific or dynamic leverage; live-account conditions not checked")]
+             "VERIFIED for this DEMO account only; leverage is the account figure, not instrument-specific or dynamic leverage; live-account conditions not checked"),
+            ("spread_distribution", {"distribution_pips": {"1": 88211}, "samples": 88211, "duration_seconds": 88348, "scope": SPREAD_SCOPE},
+             "VERIFIED as an OBSERVATION for this DEMO profile only: 24.5 h (the stated 24 h bar), 88,211 samples, always 1 pip. Not a fixed-spread guarantee: the spec's weekend, rollover-after-close and high-volatility behaviour was not seen, so the research and paper cost model keeps its conservative spread and slippage stress scenarios and does not assume 1 pip")]
 
 
 def _id(field, value, status, source):
@@ -138,10 +162,13 @@ def seed(backend, now):
         backend.query(sql)
     items = [(f, v, s, n, "runner-seed") for f, v, s, n in records()] + [(f, v, "VERIFIED", n, "owner-terminal-evidence") for f, v, n in verification_rows()]
     items += [(f, v, s_, n, "runner-seed") for f, v, s_, n in public_doc_records()]
+    items += [(f, v, s_, n, "runner-seed") for f, v, s_, n in spread_records()]
     added = 0
     feed = [(f, v, s_, n, "runner-seed", src) for f, v, s_, n, src in feed_records()]
     for field, value, status, note, by in items:
         source = PUBLIC_DOCS_SOURCE if status in ("PUBLIC_DOCS_CONSISTENT", "CONFLICTING_GENERIC_PAGE", "NOT_FOUND") or field == "terminal_swap_time_display_zone" else SOURCE
+        if field in ("spread_log_file", "spread_24h_distribution", "spread_log_anomalies") or (field == "spread_distribution" and status == "VERIFIED"):
+            source = SPREAD_SOURCE
         eid = _id(field, value, status, source)
         if backend.query("SELECT 1 FROM lab_instrument_evidence WHERE evidence_id=?", [eid]):
             continue

@@ -182,7 +182,7 @@ class DerivSupportEvidence(unittest.TestCase):
         self.assertNotIn("VERIFIED", set(rows.values()))   # support statements never verify anything
         st = spec.execution_status(d)
         self.assertFalse(st["verified"])
-        self.assertEqual(set(st["missing"]), {"spread_distribution", "swap_convention_and_timezone", "feed_identity"})
+        self.assertEqual(set(st["missing"]), {"swap_convention_and_timezone", "feed_identity"})
         with self.assertRaises(Exception):
             d.query("DELETE FROM lab_instrument_evidence WHERE source=?", [spec.SUPPORT_SOURCE])
 
@@ -218,7 +218,7 @@ class TerminalEvidence(unittest.TestCase):
     def test_gate_stays_closed_with_three_items_pending(self):
         st = spec.execution_status(self._db())
         self.assertEqual((st["verified"], st["provisional"]), (False, True))
-        self.assertEqual(set(st["missing"]), {"spread_distribution", "swap_convention_and_timezone", "feed_identity"})
+        self.assertEqual(set(st["missing"]), {"swap_convention_and_timezone", "feed_identity"})
 
     def test_reconciles_with_the_execution_model(self):
         from quorum import step_index_terminal as tm
@@ -265,6 +265,29 @@ class FeedEvidence(unittest.TestCase):
         self.assertIn("native_missing_slots_confirmed|QUORUM_REPRODUCED", rows)
         self.assertNotIn("feed_identity|VERIFIED", rows)
         self.assertIn("feed_identity", spec.execution_status(d)["missing"])
+
+
+class SpreadEvidence(unittest.TestCase):
+    def test_spread_distribution_verified_as_scoped_observation_and_other_gates_stay_closed(self):
+        import json as _j
+        d = SqliteD1()
+        d.query("CREATE TABLE lab_control(k TEXT PRIMARY KEY, v TEXT, updated_at INTEGER, updated_by TEXT)")
+        spec.seed(d, 100)
+        rows = d.query("SELECT field,status,value,note,source FROM lab_instrument_evidence WHERE field IN ('spread_distribution','spread_24h_distribution','spread_log_anomalies','spread_log_file')")
+        by = {(r["field"], r["status"]): r for r in rows}
+        v = by[("spread_distribution", "VERIFIED")]
+        self.assertIn("NOT a broker-guaranteed", _j.loads(v["value"])["scope"])
+        self.assertIn("Not a fixed-spread guarantee", v["note"])
+        self.assertEqual(_j.loads(v["value"])["samples"], 88211)
+        dist = _j.loads(by[("spread_24h_distribution", "OBSERVED_24H")]["value"])
+        self.assertEqual((dist["distribution_pips"], dist["zero_or_negative"], dist["weekend_covered"]), ({"1": 88211}, 0, False))
+        an = _j.loads(by[("spread_log_anomalies", "QUORUM_REPRODUCED")]["value"])
+        self.assertEqual((an["missing_initial_observations"], an["out_of_order_timestamps"]), (7, 5))
+        st = spec.execution_status(d)
+        self.assertEqual(set(st["missing"]), {"swap_convention_and_timezone", "feed_identity"})
+        self.assertFalse(st["verified"])
+        self.assertEqual(spec.STRESS_SPREAD_PIPS, (2, 3, 5))       # conservative stress scenarios retained
+        self.assertTrue(any(r["field"] == "native_vs_public_ohlc_comparison" for r in d.query("SELECT field FROM lab_instrument_evidence")))
 
 
 class SpreadMonitor24h(unittest.TestCase):
