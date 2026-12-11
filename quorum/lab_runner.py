@@ -80,6 +80,18 @@ def spread_for(backend, symbol):
             v = None
         return (v, True) if v is not None and v > 0 else (None, False)
     return 0.0, True
+def instrument_for(backend, symbol):
+    """Owner-supplied instrument metadata (e.g. {"mintick": 0.01}) from lab_control key 'instrument:<SYMBOL>' (JSON). Never guessed: None when absent or invalid."""
+    try:
+        r = backend.query("SELECT v FROM lab_control WHERE k=?", ["instrument:" + symbol])
+        d = json.loads(r[0]["v"]) if r else None
+    except Exception:
+        return None
+    if not isinstance(d, dict) or not isinstance(d.get("mintick"), (int, float)) or isinstance(d.get("mintick"), bool) or not d["mintick"] > 0:
+        return None
+    return {"mintick": float(d["mintick"])}
+
+
 SESSION_MARKETS = {"XAUUSD": "NY17-v1", "US30": "NY17-v1"}   # BTCUSD trades 24/7
 PAPER_STEP_SECONDS = 4 * 3600   # re-evaluation cadence per watch (each step reads the watch's candle window)
 PAPER_WINDOW_BARS = 30000
@@ -335,9 +347,20 @@ class Runner:
         store = EvolutionStore(conn, baseline_markets=BASELINE_MARKETS + ((p["symbol"],) if is_fixture(p["symbol"]) else ()))
         if self.paused():
             return {"status": "PAUSED_BY_OWNER"}
+        instrument = instrument_for(self.backend, p["symbol"])
+        try:        # cheap probe on 60 bars: a strategy that needs instrument metadata must be reported as blocked, not retried to DEAD
+            from .pine import parse as _parse, PineError as _PineError, PineUnsupported as _Unsupported
+            from .pine_lab import evaluate as _evaluate
+            _evaluate(_parse(row[0]["source_text"]), candles[:60], p["tf"], spread=spread if spread is not None else 0.0, instrument=instrument)
+        except _Unsupported as exc:
+            if "instrument metadata" in str(exc):
+                return {"status": "INSTRUMENT_METADATA_REQUIRED", "reason": str(exc)[:200], "symbol": p["symbol"], "qualified_bars": len(candles),
+                        "next": "the owner records the instrument tick size in lab_control key instrument:" + p["symbol"] + " as JSON {\"mintick\": <value>}; nothing is guessed or inferred from data"}
+        except _PineError:
+            pass            # ordinary parse problems are reported by research_round itself
         rep = research_round(ledger, store, source=row[0]["source_text"], candles=candles, tf=p["tf"], symbol=p["symbol"],
                              provider=p["provider"], now=self.clock(), spread=spread if spread is not None else 0.0,
-                             calendar_version=SESSION_MARKETS.get(p["symbol"]), source_label="cloud-runner")
+                             calendar_version=SESSION_MARKETS.get(p["symbol"]), source_label="cloud-runner", instrument=instrument)
         from .research_alerts import from_round
         if not is_fixture(p["symbol"]) and alerts_allowed(self.backend, p["symbol"]):
             from_round(conn, rep, now=self.clock())      # fixtures never raise notifications; provisional execution assumptions stay silent
