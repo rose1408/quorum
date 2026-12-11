@@ -263,6 +263,9 @@ class FeedEvidence(unittest.TestCase):
         self.assertTrue(cmp_["verdict"].startswith("DIFFERENT"))
         self.assertIn("native_export_file_reviewed|QUORUM_REPRODUCED", rows)
         self.assertIn("native_missing_slots_confirmed|QUORUM_REPRODUCED", rows)
+        ana = _j.loads(rows["native_public_difference_analysis|QUORUM_D1_OBSERVED"]["value"])
+        self.assertEqual((ana["one_tick_boundary_effects"]["candles"] + ana["large_differences_ge_3_ticks"]["candles"]), 34)
+        self.assertEqual(ana["separately_qualified_native_dataset"]["verdict"], "QUALIFIED_TAIL_ONLY")
         self.assertNotIn("feed_identity|VERIFIED", rows)
         self.assertIn("feed_identity", spec.execution_status(d)["missing"])
 
@@ -288,6 +291,22 @@ class SpreadEvidence(unittest.TestCase):
         self.assertFalse(st["verified"])
         self.assertEqual(spec.STRESS_SPREAD_PIPS, (2, 3, 5))       # conservative stress scenarios retained
         self.assertTrue(any(r["field"] == "native_vs_public_ohlc_comparison" for r in d.query("SELECT field FROM lab_instrument_evidence")))
+
+
+class TimezoneEvidence(unittest.TestCase):
+    def test_timezone_reconciles_but_swap_stays_pending(self):
+        import json as _j
+        d = SqliteD1()
+        d.query("CREATE TABLE lab_control(k TEXT PRIMARY KEY, v TEXT, updated_at INTEGER, updated_by TEXT)")
+        spec.seed(d, 100)
+        by = {(r["field"], r["status"]): r for r in d.query("SELECT field,status,value FROM lab_instrument_evidence")}
+        rec = _j.loads(by[("rollover_display_reconciliation", "DERIVED_CONSISTENT")]["value"])
+        self.assertEqual((rec["winter_rollover_in_utc_plus_8"], rec["observed_equals_derived"], rec["summer_rollover_in_utc_plus_8"].split()[0]), ("05:59", True, "04:59"))
+        self.assertIn(("terminal_display_time_zone", "OWNER_REPORTED_UNREVIEWED"), by)
+        a = _j.loads(by[("swap_convention_and_timezone_assessment", "UNVERIFIED")]["value"])
+        self.assertTrue(any("no swap charge" in x for x in a["remaining"]))
+        self.assertNotIn(("swap_convention_and_timezone", "VERIFIED"), by)
+        self.assertIn("swap_convention_and_timezone", spec.execution_status(d)["missing"])
 
 
 class SpreadMonitor24h(unittest.TestCase):

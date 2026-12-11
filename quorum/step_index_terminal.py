@@ -112,6 +112,16 @@ def feed_records():
                                               "method": "150 of 168 hours verified by two integer checksums per hour (count, sum(o*1000003+h), sum(l*1000003+c)); the 18 differing hours compared row by row (216 public rows, transcription re-verified against the D1 checksums)",
                                               "verdict": "DIFFERENT (zero-offset match 98.3% of common candles; not identical; 3 native-only gaps)"},
          "QUORUM_D1_OBSERVED", "public and native streams are strongly correlated but NOT identical; scoped to Step Index M5, this window only; feed_identity stays UNVERIFIED; the public research data are not promoted to the native feed and no equivalence is assumed", D1_SOURCE),
+        ("native_public_difference_analysis", {"mismatching_candles": 34,
+                                               "one_tick_boundary_effects": {"candles": 26, "last_bar_of_utc_day_close_off_by_1": 7, "other_close_open_pairs_and_chains_off_by_1": 19,
+                                                                             "note": "close(n) and open(n+1) each off by 1 tick, including a 45-minute alternating chain 2026-12-07 07:50 to 08:35; all from Dec 6 onward differ by at most 1 tick"},
+                                               "large_differences_ge_3_ticks": {"candles": 8, "all_on": "2026-12-05", "windows_utc": ["08:05-08:55 (around the 3 missing native slots, up to 27 ticks)", "13:45", "18:35", "19:10-19:15"],
+                                                                                 "pattern": "the public high is above the native high in 13:45 and 19:10 (12 and 6 ticks), i.e. the native bars lack an extreme the public bars contain"},
+                                               "hypothesis_not_verified": "Dec 5 is the native feed's irregular day (two discontinuities, three missing bars); a native terminal connection or latency problem on that day is possible; the ±1 tick effects are consistent with different tick-to-bar assignment at bar boundaries; neither was tested",
+                                               "separately_qualified_native_dataset": {"provider_label_would_be": "a NEW label, never DERIV_PUBLIC", "qualified_bars": 1418, "min_required": 1000, "verdict": "QUALIFIED_TAIL_ONLY",
+                                                                                        "qualified_from_utc": "2026-12-05T08:55:00Z", "unresolved_gaps": ["2026-12-05T08:20", "2026-12-05T08:55"],
+                                                                                        "assessment": "would pass the 1,000-bar gate under its own provider label via the existing immutable owner-import path; not imported (private file, single 7-day snapshot, no collector); feed_identity unchanged"}},
+         "QUORUM_D1_OBSERVED", "descriptive analysis only; feed_identity stays UNVERIFIED; native and public data are never mixed", D1_SOURCE),
         ("public_api_underlying_symbol", {"underlying_symbol": "stpRNG", "underlying_symbol_name": "Step Index 100", "submarket": "step_index", "pip_size": 0.1,
                                           "siblings": ["stpRNG2 Step Index 200", "stpRNG3 Step Index 300", "stpRNG4 Step Index 400", "stpRNG5 Step Index 500"]}, "PUBLIC_API_OBSERVED",
          "live active_symbols lists stpRNG as Step Index 100 with pip 0.1; it matches the cTrader base asset name and pip, but the identity of the cTrader instrument with this symbol still needs the candle comparison and is not assumed; the cTrader Open API symbol identifier remains UNVERIFIED", API_SOURCE),
@@ -140,6 +150,32 @@ def spread_records():
     ]
 
 
+TZ_SOURCE = "owner-supplied cTrader screenshot description, 2026-12-11 (image not received by Quorum)"
+
+
+def timezone_records():
+    """Display-time-zone evidence and its reconciliation with the support rollover schedule. (field, value, status, note)."""
+    from datetime import datetime, timedelta
+    wd = datetime(2026, 12, 10, 21, 59) + timedelta(hours=8)           # winter rollover 21:59 UTC shown in a UTC+8 display
+    sd = datetime(2027, 3, 15, 20, 59) + timedelta(hours=8)            # summer rollover 20:59 UTC, first day after the 2027-03-14 change
+    return [
+        ("terminal_display_time_zone", {"zone": "UTC+8", "screenshot_date": "2026-12-11", "displayed_time": "18:56:33"}, "OWNER_REPORTED_UNREVIEWED",
+         "the owner reports a cTrader screenshot showing UTC+8 at 18:56:33 on 2026-12-11; Quorum has the description, not the image; independently the owner's message was sent at 18:57 Asia/Manila (UTC+8), consistent with a UTC+8 display"),
+        ("rollover_display_reconciliation", {"observed_terminal_swap_time": "05:59", "support_winter_rollover_utc": "21:59", "winter_rollover_in_utc_plus_8": wd.strftime("%H:%M"),
+                                             "support_summer_rollover_utc": "20:59", "summer_rollover_in_utc_plus_8": sd.strftime("%H:%M") + " (next day), from 2027-03-14",
+                                             "observed_equals_derived": wd.strftime("%H:%M") == "05:59"}, "DERIVED_CONSISTENT",
+         "05:59 in a UTC+8 display equals 21:59 UTC; the summer 20:59 UTC would display as 04:59 the following day; consistent, derived arithmetically, not measured from a swap charge"),
+        ("swap_convention_and_timezone_assessment", {"settled": ["rollover time zone: display UTC+8 reconciles 05:59 with 21:59 UTC (owner-reported)",
+                                                                  "calculation type Percentage with rates -1/-1 is compatible with the support and public formula (rate/100 /360 x rollover price x volume)",
+                                                                  "weekend swap-free (public docs) is compatible with Swap3DaysRollover absent"],
+                                                      "remaining": ["no swap charge has ever been observed or measured on a Step Index position, so the formula, the 360 day-count and the rollover price are support/public-documented only",
+                                                                    "the screenshot image itself was not received by Quorum",
+                                                                    "whether the terminal charges at 21:59 UTC (not 00:00) is read from the terminal display, not from a charge"],
+                                                      "evidence_that_would_close_it": "a closed-position history from the demo account that shows a Step Index swap amount with its volume, price and time (existing history only; no position is to be opened for this)"},
+         "UNVERIFIED", "NOT satisfied: the time-zone discrepancy is resolved but no swap was measured; swap_convention_and_timezone stays pending and the gate stays closed"),
+    ]
+
+
 def verification_rows():
     """The only VERIFIED rows this evidence supports, each scoped in its note."""
     t = TERMINAL
@@ -163,10 +199,13 @@ def seed(backend, now):
     items = [(f, v, s, n, "runner-seed") for f, v, s, n in records()] + [(f, v, "VERIFIED", n, "owner-terminal-evidence") for f, v, n in verification_rows()]
     items += [(f, v, s_, n, "runner-seed") for f, v, s_, n in public_doc_records()]
     items += [(f, v, s_, n, "runner-seed") for f, v, s_, n in spread_records()]
+    items += [(f, v, s_, n, "runner-seed") for f, v, s_, n in timezone_records()]
     added = 0
     feed = [(f, v, s_, n, "runner-seed", src) for f, v, s_, n, src in feed_records()]
     for field, value, status, note, by in items:
         source = PUBLIC_DOCS_SOURCE if status in ("PUBLIC_DOCS_CONSISTENT", "CONFLICTING_GENERIC_PAGE", "NOT_FOUND") or field == "terminal_swap_time_display_zone" else SOURCE
+        if field in ("terminal_display_time_zone", "rollover_display_reconciliation", "swap_convention_and_timezone_assessment"):
+            source = TZ_SOURCE
         if field in ("spread_log_file", "spread_24h_distribution", "spread_log_anomalies") or (field == "spread_distribution" and status == "VERIFIED"):
             source = SPREAD_SOURCE
         eid = _id(field, value, status, source)
