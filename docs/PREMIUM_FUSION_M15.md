@@ -54,3 +54,6 @@ See docs/COMPLETION_LEDGER.md (last two sections). M5 vs M15 Premium Fusion sour
 
 ## Dec 10: byte-level confirmation of the M5/M15 difference
 The owner's original uploaded file (`XAUUSD_Premium_Fusion_v1_05.pine`, 34,293 bytes, LF line endings) has SHA-256 `9bf23fa6fe4ff1d174ac50a69b3fd3cbce5f298c782e7b493c9c9784509865d9`, exactly the stored M15 hash. Converting that same file to CRLF line endings gives `7c33930f3979a724318ea0b58be2db55e72b860d4495b2cd5e461adba540fe93`, exactly the stored M5 hash. The two registrations are therefore the same source in two line-ending forms: formatting-only, no strategy change. Neither registration was modified.
+
+## Dec 11 update
+See docs/COMPLETION_LEDGER.md (last section): Premium Fusion M5 round died on a missing instrument tick size (fail-closed); runner now reports INSTRUMENT_METADATA_REQUIRED; owner supplies the tick size via lab_control instrument:<SYMBOL>. M15 stream 373 qualified bars of 976.

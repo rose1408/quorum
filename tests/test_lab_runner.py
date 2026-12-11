@@ -146,6 +146,29 @@ class RunnerTests(unittest.TestCase):
         self.assertIsNotNone(json.loads(job["result_json"])["status"])  # whatever the gates decided is recorded; no outcome is forced
         self.assertGreater(d1.query("SELECT COUNT(*) n FROM evolution_artifacts")[0]["n"], 0)
 
+    def test_strategy_needing_mintick_is_blocked_not_dead_and_runs_once_supplied(self):
+        src = SRC.replace('strategy("t", ', 'strategy("t", slippage=10, ', 1)
+        d1, clk, r = make()
+        self.addCleanup(d1.close)
+        put_candles(d1, "BTCUSD", walk(4, 3000))
+        d1.query("CREATE TABLE IF NOT EXISTS lab_control(k TEXT PRIMARY KEY, v TEXT, updated_at INTEGER, updated_by TEXT)")
+        d1.query("INSERT INTO lab_strategies VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", ["artm", "artm", None, "t.pine", "pine", "h", src, "BTCUSD", "BIQUOTE_AGGREGATE", 300, 1, "owner"])
+        r.tick()
+        while r.run_one():
+            pass
+        job = d1.query("SELECT status,attempts,result_json FROM lab_jobs WHERE kind='RESEARCH_ROUND'")[0]
+        res = json.loads(job["result_json"])
+        self.assertEqual((job["status"], job["attempts"], res["status"]), ("DONE", 1, "INSTRUMENT_METADATA_REQUIRED"))
+        from quorum.lab_runner import instrument_for
+        self.assertIsNone(instrument_for(d1, "BTCUSD"))
+        for bad in ("0", "-1", '"x"', "[1]", "{}", '{"mintick": 0}', '{"mintick": true}', "not json"):
+            d1.query("DELETE FROM lab_control WHERE k='instrument:BTCUSD'")
+            d1.query("INSERT INTO lab_control VALUES ('instrument:BTCUSD',?,1,'owner')", [bad])
+            self.assertIsNone(instrument_for(d1, "BTCUSD"), bad)
+        d1.query("DELETE FROM lab_control WHERE k='instrument:BTCUSD'")
+        d1.query("INSERT INTO lab_control VALUES ('instrument:BTCUSD','{\"mintick\": 0.01}',1,'owner')")
+        self.assertEqual(instrument_for(d1, "BTCUSD"), {"mintick": 0.01})
+
     def test_minimum_bar_gate_is_exactly_1000_and_is_not_lowered(self):
         for n, expect_round in ((999, False), (1000, True)):
             d1, clk, r = make()
