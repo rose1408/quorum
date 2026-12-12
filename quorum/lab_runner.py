@@ -52,6 +52,7 @@ def shared_schema():
 
 
 # Assumed round-trip costs in price units (documented assumptions, not broker quotes): gold USD/oz, US30 points, BTC USD.
+NATIVE_PROVIDER = "CTRADER_DERIV_DEMO_NATIVE"      # owner-imported native cTrader bars: a separate provider, never mixed with DERIV_PUBLIC
 DISCOVERY_MARKETS = (("XAUUSD", "BIQUOTE_AGGREGATE"), ("US30", "BIQUOTE_AGGREGATE"), ("BTCUSD", "BIQUOTE_AGGREGATE"), ("STEP_INDEX", "DERIV_PUBLIC"))   # the four active markets
 SPREAD = {"XAUUSD": 0.40, "US30": 3.0, "BTCUSD": 25.0}
 # Step Index is a synthetic Deriv instrument whose real execution cost has not been verified. No value is guessed: research and
@@ -281,6 +282,16 @@ class Runner:
             for sym, prov in DISCOVERY_MARKETS:
                 self.queue.enqueue("DISCOVERY_ROUND", f"{sym}:{prov}:300:{now // 86400}", {"symbol": sym, "provider": prov, "tf": 300, "day": now // 86400}, now)
                 n += 1
+            # a static owner-imported native snapshot is evaluated ONCE per dataset id (never daily): it cannot supply fresh validation bars
+            try:
+                for ds in self.backend.query("SELECT dataset_id, symbol, provider, timeframe_seconds FROM lab_datasets WHERE provider=?", [NATIVE_PROVIDER]):
+                    self.queue.enqueue("DISCOVERY_ROUND", "native:" + ds["dataset_id"], {"symbol": ds["symbol"], "provider": ds["provider"], "tf": ds["timeframe_seconds"],
+                                                                                          "day": now // 86400, "dataset_id": ds["dataset_id"], "static_snapshot": True}, now)
+                    n += 1
+            except D1QuotaError:
+                raise
+            except Exception:
+                pass        # no imported datasets yet
             # research: one round per strategy per UTC day (the same experiment is never repeated within the day)
             day = now // 86400
             for r in self.backend.query("SELECT artifact_id,symbol,provider,timeframe_seconds FROM lab_strategies ORDER BY uploaded_at LIMIT 20"):

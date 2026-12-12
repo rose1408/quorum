@@ -509,3 +509,26 @@ Levels: Implemented / Automated-test verified / Owner-observed / Production-veri
 | Friday close | Observed | XAUUSD ended 5 and US30 10 minutes before the 22:00 UTC calendar close (repeated provider evidence; calendar unchanged); BTCUSD and STEP_INDEX continuous |
 | M15 qualification | In progress | 459 of 1,000 qualified bars (was 373) |
 | Weekend reopening, repair behaviour, Dec 14-15 dedupe | PENDING | scheduled 2026-12-15 |
+
+## Dec 12 (09:25 Singapore/Manila, 01:25 UTC): native snapshot import, M15 finding, status by dimension
+| Item | Level | Evidence |
+|---|---|---|
+| Native cTrader snapshot import | Production-verified (storage) | owner-authorised. Dataset f731bd86…7a84, STEP_INDEX, provider CTRADER_DERIV_DEMO_NATIVE, M5, 2,000 bars in 8 immutable chunks, raw SHA-256 7530423f…ee5d4 (180,921 bytes) kept in the header and in an append-only evidence row. The 8 chunk lengths and 5 sample windows per chunk match the local build; the full integrity hash is checked by the runner on load. The three missing slots (2026-12-05 08:10, 08:15, 08:50 UTC) are preserved. Nothing is mixed with DERIV_PUBLIC. The raw log is not committed |
+| 1,418 qualified native bars | Reproduced | assess() under the native provider label: QUALIFIED_TAIL_ONLY, qualified from 2026-12-05T08:55Z, two unresolved gaps, above the 1,000 minimum |
+| Native research evaluation | Implemented, automated-test verified; production result PENDING | a one-shot DISCOVERY_ROUND keyed to the dataset id (never daily); the spent-holdout rule is scoped per provider, so one holdout look at most, then AWAITING_FRESH_HOLDOUT for a static snapshot. First run expected at the 2026-12-13 cycle. Cross-provider results will be compared as research behaviour only |
+| Feed comparison / feed_identity | Unchanged | verdict DIFFERENT; feed_identity UNVERIFIED; execution gate closed |
+| Friday early endings | Observed twice, identical | 2026-12-04 and 2026-12-11: XAUUSD last bar opens 21:50 UTC (11 bars from 21:00), US30 21:45 UTC (10 bars). Sunday reopen bar 23:00 UTC on 2026-11-29 and 2026-12-06 (matches the calendar). The repair attempts for the 12-04 window ended PROVIDER_HAS_NO_DATA for both markets (0 rows inserted), and `lab_calendar_evidence` holds 0 rows. Calendar unchanged; provider-specific evidence only |
+| M15 qualification (STRUCTURAL FINDING) | BLOCKED unless evidence is supplied | the qualified tail starts at the Sunday reopen after the last unresolved defect (XAUUSD 2026-12-06 23:00, 459 M15 bars from 1,379 M5 bars). If each Friday's early ending is again an unresolved defect, the tail resets every week to at most about 1,400 M5 bars (about 460 M15 bars), while 1,000 M15 bars need 3,000 M5 bars (about 10.4 trading days). Waiting cannot reach the threshold under this provider behaviour. Not yet observed for 12-11: the next reopening (2026-12-14 23:00 UTC) and the 12-15 check decide it. What would unblock it, without weakening anything: PRIMARY or owner evidence of the provider's session end for these two markets recorded in `lab_calendar_evidence`, or the missing final bars from an independent source |
+| US30 | In progress | 847 qualified bars, 4 unresolved defects, qualified from 2026-12-08 20:15 UTC; about 153 more bars are needed, plausible after the 12-14 reopening if no new defect appears |
+| Runner and deployment | Production-verified | runner and collectors active; 251 jobs in the last day, 250 DONE and 1 DEAD (the preserved 12-11 job); no duplicate (kind, idem_key); branch protection re-read: six required checks, enforce_admins, no force-push or deletion |
+
+### Status by dimension (2026-12-12)
+| Dimension | Status |
+|---|---|
+| Engineering implementation | Complete for the roadmap in scope; no new features added since the freeze |
+| Automated regression | Python 598+ tests and Node 264 pass; six CI checks required and green on every merge |
+| Production acceptance | PR #48, #49, #51 verified live; PR #52 (qty_step) and the native evaluation pending the 2026-12-13 cycle; weekend reopening, repair behaviour and dedupe pending 2026-12-15 |
+| Broker verification (Step Index) | 3 of 5: volume_step, account_specifications, spread_distribution (demo, scoped). Pending: swap_convention_and_timezone (needs a measured swap charge from existing history), feed_identity (verdict DIFFERENT) |
+| Dataset qualification | Step Index public M5 and M15 QUALIFIED; BTCUSD M5 tail only (1,665 bars); XAUUSD M5 tail only (1,379); US30 not qualified (847); XAUUSD M15 not qualified (459 of 1,000, structurally blocked, see above); native Step Index snapshot 1,418 qualified |
+| Strategy qualification | none: no candidate has passed every requirement. XAUUSD no candidate, US30 data not qualified, BTCUSD failed random-entry comparison, Step Index neighbour-fragile (3 of 5). Premium Fusion scenarios A/B have not yet produced metrics in production |
+| External blockers | Spotware approval and OAuth authorization; Exness spread, commission, margin, sessions and file provenance; a closed demo swap record; PRIMARY or owner evidence for the provider's Friday session end |

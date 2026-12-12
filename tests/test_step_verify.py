@@ -266,6 +266,8 @@ class FeedEvidence(unittest.TestCase):
         ana = _j.loads(rows["native_public_difference_analysis|QUORUM_D1_OBSERVED"]["value"])
         self.assertEqual((ana["one_tick_boundary_effects"]["candles"] + ana["large_differences_ge_3_ticks"]["candles"]), 34)
         self.assertEqual(ana["separately_qualified_native_dataset"]["verdict"], "QUALIFIED_TAIL_ONLY")
+        imp = _j.loads(rows["native_dataset_import|QUORUM_D1_OBSERVED"]["value"])
+        self.assertEqual((imp["provider"], imp["bars"], imp["assessment_at_import"]["qualified_bars"], len(imp["missing_slots_preserved"])), ("CTRADER_DERIV_DEMO_NATIVE", 2000, 1418, 3))
         self.assertNotIn("feed_identity|VERIFIED", rows)
         self.assertIn("feed_identity", spec.execution_status(d)["missing"])
 
