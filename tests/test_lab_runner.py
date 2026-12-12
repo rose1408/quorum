@@ -221,6 +221,25 @@ class RunnerTests(unittest.TestCase):
                 seen.add(res["instrument"])
         self.assertEqual(seen, {"XAUUSD", "US30", "BTCUSD", "STEP_INDEX"})
 
+    def test_static_native_snapshot_is_evaluated_once_under_its_own_provider(self):
+        from quorum.data_import import DatasetStore
+        from quorum.lab_runner import NATIVE_PROVIDER
+        d1, clk, r = make()
+        self.addCleanup(d1.close)
+        cs = [c for i, c in enumerate(walk(7, 1700)) if i != 40]                      # one missing slot is kept as a gap, never filled
+        cs = [type(c)(ts=T0 + i * 300 + (300 if i > 40 else 0), open=c.open, high=c.high, low=c.low, close=c.close) for i, c in enumerate(cs)]
+        DatasetStore(d1).put(symbol="STEP_INDEX", provider=NATIVE_PROVIDER, tf=300, candles=cs, report={"raw_sha256": "x"}, source="test", now=1, by="owner")
+        for day in (0, 1, 2):
+            clk.t = T0 + 10_000_000 + day * 86400
+            r.tick()
+            while r.run_one():
+                pass
+        rows = d1.query("SELECT params_json, result_json FROM lab_jobs WHERE kind='DISCOVERY_ROUND' AND idem_key LIKE 'native:%'")
+        self.assertEqual(len(rows), 1)                                              # evaluated once across three days
+        prm, res = json.loads(rows[0]["params_json"]), json.loads(rows[0]["result_json"])
+        self.assertEqual((prm["provider"], res["provider"], res["instrument"], res["dataset"]), (NATIVE_PROVIDER, NATIVE_PROVIDER, "STEP_INDEX", f"STEP_INDEX:{NATIVE_PROVIDER}:300"))
+        self.assertTrue(prm["static_snapshot"])
+
     def test_minimum_bar_gate_is_exactly_1000_and_is_not_lowered(self):
         for n, expect_round in ((999, False), (1000, True)):
             d1, clk, r = make()
