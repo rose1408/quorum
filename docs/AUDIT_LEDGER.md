@@ -247,3 +247,20 @@ See docs/COMPLETION_LEDGER.md (last section). The recovered QuorumFeedExport log
 
 ## Dec 11 update
 See docs/COMPLETION_LEDGER.md (last section): Premium Fusion M5 round died on a missing instrument tick size (fail-closed); runner now reports INSTRUMENT_METADATA_REQUIRED; owner supplies the tick size via lab_control instrument:<SYMBOL>. M15 stream 373 qualified bars of 976.
+
+## 2026-12-12 00:30 UTC (08:30 Manila): Friday 2026-12-11 weekend-close check (read-only D1)
+Demonstrated facts only. Calendar NY17-v1 places the Friday close at 22:00 UTC.
+- XAUUSD BIQUOTE_AGGREGATE M5: 11 bars from 21:00 UTC, contiguous; the last stored bar opens 21:50 UTC (ends 21:55), 5 minutes before the calendar close.
+- US30 BIQUOTE_AGGREGATE M5: 10 bars from 21:00 UTC, contiguous; the last stored bar opens 21:45 UTC (ends 21:50), 10 minutes before the calendar close.
+- This is the second Friday in which the provider's last stored bars end before 22:00 UTC (see the 2026-12-04 Friday final-bar defect above); recorded as repeated provider-specific evidence. The calendar was not changed and no bar was classified as a closure; no PRIMARY or owner evidence was supplied.
+- BTCUSD BIQUOTE_AGGREGATE M5: 36 of 36 bars from 21:00 to 23:55 UTC; continuous, and stored through 00:20 UTC on Dec 12.
+- STEP_INDEX DERIV_PUBLIC M5 (synthetic index): 36 of 36 bars from 21:00 to 23:55 UTC; stayed continuous across 22:00 UTC, stored through 00:25 UTC on Dec 12.
+- Not checked in this pass: repairs written during the weekend closure and the Sunday reopening (scheduled for 2026-12-15).
+
+## 2026-12-12 production check of PR #48, #49 and #51 (cycle at 00:06:39 UTC, D1 read-only)
+- PR #48: the XAUUSD M5 Premium Fusion round (artifact 6f5a1eeb…) finished DONE, attempts 1, as INSTRUMENT_METADATA_REQUIRED instead of retrying to DEAD. The original DEAD job from Dec 11 is preserved.
+- PR #49: all four DISCOVERY_ROUND results and both RESEARCH_ROUND results carry instrument, provider, timeframe_seconds, dataset and research_round_day (BTCUSD, STEP_INDEX, US30, XAUUSD).
+- PR #51: the blocked result shows the scoped-metadata instructions (strategy_profile and instrument:<SYMBOL>:<PROVIDER>:<profile>).
+- DEFECT FOUND IN PRODUCTION: both sensitivity scenarios returned `PineUnsupported: a partial exit needs the instrument's quantity step (qty_step)`, so no scenario metrics were produced. Cause: the strategy's partial exits need a quantity step as well as a tick size. Fix in this PR: both scenarios now carry `qty_step_assumption` 0.01 (the volume step observed on the Exness Standard XAUUSDm account, used for both scenarios as a labelled assumption, not assigned to this strategy) and scoped metadata may carry an optional `qty_step`. Verified offline on the real Premium Fusion v1.05 source: both scenarios run, slippage 0.01 and 0.10 price units. Production confirmation is due at the next cycle.
+- Results: US30 DATA_NOT_QUALIFIED (847 qualified bars); XAUUSD M5 discovery NO_CANDIDATE; BTCUSD REJECTED (random-entry tests); STEP_INDEX REJECTED NEIGHBOUR_FRAGILE (3/5).
+- Premium Fusion XAUUSD M15: 459 qualified bars of 1,062, up from 373 (needs 1,000); XAUUSD M5 has 1,379 qualified bars.
