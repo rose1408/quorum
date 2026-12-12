@@ -170,6 +170,7 @@ class RunnerTests(unittest.TestCase):
         d1.query("INSERT INTO lab_control VALUES ('strategy_profile:artm','acctA',1,'owner')")
         got = instrument_for(d1, "BTCUSD", "BIQUOTE_AGGREGATE", "artm")
         self.assertEqual((got["mintick"], got["account_profile"], got["provider"], got["verification_status"]), (0.01, "acctA", "BIQUOTE_AGGREGATE", "UNVERIFIED"))
+        self.assertIsNone(got["qty_step"])
         self.assertIsNone(instrument_for(d1, "BTCUSD", "DERIV_PUBLIC", "artm"))                            # another provider never inherits it
         d1.query("UPDATE lab_control SET v='acctB' WHERE k='strategy_profile:artm'")
         self.assertIsNone(instrument_for(d1, "BTCUSD", "BIQUOTE_AGGREGATE", "artm"))                       # nor another account profile
@@ -197,6 +198,7 @@ class RunnerTests(unittest.TestCase):
         for x in (a, b):
             self.assertEqual((x["verification_status"], x["execution_eligible"], x["window"]), ("UNVERIFIED_ASSUMPTION", False, "TRAIN_ONLY"))
             self.assertIn("metrics", x)
+        self.assertEqual((a["qty_step_assumption"], b["qty_step_assumption"]), (0.01, 0.01))
         self.assertIn("NOT assigned", a["matches_verified_profile"])
         self.assertIsNone(b["matches_verified_profile"])
         self.assertAlmostEqual(a["slippage_price_units"], 0.01, places=9)

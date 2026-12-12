@@ -498,3 +498,14 @@ Levels: Implemented / Automated-test verified / Owner-observed / Production-veri
 | PR #48, #49, #50 production behaviour | PENDING (not production-verified) | D1 shows no discovery or research job since 2026-12-11 00:28Z (before these merges); the next cycle is 2026-12-12 00:22Z. Still expected then: INSTRUMENT_METADATA_REQUIRED with sensitivity rows for XAUUSD M5, and attributed results for all four markets |
 | Friday close / weekend reopening | PENDING | not yet due (scheduled checks 2026-12-12 00:30Z and 2026-12-15 00:30Z) |
 | D1 counters | Observed | 2026-12-11 so far by source: about 937,000 rows read and 6,700 written; the earlier Dec 9 gap of 550,140 rows remains unexplained |
+
+## Dec 12 morning (08:30 Manila): production verification
+| Item | Level | Evidence |
+|---|---|---|
+| PR #48 (blocked, not DEAD) | Production-verified | cycle 2026-12-12 00:06:39Z: INSTRUMENT_METADATA_REQUIRED, DONE, attempts 1 |
+| PR #49 (market attribution) | Production-verified | all four markets' discovery and both research results are labelled |
+| PR #51 (scoped metadata) | Production-verified (instructions) | blocked result carries the scoped-key instructions; no scoped metadata has been supplied |
+| Scenario A/B sensitivity | DEFECT found in production, fixed in the next PR | scenarios needed qty_step; fix verified offline on the real source; production confirmation pending the next cycle |
+| Friday close | Observed | XAUUSD ended 5 and US30 10 minutes before the 22:00 UTC calendar close (repeated provider evidence; calendar unchanged); BTCUSD and STEP_INDEX continuous |
+| M15 qualification | In progress | 459 of 1,000 qualified bars (was 373) |
+| Weekend reopening, repair behaviour, Dec 14-15 dedupe | PENDING | scheduled 2026-12-15 |

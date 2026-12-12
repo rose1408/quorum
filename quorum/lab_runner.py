@@ -98,12 +98,16 @@ def instrument_for(backend, symbol, provider=None, artifact_id=None):
         return None
     if not isinstance(d, dict) or not isinstance(d.get("mintick"), (int, float)) or isinstance(d.get("mintick"), bool) or not d["mintick"] > 0:
         return None
-    return {"mintick": float(d["mintick"]), "provider": provider, "instrument": symbol, "account_profile": profile,
+    qs = d.get("qty_step")
+    qty = float(qs) if isinstance(qs, (int, float)) and not isinstance(qs, bool) and qs > 0 else None
+    return {"mintick": float(d["mintick"]), "qty_step": qty, "provider": provider, "instrument": symbol, "account_profile": profile,
             "provenance": str(d.get("provenance", "owner-supplied, provenance not stated"))[:200], "verification_status": str(d.get("verification_status", "UNVERIFIED"))[:40]}
 
 
 # Labelled research SENSITIVITY scenarios for a strategy whose tick size is not yet verified. They are assumptions chosen by the owner, never broker specifications,
 # and they are evaluated on the TRAIN window only: no holdout is read, so the holdout cannot be used to pick the more favourable cost assumption.
+# the strategy's partial exits also need a quantity step. 0.01 is the volume step observed on the Exness Standard XAUUSDm account; it is used here for BOTH scenarios as a labelled assumption
+QTY_STEP_ASSUMPTION = 0.01
 SENSITIVITY = {"XAUUSD": ({"label": "SCENARIO_A", "mintick": 0.001, "matches_verified_profile": "XAUUSDm@Exness-MT5Real28/Standard (owner-observed tick size 0.001); NOT assigned to this strategy, to Exness Pro, BIQUOTE or Deriv"},
                          {"label": "SCENARIO_B", "mintick": 0.01, "matches_verified_profile": None})}
 
@@ -114,12 +118,12 @@ def sensitivity_train_only(parsed, candles, tf, spread, symbol, provider):
     train, _hold_never_read = split(candles)
     out = []
     for sc in SENSITIVITY.get(symbol, ()):
-        row = {"scenario": sc["label"], "mintick": sc["mintick"], "matches_verified_profile": sc.get("matches_verified_profile"), "provider": provider, "instrument": symbol,
+        row = {"scenario": sc["label"], "mintick": sc["mintick"], "qty_step_assumption": QTY_STEP_ASSUMPTION, "matches_verified_profile": sc.get("matches_verified_profile"), "provider": provider, "instrument": symbol,
                "account_profile": "unspecified: the strategy is named 'Exness Pro Research'; the observed Exness XAUUSDm Standard profile is NOT assumed to be it",
                "provenance": "owner-directed sensitivity scenario, 2026-12-11", "verification_status": "UNVERIFIED_ASSUMPTION", "execution_eligible": False,
                "window": "TRAIN_ONLY", "train_bars": len(train)}
         try:
-            it = Interpreter(parsed[0], parsed[1], train, tf, spread=spread, instrument={"mintick": sc["mintick"]})
+            it = Interpreter(parsed[0], parsed[1], train, tf, spread=spread, instrument={"mintick": sc["mintick"], "qty_step": QTY_STEP_ASSUMPTION})
             res = it.run()
             row["slippage_price_units"] = getattr(it, "slip", None)
             row["metrics"] = jsonable(metrics(res.trades))
@@ -400,7 +404,7 @@ class Runner:
         if self.paused():
             return {"status": "PAUSED_BY_OWNER"}
         meta = instrument_for(self.backend, p["symbol"], p["provider"], p["artifact_id"])
-        instrument = {"mintick": meta["mintick"]} if meta else None
+        instrument = ({"mintick": meta["mintick"], **({"qty_step": meta["qty_step"]} if meta["qty_step"] else {})}) if meta else None
         try:        # cheap probe on 60 bars: a strategy that needs instrument metadata must be reported as blocked, not retried to DEAD
             from .pine import parse as _parse, PineError as _PineError, PineUnsupported as _Unsupported
             from .pine_lab import evaluate as _evaluate
