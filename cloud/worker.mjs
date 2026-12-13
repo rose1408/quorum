@@ -8,7 +8,7 @@ import {advisoryData,answerQuestion,ADVISORY_PAGE,refreshLive} from "./advisory.
 import {STRATEGIES,strategyPine} from "./strategies.mjs";
 import {homeData,HOME_PAGE} from "./home.mjs";
 import {labRoute} from "./lab.mjs";
-import {appRoute} from "./app.mjs";
+import {appRoute,APP_PAGE} from "./app.mjs";
 // Quorum cloud V5: bounded research, frozen forward trials, private dashboard.
 const PAIRS = Object.freeze({
   BTCUSD: "BTC/USD", ETHUSD: "ETH/USD",
@@ -960,7 +960,9 @@ export default {
         return Response.json(await homeData(env.RESEARCH_DB,now,STRATEGIES,adv,{...(await readBudgetLevel(env.RESEARCH_DB,now)),softBudget:READ_BUDGET.daily,day:budgetDay(now)}),{headers});
       } catch {return Response.json({error:"HOME_UNAVAILABLE"},{status:503,headers});}
     }
-    if (path==="/dashboard") return new Response(HOME_PAGE,{headers:{
+    // Default landing page. The unified /app interface becomes the default only when QUORUM_DEFAULT_DASHBOARD=app is set (owner decision);
+    // /dashboard/home always serves the previous home page and /dashboard/classic the classic dashboard as fallbacks.
+    if (path==="/dashboard"||path==="/dashboard/home") return new Response(path==="/dashboard"&&env.QUORUM_DEFAULT_DASHBOARD==="app"?APP_PAGE:HOME_PAGE,{headers:{
       "Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff",
       "Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
     }});

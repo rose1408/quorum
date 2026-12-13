@@ -2201,9 +2201,9 @@ const APP_PAGE='<!doctype html><html lang="en" data-theme="dark"><head><meta cha
 +'<button id="refresh" class="btn secondary" type="button">Refresh</button><button id="theme" class="btn secondary" type="button">Light</button></div><nav class="tabs" id="nav" aria-label="Sections"></nav></header>'
 +'<main id="main" tabindex="-1"></main><script>('+appMain.toString()+')()</script></body></html>';
 
-return {appRoute};
+return {appRoute,APP_PAGE};
 })();
-const {appRoute}=AppCore;
+const {appRoute,APP_PAGE}=AppCore;
 
 // Quorum cloud V5: bounded research, frozen forward trials, private dashboard.
 const PAIRS = Object.freeze({
@@ -3156,7 +3156,9 @@ export default {
         return Response.json(await homeData(env.RESEARCH_DB,now,STRATEGIES,adv,{...(await readBudgetLevel(env.RESEARCH_DB,now)),softBudget:READ_BUDGET.daily,day:budgetDay(now)}),{headers});
       } catch {return Response.json({error:"HOME_UNAVAILABLE"},{status:503,headers});}
     }
-    if (path==="/dashboard") return new Response(HOME_PAGE,{headers:{
+    // Default landing page. The unified /app interface becomes the default only when QUORUM_DEFAULT_DASHBOARD=app is set (owner decision);
+    // /dashboard/home always serves the previous home page and /dashboard/classic the classic dashboard as fallbacks.
+    if (path==="/dashboard"||path==="/dashboard/home") return new Response(path==="/dashboard"&&env.QUORUM_DEFAULT_DASHBOARD==="app"?APP_PAGE:HOME_PAGE,{headers:{
       "Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff",
       "Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
     }});
