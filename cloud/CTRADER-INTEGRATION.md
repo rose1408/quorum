@@ -11,7 +11,7 @@ Owner enabling sequence (do not skip, do not regenerate the vault key):
 1. Cloudflare > Workers & Pages > quorum-ai > Settings > Observability: untick "Include Invocation logs" (and Persist if Logs stay on), save. Application console output is fixed text only.
 2. Tell Quorum; it runs a marker-query probe and checks the logs, then confirms.
 3. Only then set QUORUM_CT_LOG_REDACTION_VERIFIED=yes, then QUORUM_CT_ENABLED=yes. Leave QUORUM_CT_COLLECTION_ENABLED=no.
-4. Start authorization from a signed-in owner tab on https://quorum-ai.maroseann.workers.dev (a same-origin POST is required): in the browser console run `f=document.createElement('form');f.method='POST';f.action='/api/ctrader/start';document.body.append(f);f.submit()`, approve the **view-only (accounts)** consent for the single Deriv demo account.
+4. (Corrected 2026-12-13: the console command is blocked by the page CSP `form-action 'none'` and is withdrawn.) Open https://quorum-ai.maroseann.workers.dev/dashboard/classic#health signed in, find the panel "cTrader Open API · view-only demo" and press **Connect cTrader**. The page POSTs to /api/ctrader/start with fetch (same origin, header `X-Quorum-CT-Start: 1`, `redirect:'error'`), receives the fixed Spotware consent URL as JSON together with the one-use state cookie, and navigates the window to it only if it starts with `https://id.ctrader.com/my/settings/openapi/grantingaccess/`. Approve the **view-only (accounts)** consent for the single Deriv demo account.
 5. A missing `state` echo on the callback is a hard stop (no code exchange). Success shows status VIEW_ONLY_DEMO_VERIFIED; then verify symbol mapping before any collection.
 
 ## Log-redaction verification 2026-12-13 09:40-09:48 Manila (01:40-01:48Z)
