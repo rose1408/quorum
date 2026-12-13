@@ -8,6 +8,7 @@ function world({enabled=1,vault="VIEW_ONLY_DEMO_VERIFIED"}={}){
   raw.exec(`CREATE TABLE quorum_markets(symbol TEXT,provider TEXT,provider_symbol TEXT,timeframe_seconds INTEGER,enabled INTEGER);
    CREATE TABLE quorum_collectors(symbol TEXT,provider TEXT,timeframe_seconds INTEGER,status TEXT,last_success_at INTEGER,last_attempt_at INTEGER,last_candle_epoch INTEGER,failure_count INTEGER DEFAULT 0,PRIMARY KEY(symbol,provider,timeframe_seconds));
    CREATE TABLE quorum_candles(symbol TEXT NOT NULL,provider TEXT NOT NULL,timeframe_seconds INTEGER NOT NULL,epoch INTEGER NOT NULL,open REAL,high REAL,low REAL,close REAL,volume REAL,PRIMARY KEY(symbol,provider,timeframe_seconds,epoch));
+   CREATE TABLE quorum_system_events(id INTEGER PRIMARY KEY,event_type TEXT,component TEXT,severity TEXT,message TEXT);
    CREATE TABLE quorum_ct_vault(id INTEGER PRIMARY KEY,cipher TEXT,status TEXT,updated_at INTEGER,lease_until INTEGER);`);
   raw.prepare("INSERT INTO quorum_provider_gateway VALUES (?,?,?,?,?,?,?)").run(CT,"OPEN","AWAITING_APPROVAL",0,0,0,0);
   raw.prepare("INSERT INTO quorum_markets VALUES (?,?,?,?,?)").run(S,CT,"Step Index",TF,enabled);
@@ -41,16 +42,13 @@ test("first run stores the bounded closed window under the cTrader provider only
   assert.equal(raw.prepare("SELECT failures FROM quorum_provider_gateway WHERE provider=?").get(CT).failures,0);
   assert.equal(raw.prepare("SELECT status FROM quorum_provider_gateway WHERE provider=?").get(CT).status,"CLOSED");
 });
-test("a hole inside the returned window is refused (nothing written), backs off, and the next healthy window recovers",async()=>{
+test("a provider hole inside the window stores the genuine bars, is labelled HISTORY_GAP_UNVERIFIED, fills nothing and does not wedge collection",async()=>{
   const raw=world();
-  const bad=await run(raw,NOW,mk(op=>bars(op.from,op.to,[op.from+10*TF])));
-  assert.equal(bad.status,"CT_CONTIGUOUS_HISTORY_REQUIRED");assert.equal(count(raw),0);
-  const g=raw.prepare("SELECT status,failures,next_probe_at FROM quorum_provider_gateway WHERE provider=?").get(CT);
-  assert.equal(g.status,"OPEN");assert.equal(g.failures,1);assert.ok(g.next_probe_at>NOW);
-  assert.equal(await run(raw,NOW+60,mk(op=>bars(op.from,op.to))),"CT_NOT_DUE");   // circuit: no probe before next_probe_at
-  const ok=await run(raw,g.next_probe_at+TF,mk(op=>bars(op.from,op.to)));
-  assert.equal(ok.status,"ONLINE");assert.ok(count(raw)>=144);
-  const g2=raw.prepare("SELECT status,failures FROM quorum_provider_gateway WHERE provider=?").get(CT);assert.equal(g2.status,"CLOSED");assert.equal(g2.failures,0);
+  const r=await run(raw,NOW,mk(op=>bars(op.from,op.to,[op.from+10*TF])));
+  assert.equal(r.status,"HISTORY_GAP_UNVERIFIED");assert.equal(r.researchReady,false);
+  assert.equal(count(raw),143);assert.equal(raw.prepare("SELECT COUNT(*) n FROM quorum_candles WHERE epoch=?").get(NOW-NOW%TF-144*TF+10*TF).n,0);
+  assert.ok(raw.prepare("SELECT COUNT(*) n FROM quorum_system_events WHERE event_type='CANDLE_GAP'").get().n>=1);
+  const g=raw.prepare("SELECT status,failures FROM quorum_provider_gateway WHERE provider=?").get(CT);assert.equal(g.status,"CLOSED");assert.equal(g.failures,0);
 });
 test("a missed interval inside the overlapping window is repaired by the next run (gap repair); revised history is never overwritten",async()=>{
   const raw=world();await run(raw,NOW,mk(op=>bars(op.from,op.to)));
