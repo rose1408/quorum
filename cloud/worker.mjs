@@ -349,12 +349,15 @@ export async function collectCT(env,now,deps={}){
   const backfill=!!m.last_candle_epoch&&now-(m.last_candle_epoch+300)<=600&&Math.floor(now/300)%6===0&&oldest>now-7*86400;
   const range=ctWindow(now,m.last_candle_epoch,oldest,backfill);
   const rows=await (deps.vault??withVault)(env,t=>(deps.session??demoSession)(env,t,{kind:"history",...range,account:t.account,symbol:t.symbol,now}));
-  if(rows.some((r,i)=>i&&r[0]!==rows[i-1][0]+300))throw Error("CT_CONTIGUOUS_HISTORY_REQUIRED");
+  // Genuine provider gaps (observed live: the native feed omits whole runs of slots) are never filled or interpolated and never wedge collection:
+  // the real bars are stored, the window is labelled HISTORY_GAP_UNVERIFIED and a CANDLE_GAP event is recorded; qualification still requires contiguous bars.
+  const innerGap=rows.some((r,i)=>i&&r[0]!==rows[i-1][0]+300);
   const known=(await db.prepare("SELECT epoch,open,high,low,close FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? AND epoch>=? AND epoch<=?").bind(...key,rows[0][0],rows.at(-1)[0]).all()).results;
   const repair=missingClosedBars(rows,known,m.last_candle_epoch??null,300);
   if(repair.conflicts)throw Error("CT_DATA_REVISION_CONFLICT");
   const writes=[];for(let i=0;i<repair.missing.length;i+=8){const chunk=repair.missing.slice(i,i+8);writes.push(db.prepare("INSERT OR IGNORE INTO quorum_candles(symbol,provider,timeframe_seconds,epoch,open,high,low,close,volume) VALUES "+chunk.map(()=>"(?,?,?,?,?,?,?,?,?)").join(",")).bind(...chunk.flatMap(r=>[...key,...r])));}
-  const latest=Math.max(m.last_candle_epoch??0,rows.at(-1)[0]),fresh=now-latest-300<=900,status=backfill?"CT_HISTORY_PAGE_STORED":fresh?"ONLINE":"STALE_OR_MARKET_CLOSED_UNVERIFIED";
+  const latest=Math.max(m.last_candle_epoch??0,rows.at(-1)[0]),gapSeen=innerGap||repair.gap,fresh=now-latest-300<=900&&!gapSeen,status=backfill?"CT_HISTORY_PAGE_STORED":gapSeen?"HISTORY_GAP_UNVERIFIED":fresh?"ONLINE":"STALE_OR_MARKET_CLOSED_UNVERIFIED";
+  if(gapSeen)writes.push(db.prepare("INSERT INTO quorum_system_events(event_type,component,severity,message) VALUES ('CANDLE_GAP',?,'WARNING',?)").bind("STEP_INDEX:300:"+CT,"Provider returned a window with missing slots in a 24/7 market; genuine bars stored, nothing filled"));
   writes.push(db.prepare("UPDATE quorum_collectors SET last_candle_epoch=?,last_success_at=?,status=?,failure_count=0 WHERE symbol=? AND provider=? AND timeframe_seconds=?").bind(latest,now,status,...key),settle(status,0,now+300));
   await db.batch(writes);return {status,key,researchReady:fresh};
  }catch(error){const msg=String(error?.message??""),status=/^CT_[A-Z0-9_]{1,64}$/.test(msg)?msg:"CT_COLLECTION_FAILED",fail=Math.min(10,(gate.failures||0)+1);
