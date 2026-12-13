@@ -630,3 +630,31 @@ Open: collection activation (owner switches), refresh exercise, native dataset c
 - Fact: the live `DERIV_CTRADER_DEMO` M5 stream is **not** in the quality workflow. `TARGETS` in `quorum/lab_runner.py` covers XAUUSD/US30/BTCUSD (BIQUOTE_AGGREGATE) and STEP_INDEX (DERIV_PUBLIC) only, so no `lab_quality_reports` row exists for it. At 17:02 Manila the dashboard showed 1,283 stored native candles (bounded count, first epoch 1796752500) and "Assessment pending" for qualified candles. Nothing unassessed is displayed as qualified.
 - Why it matters: the native feed has real source gaps (42-slot and 9-slot, present in Deriv public and absent at the provider), so an assessment would currently report UNEXPLAINED_MISSING and a clean tail of only about a hundred bars, far below the 1,000-bar minimum. That is the correct outcome, not a defect.
 - Review plan (separate change, not part of the dashboard): (1) add the native stream as its own assessment target, keyed `STEP_INDEX:DERIV_CTRADER_DEMO:300`, never merged with DERIV_PUBLIC; (2) reuse the existing `data_qualification.assess` unchanged, with the 1,000-bar minimum and source-gap classes untouched; (3) isolated tests with the known gap shapes proving the verdict is not QUALIFIED while gaps are unexplained; (4) confirm the assessment reads no holdout data; (5) check D1 read cost (one extra stream per hour) against the budget; (6) owner approval before the runner target list changes. Until then the stream stays "assessment pending" and research does not use it.
+
+## Unified dashboard: default switch and final acceptance (2026-12-13, Manila 17:14 onward)
+
+### Changes merged (all with six green required checks)
+- PR #71 (ledger), PR #73 (`eba21e6`): live native `STEP_INDEX / DERIV_CTRADER_DEMO / M5` added to `lab_runner.TARGETS` as its own hourly quality target, own dataset key `STEP_INDEX:DERIV_CTRADER_DEMO:300`. `assess()`, the 1,000 qualified-bar minimum, source-gap classes, holdout rules and DISCOVERY_MARKETS are unchanged; no research is scheduled on this stream. Isolated tests: separate target, report keyed separately and never QUALIFIED with an unexplained 50-slot hole (350 stored, 350 assessed, nothing invented), public candles do not leak into the native assessment, native not in discovery.
+- PR #72 (`929d45c`): `/dashboard` serves the unified app only when `QUORUM_DEFAULT_DASHBOARD=app`; `/dashboard/home` is the previous home page; `/dashboard/classic`, `/app`, `/advisory`, `/lab`, `/api/*`, OAuth callback and auth unchanged; System tab section "Previous dashboards" links to all four legacy pages.
+
+### Deployment (manual, Cloudflare dashboard editor)
+- Bundle at `929d45c`: sha256 `b3b55b86…765d`, 3,913 lines (rebuild from main produced no diff; in-page fetch hash matched before paste; editor showed Ln 3,914). New active version `4865a07e` (previous active `b4ba93fe`, PR #70 bundle `6495dfaf…8588`, remains the rollback target). With the variable unset `/dashboard` was verified to still serve the home page.
+- Variable `QUORUM_DEFAULT_DASHBOARD=app` added as a plain-text runtime variable in Production, and deployed. Rollback: delete the variable (instant, no code change).
+
+### Production acceptance (read-only, owner session, ~17:30–17:35 Manila)
+- `/dashboard` now renders the unified app with the six tabs; `/dashboard/home` (previous home) and `/dashboard/classic` return 200 with their own content; `/app`, `/advisory`, `/lab`, `/api/health`, `/api/app/summary` return 200.
+- All six tabs render production content (no "unavailable" blocks), tab hash routes correct, zero JavaScript errors captured across a full tab sweep, theme toggle works, System shows Healthy with collectors and gateways.
+- Native stream: 1,433 stored candles, latest candle about 14 minutes old, "Assessment pending" until the first native DATA_QUALITY job runs. Stored and qualified remain separate; nothing unassessed is shown as qualified.
+- Budget level NORMAL (about 1.30M rows read of the 4M soft budget). No secrets in the summary payload.
+- Not interrupted: collectors, research runner (current run started 06:35Z on commit 98e9e0e and will pick up the native target at its next restart), daily report, the Dec 14 and Dec 15 scheduled checks.
+
+### Limitations recorded (not changed: interface frozen)
+- The native assessment appears only after the research runner restarts on current main (expected by about 11:30Z); a read-only check is scheduled for 11:45Z.
+- One cosmetic detail: the native "counted N s ago" label can read "-1 s ago" for a count made in the same second as the page load (clock skew between Worker and browser). Not a data error; fix only if it is confirmed to cause confusion.
+- Phone-width production screenshots are emulated (Chrome window cannot go narrower than about 1,260 px); real-device testing not done.
+- D1 read cost of the new assessment grows with stored native bars (bounded by `MAX_CANDLES` = 60,000, about 7 months); at present about 1.4k rows per hourly job.
+
+### Completion levels
+- Engineering / automated regression / production deployment: complete for the unified dashboard and the native assessment target.
+- Operational acceptance, broker verification, dataset qualification, strategy qualification: unchanged and still pending where listed earlier; the native stream is not qualified.
+- Interface status: frozen. Further changes only for a confirmed defect.
