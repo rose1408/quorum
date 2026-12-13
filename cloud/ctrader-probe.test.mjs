@@ -35,3 +35,8 @@ test("identity request returns only masked suffixes",async()=>{
   const r=await ctProbe(post({identity:true}),env,null,yes,vault,session,NOW),t=await r.text(),j=JSON.parse(t);
   assert.equal(j.status,"CT_PROBE_LIVE_IDENTITY");assert.equal(j.login_suffix,"7513");assert.equal(j.account_suffix,"9956");assert.ok(!t.includes("2697513")&&!t.includes("SECRET"));
 });
+test("shape request passes shape flag to the allowlisted session and returns only what it gives",async()=>{
+  const session=async(e,t,op)=>{assert.equal(op.shape,true);return {shape:{n:3,has_more:true}}};
+  const r=await ctProbe(post({shape:true,from:1797000000,to:1797000300}),env,null,yes,vault,session,NOW),j=await r.json();
+  assert.equal(j.status,"CT_PROBE_SHAPE");assert.equal(j.shape.n,3);
+});

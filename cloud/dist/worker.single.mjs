@@ -1868,6 +1868,7 @@ export async function ctProbe(request,env,ctx,authorize,vault=withVault,session=
     const body=await request.json().catch(()=>null),from=body?.from,to=body?.to;
     if(body?.identity===true){const i=await vault(env,t=>session(env,t,{kind:"identity"}),now);return ctProbeReply(200,"CT_PROBE_LIVE_IDENTITY",{provider:"DERIV_CTRADER_DEMO",account_suffix:String(i.account).slice(-4),login_suffix:i.login==null?null:String(i.login).slice(-4),symbol_id:i.symbol});}
     if(!Number.isSafeInteger(from)||!Number.isSafeInteger(to)||from<=0||from%300||to%300||to<=from||to-from>500*300||to>Math.floor(now/300)*300)return ctProbeReply(400,"CT_PROBE_RANGE_INVALID");
+    if(body?.shape===true){const r=await vault(env,t=>session(env,t,{kind:"history",shape:true,from,to,account:t.account,symbol:t.symbol,now}),now);return ctProbeReply(200,"CT_PROBE_SHAPE",{from,to,...r});}
     const bars=await vault(env,t=>session(env,t,{kind:"history",from,to,account:t.account,symbol:t.symbol,now}),now);
     return ctProbeReply(200,"CT_PROBE_OK",{provider:"DERIV_CTRADER_DEMO",from,to,count:bars.length,bars});
   }catch(error){const msg=String(error?.message??"");return ctProbeReply(503,/^CT_[A-Z0-9_]{1,64}$/.test(msg)?msg:"CT_PROBE_FAILED");}
