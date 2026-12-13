@@ -274,3 +274,10 @@ See docs/COMPLETION_LEDGER.md (last section). The recovered QuorumFeedExport log
 
 ## Dec 11 update
 See docs/COMPLETION_LEDGER.md (last section): Premium Fusion M5 round died on a missing instrument tick size (fail-closed); runner now reports INSTRUMENT_METADATA_REQUIRED; owner supplies the tick size via lab_control instrument:<SYMBOL>. M15 stream 373 qualified bars of 976.
+
+## 2026-12-13: status refresh (documentation only)
+- Unified dashboard (`cloud/app.mjs`) is the default at `/dashboard` via `QUORUM_DEFAULT_DASHBOARD=app` (Worker variable; delete it to roll back). `/dashboard/home` is the previous home page, `/dashboard/classic` the classic dashboard, `/app` a direct link. Interface frozen by the owner; changes only for confirmed defects. Details and evidence: docs/COMPLETION_LEDGER.md (latest sections) and docs/DASHBOARD_REDESIGN.md.
+- Native cTrader collection (`DERIV_CTRADER_DEMO`, STEP_INDEX M5, view-only demo) is enabled and stored separately from `DERIV_PUBLIC`. It is assessed as its own quality target (`lab_runner.TARGETS`, report key `STEP_INDEX:DERIV_CTRADER_DEMO:300`); first assessment 2026-12-13 11:00Z: NOT_QUALIFIED, 143 of 1,000 qualified bars, two unexplained source gaps. Not used for research.
+- Open acceptance items are tracked only in docs/COMPLETION_LEDGER.md: Premium Fusion A/B diagnostics (Dec 14), weekend reopening and report dedup (Dec 15), consolidated roadmap audit after Dec 15.
+- Known operational notes: long-lived GitHub runner jobs keep the commit they started on for up to about 5 hours after a merge; the D1 daily read total was near 3.6M projected on Dec 13 (soft budget 4M) and is being re-measured on a quiet day; the hourly quality jobs re-read each stream's full history, so cost grows with stored bars.
+- Trading and automated order placement remain disabled. Research is advisory and paper-only.
