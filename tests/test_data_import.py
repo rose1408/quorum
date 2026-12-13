@@ -154,3 +154,63 @@ class TradingViewParity(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ChunkSupersession(unittest.TestCase):
+    """A corrupted stored chunk is recovered append-only: the original row stays, a supersession row (checksums, offset) is
+    added, the dataset id is unchanged, and the content-hash check still gates the load."""
+    def setUp(self):
+        import base64, hashlib, json, zlib
+        self.hashlib, self.b64, self.zlib, self.json = hashlib, base64, zlib, json
+        self.b = SqliteD1()
+        self.store = DatasetStore(self.b)
+        self.cs = walk(3)
+        self.did = self.store.put(symbol="X", provider="P", tf=300, candles=self.cs, report={"raw_sha256": "r"}, source="t",
+                                  now=1, by="t")["dataset_id"]
+        self.good = self.b.query("SELECT payload FROM lab_dataset_chunks WHERE dataset_id=? AND chunk_no=0", [self.did])[0]["payload"]
+
+    def corrupt(self):
+        # emulate production: raw INSERT of a damaged copy under the same key is impossible (immutable); build the dataset
+        # with a damaged chunk by editing the in-memory test DB through its connection with triggers dropped (test only)
+        self.b.db.execute("DROP TRIGGER lab_chunks_no_update")
+        bad = self.good[:20] + ("3" if self.good[20] != "3" else "9") + self.good[21:]
+        self.b.db.execute("UPDATE lab_dataset_chunks SET payload=? WHERE dataset_id=? AND chunk_no=0", (bad, self.did))
+        return bad
+
+    def supersede(self, payload):
+        sha = lambda x: self.hashlib.sha256(x.encode()).hexdigest()
+        self.b.query("INSERT INTO lab_dataset_chunk_supersessions VALUES (?,?,?,?,?,?,?,?,?)",
+                     [self.did, 0, payload, sha(payload), sha(self.corrupt_payload), len(self.corrupt_payload), "{}", 2, "t"])
+
+    def test_corrupt_chunk_fails_closed_then_loads_through_supersession(self):
+        self.corrupt_payload = self.corrupt()
+        with self.assertRaises(Exception):
+            self.store.load(self.did)
+        self.supersede(self.good)
+        out, meta = self.store.load(self.did)
+        self.assertEqual(len(out), len(self.cs))
+        self.assertEqual(meta["superseded_chunks"], [0])
+        self.assertEqual(self.b.query("SELECT payload FROM lab_dataset_chunks WHERE dataset_id=? AND chunk_no=0", [self.did])[0]["payload"],
+                         self.corrupt_payload)            # original evidence untouched
+
+    def test_wrong_or_tampered_supersession_cannot_load(self):
+        self.corrupt_payload = self.corrupt()
+        other = self.b64.b64encode(self.zlib.compress(self.json.dumps([[1, 1, 1, 1, 1]]).encode())).decode()
+        self.supersede(other)                                # valid zlib, wrong content: dataset id check refuses
+        with self.assertRaises(ImportError_):
+            self.store.load(self.did)
+
+    def test_supersession_rows_are_append_only(self):
+        self.corrupt_payload = self.corrupt()
+        self.supersede(self.good)
+        with self.assertRaises(Exception):
+            self.b.query("UPDATE lab_dataset_chunk_supersessions SET payload='x'")
+        with self.assertRaises(Exception):
+            self.b.query("DELETE FROM lab_dataset_chunk_supersessions")
+        with self.assertRaises(Exception):
+            self.supersede(self.good)                         # no second row for the same chunk
+
+    def test_intact_dataset_unaffected(self):
+        out, meta = self.store.load(self.did)
+        self.assertEqual(meta["superseded_chunks"], [])
+        self.assertEqual(dataset_id("X", "P", 300, out), self.did)

@@ -142,6 +142,16 @@ SCHEMA = [
     "CREATE TRIGGER IF NOT EXISTS lab_datasets_no_delete BEFORE DELETE ON lab_datasets BEGIN SELECT RAISE(ABORT,'datasets are immutable'); END",
     "CREATE TRIGGER IF NOT EXISTS lab_chunks_no_update BEFORE UPDATE ON lab_dataset_chunks BEGIN SELECT RAISE(ABORT,'dataset chunks are immutable'); END",
     "CREATE TRIGGER IF NOT EXISTS lab_chunks_no_delete BEFORE DELETE ON lab_dataset_chunks BEGIN SELECT RAISE(ABORT,'dataset chunks are immutable'); END",
+    # Append-only recovery lineage: a stored chunk that fails its integrity check is never edited. A supersession row carries the
+    # replacement payload plus the checksum/length/offset of the quarantined original. The dataset id (a content hash of every
+    # candle) is still verified after assembly, so a wrong replacement cannot load, and the dataset identity (and any holdout
+    # right attached to it) is unchanged.
+    """CREATE TABLE IF NOT EXISTS lab_dataset_chunk_supersessions(
+        dataset_id TEXT NOT NULL, chunk_no INTEGER NOT NULL, payload TEXT NOT NULL, payload_sha256 TEXT NOT NULL,
+        original_payload_sha256 TEXT NOT NULL, original_len INTEGER NOT NULL, corruption_json TEXT NOT NULL,
+        created_at INTEGER NOT NULL, created_by TEXT NOT NULL, PRIMARY KEY(dataset_id, chunk_no))""",
+    "CREATE TRIGGER IF NOT EXISTS lab_supersessions_no_update BEFORE UPDATE ON lab_dataset_chunk_supersessions BEGIN SELECT RAISE(ABORT,'chunk supersessions are append-only'); END",
+    "CREATE TRIGGER IF NOT EXISTS lab_supersessions_no_delete BEFORE DELETE ON lab_dataset_chunk_supersessions BEGIN SELECT RAISE(ABORT,'chunk supersessions are append-only'); END",
 ]
 
 
@@ -193,11 +203,20 @@ class DatasetStore:
             raise ImportError_("dataset not found or incomplete")
         m = meta[0]
         out = []
-        for r in self.b.query("SELECT payload FROM lab_dataset_chunks WHERE dataset_id=? ORDER BY chunk_no", [did]):
-            for ts, o, h, l, c in json.loads(zlib.decompress(base64.b64decode(r["payload"]))):
+        sup = {r["chunk_no"]: r for r in self.b.query(
+            "SELECT chunk_no, payload, payload_sha256 FROM lab_dataset_chunk_supersessions WHERE dataset_id=?", [did])}
+        for r in self.b.query("SELECT chunk_no, payload FROM lab_dataset_chunks WHERE dataset_id=? ORDER BY chunk_no", [did]):
+            payload = r["payload"]
+            if r["chunk_no"] in sup:
+                payload = sup[r["chunk_no"]]["payload"]
+                if hashlib.sha256(payload.encode()).hexdigest() != sup[r["chunk_no"]]["payload_sha256"]:
+                    raise ImportError_("chunk supersession checksum mismatch")
+            for ts, o, h, l, c in json.loads(zlib.decompress(base64.b64decode(payload))):
                 out.append(SimpleNamespace(ts=ts, open=o, high=h, low=l, close=c))
         if dataset_id(m["symbol"], m["provider"], m["timeframe_seconds"], out) != did:
             raise ImportError_("dataset integrity check failed")
+        m = dict(m)
+        m["superseded_chunks"] = sorted(sup)
         return out, m
 
 
