@@ -197,8 +197,14 @@ def _holdout_looks(ledger):
         return 0
 
 
-def discovery_round(ledger, store, *, candles, tf, symbol, provider, now, spread, calendar_version=None, source_label="quorum-discovery", sims=NULL_SIMS, floor=spec.MIN_STOP_PRICE, unit=spec.PIP, execution_verified=False):
-    """floor/unit: Step Index uses its 0.8 stop floor and 0.1 pip. Other markets pass floor=0.0 and unit=their baseline spread, so a '2 pip' scenario means 2x the baseline cost and nothing more."""
+def discovery_round(ledger, store, *, candles, tf, symbol, provider, now, spread, calendar_version=None, source_label="quorum-discovery", sims=NULL_SIMS, floor=spec.MIN_STOP_PRICE, unit=spec.PIP, execution_verified=False, fam=None):
+    """fam: an optional alternative candidate family module (smc_discovery). None keeps this module's own pool, nulls and export exactly as before.
+    floor/unit: Step Index uses its 0.8 stop floor and 0.1 pip. Other markets pass floor=0.0 and unit=their baseline spread, so a '2 pip' scenario means 2x the baseline cost and nothing more."""
+    family_name = fam.FAMILY if fam else FAMILY
+    pool_fn = fam.pool if fam else pool
+    nb_fn = fam.neighbours if fam else neighbours
+    max_total = fam.MAX_TOTAL if fam else MAX_TOTAL
+    limits = fam.NULL_LIMITATIONS if fam else NULL_LIMITATIONS
     train, hold = split(candles)
     burned = _burned_end(ledger, symbol, provider, tf)
     if burned is not None:
@@ -212,9 +218,9 @@ def discovery_round(ledger, store, *, candles, tf, symbol, provider, now, spread
         return {"status": "INSUFFICIENT_DATA", "bars": len(candles)}
     _sweep_interrupted(ledger, symbol, provider, tf, now)
     batch, resumed = [], []
-    for c in pool(floor):
+    for c in pool_fn(floor):
         art = register_strategy(source=c.source(), language="pine", symbol=symbol, provider=provider, timeframe=tf,
-                                settings={"discovery": c.label, "family": FAMILY, "min_stop_price": floor})
+                                settings={"discovery": c.label, "family": family_name, "min_stop_price": floor})
         st = ledger.state(art.artifact_id)
         # Resume rule: a candidate registered by a round that crashed before evaluating it is still owed its evaluation, not skipped.
         if st == "DRAFT":
@@ -225,7 +231,7 @@ def discovery_round(ledger, store, *, candles, tf, symbol, provider, now, spread
             break
     batch = resumed or batch            # finish an interrupted round first; never top it up with new candidates
     if not batch:
-        return {"status": "FAMILY_EXHAUSTED", "total_candidates": MAX_TOTAL, "orders_enabled": False}
+        return {"status": "FAMILY_EXHAUSTED", "total_candidates": max_total, "orders_enabled": False}
     d_train = ledger.register_dataset(symbol=symbol, provider=provider, timeframe=tf, candles=train, source=source_label, now=now, calendar_version=calendar_version)
     d_hold = ledger.register_dataset(symbol=symbol, provider=provider, timeframe=tf, candles=hold, source=source_label, now=now, calendar_version=calendar_version)
     screened, rejected = [], {}
@@ -244,7 +250,7 @@ def discovery_round(ledger, store, *, candles, tf, symbol, provider, now, spread
         else:
             screened.append((m["net"], c, art, parsed, m))
     report = {"status": "NO_CANDIDATE", "candidates_tested": len(batch), "rejected_on_training": rejected, "screened": len(screened),
-              "orders_enabled": False, "execution": "PROVISIONAL", "family": FAMILY, "scenario_unit": unit, "stop_floor": floor}
+              "orders_enabled": False, "execution": "PROVISIONAL", "family": family_name, "scenario_unit": unit, "stop_floor": floor}
     if not screened:
         report["explanation"] = "No candidate was profitable on training data after the baseline cost with enough trades. Nothing promoted."
         return report
@@ -261,7 +267,7 @@ def discovery_round(ledger, store, *, candles, tf, symbol, provider, now, spread
         return {**report, "status": "REJECTED", "reason": "NO_PARITY"}
     ledger.advance(cid, "VALIDATED", {"parser_ok": True, "parity_ok": True}, now=now)
     ledger.advance(cid, "BACKTESTED", {"training_dataset": d_train, "net_r": m_train["net"], "trades": m_train["trades"]}, now=now)
-    nb = neighbours(champ)
+    nb = nb_fn(champ)
     good = 0
     for n in nb:
         _, nm = evaluate(parse(n.source()), train, tf, spread=spread)
@@ -284,12 +290,12 @@ def discovery_round(ledger, store, *, candles, tf, symbol, provider, now, spread
     for slip in spec.SLIPPAGE_PIPS_PER_SIDE:
         scenarios[f"adverse_slippage_{slip}_pips_per_side_hypothetical"] = jsonable(evaluate(parsed, hold, tf, spread=spread + 2 * slip * unit)[1])
     p = random_entry_pvalue(h_trades, hold, spread, h_m["net"], seed=_seed(cid), sims=sims)
-    p_stop = random_entry_stop_pvalue(champ, h_trades, hold, spread, h_m["net"], seed=_seed(cid), sims=sims)
+    p_stop = (fam.stop_null if fam else random_entry_stop_pvalue)(champ, h_trades, hold, spread, h_m["net"], seed=_seed(cid), sims=sims)
     ledger.record_experiment(cid, "discovery_holdout", "RECORDED", {**jsonable(h_m), "random_entry_p": p, "random_entry_stop_aware_p": p_stop, "alpha_adjusted": alpha_adj, "holdout_looks": looks,
                               "holdout_first_ts": hold[0].ts, "holdout_last_ts": hold[-1].ts},
                              now=now, dataset_id=d_hold)
     ledger.record_experiment(cid, "stress", "RECORDED", scenarios, now=now, dataset_id=d_hold)
-    report.update(holdout=jsonable(h_m), scenarios=scenarios, random_entry_p=p, random_entry_stop_aware_p=p_stop, alpha_adjusted=alpha_adj, holdout_looks=looks, null_limitations=list(NULL_LIMITATIONS))
+    report.update(holdout=jsonable(h_m), scenarios=scenarios, random_entry_p=p, random_entry_stop_aware_p=p_stop, alpha_adjusted=alpha_adj, holdout_looks=looks, null_limitations=list(limits))
     reasons = []
     if h_m["trades"] < MIN_TRADES // 2:
         reasons.append("TOO_FEW_HOLDOUT_TRADES")
@@ -308,9 +314,11 @@ def discovery_round(ledger, store, *, candles, tf, symbol, provider, now, spread
         return {**report, "status": "REJECTED", "reason": ", ".join(reasons)}
     ledger.advance(cid, "STRESS_TESTED", {"stress_net_r": scenarios["spread_2_pips_hypothetical"]["net"]}, now=now)
     text = champ.source()
-    from .ctrader_export import export_for_survivor
-    cs = export_for_survivor(champ, {"status": "PASSED_RESEARCH_GATES"}, execution_verified=execution_verified)
+    cs = None
+    if not fam:             # the cTrader package generator is specific to the original Step Index templates
+        from .ctrader_export import export_for_survivor
+        cs = export_for_survivor(champ, {"status": "PASSED_RESEARCH_GATES"}, execution_verified=execution_verified)
     return {**report, "ctrader_export": cs, "status": "PASSED_RESEARCH_GATES", "classification": "EXPLORATORY",
             "next": "prospective paper testing only; execution assumptions are PROVISIONAL, so no alert and no demo eligibility until the owner's account-specific checks are VERIFIED",
             "exportable_source": export_source(text, parent="none (original Quorum discovery candidate)", change=champ.label,
-                                               why="Exploratory candidate on a synthetic index. Step Index data may not exist on TradingView; compare against the cTrader/Deriv feed before any use.")}
+                                               why=("Exploratory candidate from the owner-supplied SMC / S-R ideas; confirm on the broker feed before any use." if fam else "Exploratory candidate on a synthetic index. Step Index data may not exist on TradingView; compare against the cTrader/Deriv feed before any use."))}
