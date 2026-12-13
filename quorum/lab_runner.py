@@ -25,7 +25,8 @@ BACKOFF_QUOTA = (600, 1200, 2400, 3600)     # seconds; capped, and shortened to 
 BACKOFF_ERROR = (30, 60, 120, 300, 900)      # transient D1/API failures; capped
 HEARTBEAT_EVERY = 300                        # a heartbeat write is skipped unless the status changed or this many seconds passed
 TARGETS = (("XAUUSD", "BIQUOTE_AGGREGATE", 300), ("US30", "BIQUOTE_AGGREGATE", 300), ("BTCUSD", "BIQUOTE_AGGREGATE", 300),
-           ("XAUUSD", "BIQUOTE_AGGREGATE", 900), ("STEP_INDEX", "DERIV_PUBLIC", 300), ("STEP_INDEX", "DERIV_PUBLIC", 900))
+           ("XAUUSD", "BIQUOTE_AGGREGATE", 900), ("STEP_INDEX", "DERIV_PUBLIC", 300), ("STEP_INDEX", "DERIV_PUBLIC", 900),
+           ("STEP_INDEX", "DERIV_CTRADER_DEMO", 300))      # live native cTrader stream: assessed on its own key, never merged with DERIV_PUBLIC
 SLOW_TARGETS = {("STEP_INDEX", "DERIV_PUBLIC", 900)}      # derived, re-assessed every 6 hours instead of hourly (bounded D1 reads)
 BASELINE_MARKETS = ("XAUUSD", "US30", "BTCUSD", "STEP_INDEX")
 BASE_TF = 300
