@@ -25,3 +25,8 @@ test("shape diagnostic returns key names and counts only, never values",async()=
   const r=await demoSession(env,{accessToken:"fixture-access-token"},{kind:"history",shape:true,account:5,symbol:2448,from:t,to:t+300,now:t+300},M);
   assert.deepEqual(r.shape,{keys:["ctidTraderAccountId","hasMore","period","trendbar"],bar_keys:["deltaClose","deltaHigh","deltaOpen","low","utcTimestampInMinutes"],n:1,has_more:true,period:5,symbol_present:false,first:t,last:t});
 });
+test("trendbar request is bounded by the half-open window and sends no count (the server otherwise returns the latest N bars ignoring from)",async()=>{
+  let req;class M extends EventTarget{constructor(){super();queueMicrotask(()=>this.dispatchEvent(new Event("open")))}send(raw){const p=JSON.parse(raw);if(p.payloadType===2137)req=p.payload;const r={2100:{},2149:{permissionScope:0,ctidTraderAccount:[{ctidTraderAccountId:5,isLive:false,traderLogin:1,brokerTitleShort:"Deriv"}]},2102:{ctidTraderAccountId:5},2114:{ctidTraderAccountId:5,symbol:[{symbolId:2448,symbolName:"Step Index",enabled:true}]},2137:{ctidTraderAccountId:5,symbolId:2448,period:5,trendbar:[{utcTimestampInMinutes:t/60,low:9900000,deltaOpen:100000,deltaHigh:300000,deltaClose:200000}]}};queueMicrotask(()=>this.dispatchEvent(new MessageEvent("message",{data:JSON.stringify({payloadType:({2100:2101,2149:2150,2102:2103,2114:2115,2137:2138})[p.payloadType],clientMsgId:p.clientMsgId,payload:r[p.payloadType]})})))}close(){}}
+  await demoSession(env,{accessToken:"fixture-access-token"},{kind:"history",account:5,symbol:2448,from:t,to:t+300,now:t+600},M);
+  assert.equal(req.fromTimestamp,t*1000);assert.equal(req.toTimestamp,(t+300)*1000-1);assert.ok(!("count" in req));assert.equal(req.period,5);
+});
