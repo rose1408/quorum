@@ -555,3 +555,6 @@ Levels: Implemented / Automated-test verified / Owner-observed / Production-veri
 | Collection | DISABLED | QUORUM_CT_COLLECTION_ENABLED=no; market row enabled=0 |
 
 PR #52 production confirmation (Dec 13 cycle, day 20800): Premium Fusion XAUUSD M5 Scenario A (mintick 0.001, slippage 0.01) and B (0.01, 0.10) now run (no PineUnsupported); train window 827 bars; **both report 0 trades** (net 0, no fragments, no partial exits observed). The result is not yet attributable to strategy conditions versus the interpreter, so PR #55 adds `interpreter_diagnostics` (entry calls / fills / exit calls / close calls) to each scenario row; read it after the next cycle. No holdout read.
+
+## 2026-12-13 — cTrader production log redaction: PASS (owner disabled invocation logs)
+Marker-query probe through the real callback path found nothing persisted; configured Workers Logs, exports, Logpush, queues and email triggers hold no destination for request URLs (details in cloud/CTRADER-INTEGRATION.md). QUORUM_CT_LOG_REDACTION_VERIFIED may now be set to yes by the owner. Still OPEN: live `state` echo, demo authentication, genuine symbol mapping. Collection and trading remain disabled.
