@@ -569,3 +569,21 @@ Deployed by the owner's dashboard editor as version 9dc4317b (previous active 38
 Live check (production, owner's Chrome): `/dashboard/classic#health` shows the panel "Ready to connect" (scope VIEW ONLY, collection DISABLED, trading DISABLED); pressing Connect cTrader navigated to `https://id.ctrader.com/my/settings/openapi/grantingaccess` with `scope=accounts`, redirect `/api/ctrader/callback`, a state parameter; the genuine Spotware "Granting access" page for Quorum AI rendered. No consent was given, no credentials entered, no code or token seen.
 Finding: the consent page pre-selects one Deriv **live** and two Deriv **demo** accounts. The connector fails closed unless exactly one non-live account is authorised, so the owner must untick Live and one demo (or "Select all") before Allow access.
 Status: engineering = done and deployed; browser flow to consent page = verified; callback/state echo, demo authentication, symbol mapping = still NOT TESTED (owner consent required). Collection and trading disabled.
+
+## 2026-12-13 — cTrader Open API: production authentication and native retrieval (owner authorised the demo account)
+| Requirement | Result | Evidence |
+|---|---|---|
+| VIEW_ONLY_DEMO_VERIFIED in production | PASS | status endpoint; vault row VIEW_ONLY_DEMO_VERIFIED |
+| OAuth state validated and consumed | PASS (DB state) | `quorum_ct_oauth.used=1`; callback completed |
+| Encrypted token persistence | PASS | 276-char AES-GCM ciphertext, no plaintext substrings; nothing decrypted or printed |
+| Authorised account | PASS | trader login ends 9956 (ctid ends 6870 — different number) |
+| Step Index mapping | PASS | symbolId 2448, exactly one enabled "Step Index" |
+| Earlier CT_AUTHORIZATION_NOT_COMPLETED | EXPLAINED, NOT PROVEN | single catch-all code; consistent with the three ticked accounts; logs off |
+| Token expiry / refresh readiness | PARTIAL | ~30-day expiry, refresh token present; refresh path unit-tested, not yet exercised live |
+| Native M5 retrieval | PASS after fix | 500 bars, no gaps/dups/off-grid; defect fixed (count/to semantics; PR #62) |
+| Overlap with desktop export | 301/301 identical | |
+| Overlap with Deriv public | 497/500 identical (3 one-tick diffs) | verdict DIFFERENT and feed_identity UNVERIFIED unchanged |
+| Collector idempotency/gap/backfill/recovery | PASS in regression tests (6); not run in production | collection still DISABLED |
+Correction: an earlier entry stated that all eight native dataset chunks were byte-identical to the local build. That was wrong: chunk 0 of dataset f731bd86… has one corrupted character in production (a `9` stored as `3` at payload offset 2009; lengths and tails match, so the length/sample checks missed it). The load's zlib/integrity check correctly refuses it (`Error -3 … incorrect data check`), which is why both native discovery rounds report NO_DATA. No holdout was read. Chunks are immutable by trigger and the dataset id is content-addressed, so it cannot be repaired by re-import; a decision is pending.
+Production deployments by the owner (dashboard editor): 9dc4317b (PR #57), 71db8ce7 (probe), 3ae37578 (probe + identity), cf0f7fec (shape diagnostic), then ctrader.mjs request fix (PR #62). PR #63 only exports `collectCT` for tests (no behaviour change; optional redeploy).
+Open: collection activation (owner switches), refresh exercise, native dataset chunk 0, PR #52 Scenario A/B diagnostics (PR #55 not yet run by the runner), weekend reopening (Dec 14 23:00 UTC), XAUUSD M15 459/1,000, US30 847/1,000.
