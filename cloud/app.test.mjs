@@ -63,3 +63,30 @@ test("batch 3: classic dashboard no longer hard-codes native collection as DISAB
   assert.ok(w.includes("Native collection")&&w.includes("ctPaint"));
   assert.ok(!w.includes("collection stays disabled until"));
 });
+
+test("native stored count is bounded, cached, and dead jobs are reported without being altered",async()=>{
+  const raw=new DatabaseSync(":memory:");raw.exec(`
+   CREATE TABLE quorum_markets(symbol TEXT,provider TEXT,timeframe_seconds INTEGER,enabled INTEGER);
+   CREATE TABLE quorum_collectors(symbol TEXT,provider TEXT,timeframe_seconds INTEGER,status TEXT,last_candle_epoch INTEGER,last_attempt_at INTEGER,last_success_at INTEGER,failure_count INTEGER);
+   CREATE TABLE quorum_candles(symbol TEXT,provider TEXT,timeframe_seconds INTEGER,epoch INTEGER);
+   CREATE TABLE lab_jobs(job_id TEXT,kind TEXT,status TEXT,attempts INTEGER,updated_at INTEGER,result_json TEXT,idem_key TEXT,error TEXT,params_json TEXT);
+   INSERT INTO quorum_markets VALUES('STEP_INDEX','DERIV_CTRADER_DEMO',300,1),('STEP_INDEX','DERIV_PUBLIC',300,1);
+   INSERT INTO quorum_collectors VALUES('STEP_INDEX','DERIV_CTRADER_DEMO',300,'ONLINE',1000,1000,1000,0),('STEP_INDEX','DERIV_PUBLIC',300,'ONLINE',1000,1000,1000,0);
+   INSERT INTO lab_jobs VALUES('j1','RESEARCH_ROUND','DEAD',3,50,NULL,'k','PineUnsupported: strategy slippage is expressed in ticks: supply instrument metadata (mintick)','{"symbol":"XAUUSD","provider":"BIQUOTE_AGGREGATE","tf":300}');`);
+  for(let i=0;i<7;i++)raw.prepare("INSERT INTO quorum_candles VALUES('STEP_INDEX','DERIV_CTRADER_DEMO',300,?)").run(i*300);
+  for(let i=0;i<9;i++)raw.prepare("INSERT INTO quorum_candles VALUES('STEP_INDEX','DERIV_PUBLIC',300,?)").run(i*300);
+  const sqls=[];const db={prepare(sql){sqls.push(sql);return {bind:(...p)=>({all:async()=>({results:raw.prepare(sql).all(...p)})})};}};
+  const a=await appData(db,2000);
+  const nat=a.streams.find(s=>s.provider==="DERIV_CTRADER_DEMO"),pub=a.streams.find(s=>s.provider==="DERIV_PUBLIC");
+  assert.equal(nat.stored.n,7);assert.equal(nat.stored.capped,false);assert.equal(pub.stored,undefined,"assessed public streams are never counted here");
+  assert.ok(sqls.some(x=>/LIMIT \?\)/.test(x)),"count is bounded");
+  const before=sqls.filter(x=>/COUNT\(epoch\) AS n,MIN/.test(x)).length;await appData(db,2100);
+  assert.equal(sqls.filter(x=>/COUNT\(epoch\) AS n,MIN/.test(x)).length,before,"cached for 15 minutes");
+  assert.equal(a.deadJobs.length,1);assert.match(a.deadJobs[0].note,/instrument details/);assert.match(a.deadJobs[0].action,/obsolete/);
+  assert.ok(!sqls.some(x=>/^\s*(UPDATE|DELETE|INSERT)/i.test(x)),"read only");
+  assert.equal(raw.prepare("SELECT status FROM lab_jobs").get().status,"DEAD");
+});
+test("page adds assessment state, scroll handling and stacked mobile tables",async()=>{
+  const {APP_PAGE}=await import("./app.mjs");
+  for(const n of ["Assessment pending","Last assessed","window.scrollTo(0,0)","cardwrap","data-label","Historical failures (kept as evidence)"])assert.ok(APP_PAGE.includes(n),n);
+});
