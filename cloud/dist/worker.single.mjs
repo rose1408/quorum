@@ -1921,7 +1921,7 @@ function appMain(){
       if(!st.length)body.append(note("No enabled stream."));
       st.forEach(s=>body.append(streamBlock(s,now)));
       const d=el("details",{class:"market",open:sub===m.symbol||null},el("summary",null,el("strong",{text:m.label}),sessionBadge(st,now)),el("div",{class:"dbody"},body));
-      d.addEventListener("toggle",()=>{if(d.open)setRoute("markets",m.symbol,true);});
+      d.firstChild.addEventListener("click",()=>{d.dataset.u="1";});d.addEventListener("toggle",()=>{if(d.open&&d.dataset.u)setRoute("markets",m.symbol,true);});
       grid.append(d);
     });
     root.append(grid);
@@ -2056,7 +2056,7 @@ function appMain(){
     root.replaceChildren();
     if(!S.sum){root.append(unavailable("System data"));return;}
     const fr=freshness(["sum","lab"]);if(fr)root.append(fr);
-    const now=Date.now()/1000,sec=(id,title,body,open)=>{const d=el("details",{class:"sec",id:"sys-"+id,open:(sub===id||open)||null},el("summary",{text:title}),el("div",{class:"dbody"},body));d.addEventListener("toggle",()=>{if(d.open&&sub!==id)setRoute("system",id,true);});return d;};
+    const now=Date.now()/1000,sec=(id,title,body,open)=>{const d=el("details",{class:"sec",id:"sys-"+id,open:(sub===id||open)||null},el("summary",{text:title,onclick:()=>{d.dataset.u="1";}}),el("div",{class:"dbody"},body));d.addEventListener("toggle",()=>{if(d.open&&d.dataset.u&&sub!==id)setRoute("system",id,true);});return d;};
     // broker connections
     root.append(sec("broker","Broker connections",el("div",null,kv([["Deriv cTrader demo (native)",S.sum.ctrader?badge(S.sum.ctrader.status==="VIEW_ONLY_DEMO_VERIFIED"?"Connected · view-only demo":clean(S.sum.ctrader.status),S.sum.ctrader.status==="VIEW_ONLY_DEMO_VERIFIED"?"green":"amber"):badge("Not connected","grey")],["Deriv public feed","Read-only market data"],["Biquote aggregated feed","Read-only market data"],["Exness","No connection; specifications pending verification"],["Trading","Disabled"]]))));
     // cTrader
@@ -2153,6 +2153,8 @@ const CSS=":root{color-scheme:dark;--bg:#0b1220;--bg2:#0f1a2e;--card:#121c30;--l
 +".tag{margin-left:6px;font-size:10px;letter-spacing:.04em;vertical-align:middle}abbr.term{text-decoration:underline dotted;cursor:help}abbr.term:focus{outline:2px solid var(--blue);outline-offset:2px}"
 +".chart svg{width:100%;height:auto;display:block;touch-action:pan-y}.chart .ax{stroke:var(--line);stroke-width:1}.chart .axt{fill:var(--muted);font-size:11px}.chart .cu{stroke:var(--green)}.chart .cd{stroke:var(--red)}.chart .cu.f{fill:var(--green)}.chart .cd.f{fill:var(--red)}.chart .gapline{stroke:var(--amber);stroke-dasharray:3 3;opacity:.8}.chart .cross{stroke:var(--muted);stroke-dasharray:2 3}.actions input[type=range]{padding:0}"
 +"progress{accent-color:var(--blue);width:220px}ul.plain{margin:6px 0;padding-left:18px}"
++".grid>*,.card{min-width:0}main{overflow-x:clip}"
++":root:not([data-theme=light]) .btn:not(.secondary){color:#0b1220}:root:not([data-theme=light]) .badge.blue{color:#9dbcff}:root[data-theme=light] .badge.green,:root[data-theme=light] .pill.green{color:#0d6a49}:root[data-theme=light] .badge.amber,:root[data-theme=light] .pill.amber{color:#6f4a00}"
 +"@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}";
 
 const APP_PAGE='<!doctype html><html lang="en" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><link rel="icon" href="data:,"><title>Quorum AI</title><style>'+CSS+'</style></head><body>'
