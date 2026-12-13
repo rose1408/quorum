@@ -1,0 +1,454 @@
+// Unified Quorum AI dashboard (preview route /app). No imports: the Worker bundle inlines this file.
+// Read-only. Every figure comes from stored production data or an existing endpoint; nothing here places an order,
+// and no credential, token, OAuth code or internal account identifier is ever read or returned.
+
+// Plain-language explanations for diagnostic codes. The original code is always kept next to the explanation.
+export const REASONS={
+  TOO_FEW_TRAIN_TRADES:"Too few trades in the training period to judge the idea fairly.",
+  TRAIN_NOT_PROFITABLE:"Lost money, or broke even, on the training data.",
+  TRAIN_PROFIT_FACTOR_LOW:"Wins did not outweigh losses by enough on the training data.",
+  NEIGHBOUR_FRAGILE:"Results collapsed when the settings were nudged slightly, which suggests luck rather than a real edge.",
+  NOT_SELECTED_IN_ROUND:"A weaker candidate that was not taken forward in this round.",
+  HOLDOUT_NOT_POSITIVE:"Not profitable on the held-back test data.",
+  FAILS_TWO_PIP_SPREAD:"Stopped working when a wider trading cost was applied.",
+  FAILS_ADVERSE_SLIPPAGE:"Stopped working when slightly worse fills were assumed.",
+  NOT_BETTER_THAN_RANDOM_ENTRY:"Did no better than entering at random.",
+  NOT_BETTER_THAN_STOP_AWARE_RANDOM_ENTRY:"Did no better than random entries that use the same stops.",
+  UNRESOLVED_DEFECTS_AND_TAIL_TOO_SHORT:"The stored candles have unexplained gaps and the clean recent stretch is shorter than the 1,000 candles required.",
+  UNRESOLVED_DEFECTS:"The stored candles have unexplained gaps.",
+  TAIL_TOO_SHORT:"Not enough clean, gap-free candles yet (1,000 required).",
+  NO_DATA:"No usable candles could be loaded for this dataset.",
+  ALL_GAPS_EXPLAINED:"Every gap is explained by evidence, so the data is usable.",
+  DATA_NOT_QUALIFIED:"The data does not meet the quality bar, so no strategy search was run on it.",
+  NO_CANDIDATE:"The search ran but produced no candidate worth testing.",
+  FAMILY_EXHAUSTED:"Every idea in this family has already been tried.",
+  AWAITING_FRESH_HOLDOUT:"Waiting for new, unseen data before the final test can be run.",
+  INSTRUMENT_METADATA_REQUIRED:"Needs verified instrument details (such as tick size) from the broker before it can be tested.",
+  REJECTED:"Did not pass the research gates.",
+  DEFECTS_BEFORE_QUALIFIED_FROM:"Only the most recent clean stretch of candles can be used; older candles contain defects."
+};
+const GAP_CLASSES={DAILY_BREAK:"Scheduled daily break",PROVIDER_HAS_NO_DATA:"Provider returned nothing when asked again",UNEXPLAINED_MISSING:"Missing and not explained"};
+
+const MARKETS=[["XAUUSD","XAUUSD (gold)"],["US30","US30"],["BTCUSD","BTCUSD (Bitcoin)"],["STEP_INDEX","Step Index"]];
+
+const parse=s=>{try{return JSON.parse(s);}catch{return null;}};
+const compactRound=r=>{
+  const x=parse(r.result_json)||{};
+  return {kind:r.kind,state:r.status,at:r.updated_at,symbol:x.instrument??null,provider:x.provider??null,tf:x.timeframe_seconds??null,
+    status:x.status??null,reason:x.reason??null,candidates:x.candidates_tested??null,screened:x.screened??null,neighbours:x.neighbours_positive??null,
+    trainRejections:x.rejected_on_training??null,qualified:x.qualified_bars??null,execution:x.execution??null,loadError:x.dataset_load_error??null,
+    diagnostics:x.interpreter_diagnostics??null,raw:String(r.result_json||"").slice(0,1800)};
+};
+
+// One lean read-only summary. A failed query yields null for that section so the page can say "unavailable" instead of guessing.
+export async function appData(db,now,budget=null){
+  const q=async(sql,...p)=>{try{return (await db.prepare(sql).bind(...p).all()).results??[];}catch{return null;}};
+  const [streams,gateway,jobs,rounds,events,workers,vault,rej]=await Promise.all([
+    q("SELECT m.symbol,m.provider,m.timeframe_seconds AS tf,c.status,c.last_candle_epoch,c.last_attempt_at,c.last_success_at,c.failure_count FROM quorum_markets m LEFT JOIN quorum_collectors c ON c.symbol=m.symbol AND c.provider=m.provider AND c.timeframe_seconds=m.timeframe_seconds WHERE m.enabled=1 ORDER BY m.symbol,m.provider,m.timeframe_seconds"),
+    q("SELECT provider,status,reason,failures,next_probe_at,updated_at FROM quorum_provider_gateway"),
+    q("SELECT kind,status,COUNT(*) AS n FROM lab_jobs GROUP BY kind,status"),
+    q("SELECT kind,status,updated_at,result_json FROM lab_jobs WHERE kind IN ('DISCOVERY_ROUND','RESEARCH_ROUND') AND result_json IS NOT NULL ORDER BY updated_at DESC LIMIT 24"),
+    q("SELECT severity,event_type,COUNT(*) AS n,MAX(created_at) AS last_at FROM quorum_system_events WHERE created_at>? GROUP BY severity,event_type ORDER BY n DESC LIMIT 20",now-86400),
+    q("SELECT worker_id,status,heartbeat_at FROM quorum_workers ORDER BY heartbeat_at DESC LIMIT 40"),
+    q("SELECT status,updated_at FROM quorum_ct_vault WHERE id=1"),
+    q("SELECT reason,COUNT(*) AS n FROM rl_rejections GROUP BY reason ORDER BY n DESC LIMIT 20")]);
+  const nextMidnight=(Math.floor(now/86400)+1)*86400;
+  return {asOf:now,orders:"DISABLED",streams,gateway,jobs,rounds:rounds?rounds.map(compactRound):null,events,
+    workers:workers?workers.map(w=>({id:w.worker_id,status:w.status,age:now-w.heartbeat_at})):null,
+    ctrader:vault&&vault[0]?{status:vault[0].status,updatedAt:vault[0].updated_at}:null,rejections:rej,budget,
+    next:{dailyResearchRoundAt:nextMidnight,note:"Research rounds are scheduled once per UTC day per dataset; the runner checks for due work every 10 minutes."},
+    markets:MARKETS.map(([symbol,label])=>({symbol,label})),gapClasses:GAP_CLASSES,reasons:REASONS};
+}
+
+const HEAD={"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"};
+const CSP="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+const MEMO={v:null,at:0};
+export async function appRoute(request,env,ctx,{authorizeOwner,budget=async()=>null,now=()=>Math.floor(Date.now()/1000)}){
+  const path=new URL(request.url).pathname;
+  if(path!=="/app"&&path!=="/app/"&&path!=="/api/app/summary")return null;
+  if(request.method!=="GET")return new Response("Method not allowed",{status:405});
+  if(!await authorizeOwner(request,env,ctx)){
+    return path==="/api/app/summary"?Response.json({error:"OWNER_AUTH_REQUIRED"},{status:403,headers:HEAD}):new Response("Forbidden",{status:403,headers:HEAD});
+  }
+  if(path!=="/api/app/summary")return new Response(APP_PAGE,{headers:{...HEAD,"Content-Type":"text/html; charset=utf-8","Content-Security-Policy":CSP}});
+  const t=now();
+  try{
+    if(!(MEMO.v&&t-MEMO.at<60)){MEMO.v=await appData(env.RESEARCH_DB,t,await budget());MEMO.at=t;}   // one set of reads per minute however many tabs are open
+    return Response.json(MEMO.v,{headers:HEAD});
+  }catch{return Response.json({error:"APP_SUMMARY_UNAVAILABLE"},{status:503,headers:HEAD});}
+}
+
+// ---- page script (a real function so it can be tested, then serialised into the page) --------------------------------------
+function appMain(){
+  const TABS=[["overview","Overview"],["markets","Markets"],["discovery","Discovery"],["lab","Strategy Lab"],["reports","Reports"],["system","System"]];
+  const MANILA={timeZone:"Asia/Manila",month:"short",day:"numeric",hour:"2-digit",minute:"2-digit",hour12:false};
+  const STALE_AFTER=300;
+  const PROVIDERS={BIQUOTE_AGGREGATE:"Biquote (aggregated)",DERIV_PUBLIC:"Deriv public feed",DERIV_CTRADER_DEMO:"Deriv cTrader demo (native)",CTRADER_DERIV_DEMO_NATIVE:"cTrader desktop export (native snapshot)"};
+  const STAGES={DRAFT:["Provisional","amber"],VALIDATED:["Provisional","amber"],BACKTESTED:["Provisional","amber"],STRESS_TESTED:["Research-qualified","blue"],PROSPECTIVE_TESTING:["Research-qualified · paper testing","blue"],REVIEW_ELIGIBLE:["Demo-eligible · human review","green"],REJECTED:["Rejected","red"]};
+  // Tracked requirements and owner actions. These are NOT live measurements: they mirror docs/COMPLETION_LEDGER.md and are labelled as such.
+  const TRACKED=[
+    ["Live cTrader token refresh","Pending until a refresh genuinely becomes due and is observed."],
+    ["Step Index swap-charge verification","Pending. The demo history showed no non-zero swap; no new trade will be requested."],
+    ["Public vs native feed identity","Unverified. The two feeds are compared and remain different."],
+    ["Original Premium Fusion instrument metadata","Pending verified provenance before any broker profile is attached."],
+    ["Remaining Exness execution specifications","Pending broker evidence."],
+    ["Friday early-close and holiday calendar","Not modelled; needs provider-specific evidence."]
+  ];
+  const $=id=>document.getElementById(id);
+  const el=(tag,props,...kids)=>{const e=document.createElement(tag);if(props)for(const k in props){const v=props[k];if(v===null||v===undefined||v===false)continue;if(k==="class")e.className=v;else if(k==="text")e.textContent=v;else if(k.slice(0,2)==="on")e.addEventListener(k.slice(2),v);else e.setAttribute(k,v===true?"":v);}
+    for(const c of kids.flat())if(c!==null&&c!==undefined&&c!==false)e.append(c.nodeType?c:document.createTextNode(String(c)));return e;};
+  const clean=s=>String(s??"—").replace(/_/g," ");
+  const when=e=>Number.isFinite(e)&&e>0?new Date(e*1000).toLocaleString("en-PH",MANILA)+" Manila":"—";
+  const utc=e=>Number.isFinite(e)&&e>0?new Date(e*1000).toISOString().replace("T"," ").slice(0,16)+" UTC":"—";
+  const ago=s=>!Number.isFinite(s)?"—":s<90?Math.round(s)+" s ago":s<5400?Math.round(s/60)+" min ago":s<172800?Math.round(s/3600)+" h ago":Math.round(s/86400)+" d ago";
+  const num=v=>Number.isFinite(v)?v.toLocaleString("en-US"):"—";
+  const badge=(text,tone)=>el("span",{class:"badge "+(tone||"grey"),text});
+  const prov=p=>PROVIDERS[p]||clean(p);
+  const isNative=p=>p==="DERIV_CTRADER_DEMO"||p==="CTRADER_DERIV_DEMO_NATIVE";
+  const reasonText=code=>{const R=(S.sum&&S.sum.reasons)||{};return String(code||"").split(/[,;]\s*/).filter(Boolean).map(c=>R[c.trim()]||clean(c)).join(" ");};
+  function card(title,body,extra){return el("section",{class:"card"+(extra?" "+extra:"")},title?el("h3",{text:title}):null,body);}
+  function kv(rows){const d=el("dl",{class:"kv"});rows.forEach(([k,v])=>d.append(el("dt",{text:k}),el("dd",null,v)));return d;}
+  function table(head,rows,cls){const t=el("table",{class:cls||""}),th=el("tr");head.forEach(h=>th.append(el("th",{text:h,scope:"col"})));t.append(el("thead",null,th));
+    const tb=el("tbody");rows.forEach(r=>{const tr=el("tr");r.forEach(c=>tr.append(el("td",null,c)));tb.append(tr);});t.append(tb);return el("div",{class:"tablewrap",tabindex:"0"},t);}
+  function details(title,body,open){const d=el("details",open?{open:true}:null,el("summary",{text:title}),el("div",{class:"dbody"},body));return d;}
+  function note(text,tone){return el("p",{class:"note "+(tone||"")},text);}
+  function raw(text){return el("pre",{class:"raw",text});}
+
+  // ---- data layer: cached per endpoint, never shown as live once older than STALE_AFTER ------------------------------------
+  const S={sum:null,lab:null,files:null,daily:null,home:null,research:null,ct:null,at:{},err:{},tab:"overview",sub:null};
+  async function get(key,url,force){
+    const now=Date.now()/1000;
+    if(!force&&S[key]&&S.at[key]&&now-S.at[key]<60)return S[key];
+    try{const r=await fetch(url,{cache:"no-store"});if(!r.ok)throw new Error(r.status===403?"Sign-in required (HTTP 403)":"HTTP "+r.status);S[key]=await r.json();S.at[key]=now;S.err[key]=null;}
+    catch(e){S.err[key]=e&&e.message||"error";}
+    return S[key];
+  }
+  const stale=key=>!S.at[key]||Date.now()/1000-S.at[key]>STALE_AFTER;
+  function freshness(keys){const out=[];keys.forEach(k=>{if(S.err[k])out.push("Could not refresh "+k+" ("+S.err[k]+")"+(S[k]?"; showing the last good copy from "+ago(Date.now()/1000-S.at[k]):""));else if(S[k]&&stale(k))out.push(k+" data is "+ago(Date.now()/1000-S.at[k])+" old");});
+    return out.length?el("div",{class:"banner warn",role:"status"},out.join(" · ")):null;}
+  const loading=()=>el("p",{class:"note",text:"Loading…"});
+  const unavailable=what=>note(what+" is unavailable right now.","warn");
+
+  // ---- derived facts (real data only) ----------------------------------------------------------------------------------------
+  function qualityMap(){const m={};((S.lab&&S.lab.quality)||[]).forEach(q=>{m[q.key]=q.report||{};});return m;}
+  function streamsFor(sym){return ((S.sum&&S.sum.streams)||[]).filter(s=>s.symbol===sym);}
+  function qualityFor(s){return qualityMap()[s.symbol+":"+s.provider+":"+s.tf]||null;}
+  function collectorTone(s,now){
+    if(s.status==null)return ["No collector run yet","grey"];
+    const age=s.last_success_at?now-s.last_success_at:null;
+    if(s.failure_count>0&&(age===null||age>900))return ["Failing · "+clean(s.status),"red"];
+    if(/^(ONLINE|CT_HISTORY_PAGE_STORED)$/.test(s.status))return [clean(s.status),"green"];
+    if(/GAP/.test(s.status))return ["Source gap noted","amber"];
+    if(/STALE|CLOSED/.test(s.status))return ["Stale or market closed (unverified)","amber"];
+    return [clean(s.status),"amber"];
+  }
+  function overall(){
+    const now=Date.now()/1000,reasons=[];let level="green";
+    const bump=l=>{if(l==="red")level="red";else if(l==="amber"&&level!=="red")level="amber";};
+    if(!S.sum){return {level:"grey",label:"Unknown",reasons:["Summary data not loaded yet."]};}
+    const r=S.lab&&S.lab.runner;
+    if(r){if(!r.healthy){bump("red");reasons.push("Research runner heartbeat is "+(r.ageSeconds==null?"missing":ago(r.ageSeconds))+".");}}else{bump("amber");reasons.push("Research runner status unavailable.");}
+    (S.sum.streams||[]).forEach(s=>{const [t,tone]=collectorTone(s,now);if(tone==="red"){bump("red");reasons.push(clean(s.symbol)+" · "+prov(s.provider)+": "+t);}});
+    (S.sum.gateway||[]).forEach(g=>{if(g.status==="OPEN"&&g.failures>0){bump("amber");reasons.push(prov(g.provider)+": circuit open ("+clean(g.reason)+"), retrying "+when(g.next_probe_at)+".");}});
+    if(S.sum.budget&&S.sum.budget.level&&S.sum.budget.level!=="NORMAL"){bump("amber");reasons.push("Database read budget level: "+S.sum.budget.level+".");}
+    if(S.lab&&S.lab.paused){bump("amber");reasons.push("Research is paused by the owner.");}
+    if(!reasons.length)reasons.push("Runner healthy and no collector failures reported.");
+    return {level,label:level==="green"?"Healthy":level==="amber"?"Needs attention":level==="red"?"Intervention may be required":"Unknown",reasons};
+  }
+  function demoEligible(){return ((S.lab&&S.lab.paper)||[]).filter(p=>p.demoEligible);}
+  function stageCounts(){const c={};((S.lab&&S.lab.stages)||[]).forEach(s=>{const k=(STAGES[s.state]||[s.state])[0];c[k]=(c[k]||0)+1;});return c;}
+
+  // ---- tabs -------------------------------------------------------------------------------------------------------------------
+  async function renderOverview(root){
+    root.append(loading());
+    await Promise.all([get("sum","/api/app/summary"),get("lab","/api/lab/overview")]);
+    root.replaceChildren();
+    if(!S.sum){root.append(unavailable("Summary"));if(S.err.sum)root.append(note(S.err.sum,"warn"));return;}
+    const fr=freshness(["sum","lab"]);if(fr)root.append(fr);
+    const ov=overall(),now=Date.now()/1000;
+    root.append(el("section",{class:"hero "+ov.level},el("div",null,el("div",{class:"eyebrow",text:"Overall system health"}),el("h2",{text:ov.label}),el("ul",{class:"plain"},ov.reasons.map(r=>el("li",{text:r})))),
+      el("div",{class:"herometa"},kv([["Orders","Disabled"],["Mode","Advisory research only"],["Updated",when(S.sum.asOf)]]))));
+    const grid=el("div",{class:"grid"});
+    // active markets
+    const rows=[];S.sum.markets.forEach(m=>streamsFor(m.symbol).forEach(s=>{const [t,tone]=collectorTone(s,now);rows.push([m.label,[prov(s.provider),isNative(s.provider)?badge("native","blue"):null],"M"+s.tf/60,s.last_candle_epoch?ago(now-s.last_candle_epoch):"—",badge(t,tone)]);}));
+    grid.append(card("Active research markets",rows.length?table(["Market","Provider","TF","Last candle","Collector"],rows):note("No enabled markets.")));
+    // research activity
+    const rounds=(S.sum.rounds||[]).slice(0,5);
+    grid.append(card("Latest research activity",rounds.length?el("ul",{class:"plain"},rounds.map(r=>el("li",null,badge(roundLabel(r)[0],roundLabel(r)[1])," ",clean(r.symbol||"—")+" · "+prov(r.provider)+" · "+ago(now-r.at)))):note("No research rounds recorded yet.")));
+    // qualified datasets
+    const q=(S.lab&&S.lab.quality)||[],ok=q.filter(x=>x.report&&x.report.verdict==="QUALIFIED"),tail=q.filter(x=>x.report&&x.report.verdict==="QUALIFIED_TAIL_ONLY");
+    grid.append(card("Qualified datasets",el("div",null,kv([["Fully qualified",ok.length+" of "+q.length],["Clean recent stretch only",String(tail.length)]]),ok.length?el("ul",{class:"plain"},ok.map(x=>el("li",{text:x.key.replace(/:/g," · ")+" · "+num(x.report.qualified_bars)+" qualified candles"}))):note("No dataset has reached the 1,000-qualified-candle bar yet.","warn"))));
+    // strategies
+    const sc=stageCounts(),de=demoEligible();
+    grid.append(card("Strategies",el("div",null,kv([["Demo-eligible",de.length?String(de.length):"None"],["Research-qualified",String(sc["Research-qualified"]||0)+(sc["Research-qualified · paper testing"]?" (+"+sc["Research-qualified · paper testing"]+" paper testing)":"")],["Provisional",String(sc.Provisional||0)],["Rejected",String(sc.Rejected||0)]]),note("Rejected strategies are never promoted. Demo-eligible only means a human may consider a supervised demo test.",""))));
+    // providers
+    const pv=[];(S.sum.gateway||[]).forEach(g=>pv.push([prov(g.provider),isNative(g.provider)?badge("native","blue"):badge("public","grey"),badge(g.status==="CLOSED"?"Healthy":"Circuit "+clean(g.status),g.status==="CLOSED"?"green":"amber"),g.failures?g.failures+" recent failures":"No failures"]));
+    grid.append(card("Native and public provider status",el("div",null,pv.length?table(["Provider","Kind","Gateway","Failures"],pv):note("No provider gateway rows."),note("Native cTrader and public Deriv are tracked separately and are never merged. Their identity is unverified and they are known to differ."))));
+    // pending
+    grid.append(card("Important pending requirements",el("div",null,note("Tracked in the completion ledger (not live measurements).","muted"),el("ul",{class:"plain"},TRACKED.map(t=>el("li",null,el("strong",{text:t[0]+": "}),t[1]))))));
+    // owner actions
+    const act=[];
+    if(S.lab&&S.lab.paused)act.push("Research is paused. Resume it from Strategy Lab when ready.");
+    if(S.lab&&S.lab.email&&S.lab.email.configured===false)act.push("Email delivery is not configured.");
+    ((S.sum.gateway)||[]).forEach(g=>{if(g.status==="OPEN"&&g.failures>=3)act.push(prov(g.provider)+" has failed "+g.failures+" times; check System → Data collectors.");});
+    if(S.sum.ctrader&&S.sum.ctrader.status!=="VIEW_ONLY_DEMO_VERIFIED")act.push("Reconnect cTrader from System → cTrader Open API.");
+    grid.append(card("Owner actions",act.length?el("ul",{class:"plain"},act.map(a=>el("li",{text:a}))):note("No owner action is required right now.","good")));
+    grid.append(card("Next scheduled research",kv([["Next daily round","from "+utc(S.sum.next.dailyResearchRoundAt)+" ("+when(S.sum.next.dailyResearchRoundAt)+")"],["Runner",S.lab&&S.lab.runner?(S.lab.runner.healthy?"Healthy, heartbeat "+ago(S.lab.runner.ageSeconds):"Not healthy"):"—"]])));
+    // discoveries
+    const rj=(S.sum.rejections||[]).slice(0,4);
+    grid.append(card("Recent discoveries",el("div",null,note("No strategy has passed every gate. Most days nothing qualifies; that is the filters working.","muted"),rj.length?el("ul",{class:"plain"},rj.map(r=>el("li",null,el("strong",{text:num(r.n)+"× "}),reasonText(r.reason)))):null)));
+    // reports
+    const em=S.lab&&S.lab.email;
+    grid.append(card("Daily report delivery",em?kv([["Email",em.configured===null?"Not reported yet":em.configured?"Configured":"Not configured"],["Last delivered",em.lastDelivered?when(em.lastDelivered.deliveredAt):"Nothing delivered yet"],["Last error",em.lastError?clean(em.lastError.error):"None"]]):unavailable("Delivery status")));
+    root.append(grid);
+  }
+  function roundLabel(r){
+    if(r.status==="REJECTED")return ["Rejected","red"];
+    if(r.status==="DATA_NOT_QUALIFIED")return ["Data not qualified","amber"];
+    if(r.status==="AWAITING_FRESH_HOLDOUT")return ["Awaiting fresh data","amber"];
+    if(r.status==="NO_CANDIDATE"||r.status==="FAMILY_EXHAUSTED")return ["No candidate","grey"];
+    if(r.status==="INSTRUMENT_METADATA_REQUIRED")return ["Needs metadata","amber"];
+    return [clean(r.status||r.state),"grey"];
+  }
+
+  async function renderMarkets(root,sub){
+    root.append(loading());
+    await Promise.all([get("sum","/api/app/summary"),get("lab","/api/lab/overview")]);
+    root.replaceChildren();
+    if(!S.sum){root.append(unavailable("Market data"));return;}
+    const fr=freshness(["sum","lab"]);if(fr)root.append(fr);
+    root.append(note("Stored candles are every candle held in the database. Qualified candles are only the clean, gap-free recent stretch that research may use (1,000 required). They are different numbers by design.","muted"));
+    const now=Date.now()/1000,grid=el("div",{class:"grid wide"});
+    S.sum.markets.forEach(m=>{
+      const st=streamsFor(m.symbol);
+      const body=el("div");
+      if(!st.length)body.append(note("No enabled stream."));
+      st.forEach(s=>body.append(streamBlock(s,now)));
+      const d=el("details",{class:"market",open:sub===m.symbol||null},el("summary",null,el("strong",{text:m.label}),sessionBadge(st,now)),el("div",{class:"dbody"},body));
+      d.addEventListener("toggle",()=>{if(d.open)setRoute("markets",m.symbol,true);});
+      grid.append(d);
+    });
+    root.append(grid);
+  }
+  function sessionBadge(st,now){
+    const q=st.map(qualityFor).find(Boolean);if(!st.length)return badge("No stream","grey");
+    const newest=Math.max(...st.map(s=>s.last_candle_epoch||0));const age=now-newest;
+    const cal=q&&q.calendar&&!/^none/.test(q.calendar)?q.calendar:null;
+    if(age<900)return badge("Trading · data live","green");
+    return badge(cal?"Closed or stale · "+ago(age):"Stale · "+ago(age),"amber");
+  }
+  function streamBlock(s,now){
+    const q=qualityFor(s),[ct,tone]=collectorTone(s,now),min=(q&&q.min_qualified_bars)||1000;
+    const native=isNative(s.provider);
+    const b=el("div",{class:"stream"+(native?" native":"")});
+    b.append(el("div",{class:"streamhead"},el("strong",{text:prov(s.provider)+" · M"+s.tf/60}),native?badge("NATIVE cTrader","blue"):badge("Public / aggregated","grey"),badge(ct,tone)));
+    const qual=q?q.qualified_bars:null;
+    b.append(kv([["Latest candle",s.last_candle_epoch?utc(s.last_candle_epoch)+" · "+ago(now-s.last_candle_epoch):"—"],
+      ["Stored candles",q?num(q.bars):"Not assessed yet"],
+      ["Qualified candles",q?num(qual)+" of "+num(min)+" required":"Not assessed yet"],
+      ["Qualification",q?el("span",null,badge(clean(q.verdict),q.verdict==="QUALIFIED"?"green":q.verdict==="QUALIFIED_TAIL_ONLY"?"amber":"red")," ",reasonText(q.reason)):"—"],
+      ["Data freshness",q&&q.age_seconds!=null?"Assessment saw the last candle "+ago(q.age_seconds)+" before it ran":"—"],
+      ["Research eligibility",q&&q.verdict==="QUALIFIED"?"Eligible":q?"Not eligible yet: "+reasonText(q.reason):"Unknown"],
+      ["Broker verification","Not verified (no verified broker metadata attached)"]]));
+    if(q){const pct=Math.max(0,Math.min(100,Math.round(100*(qual||0)/min)));
+      b.append(el("div",{class:"progress",role:"progressbar","aria-valuemin":"0","aria-valuemax":String(min),"aria-valuenow":String(qual||0),"aria-label":"Qualified candles"},el("span",{style:"width:"+pct+"%"})),el("small",{class:"muted",text:pct+"% of the qualification minimum"}));}
+    const gaps=(q&&q.gaps)||[];
+    const gd=gaps.length?table(["From","To","Missing","Classification"],gaps.slice(0,40).map(g=>[utc(g.from),utc(g.to),num(g.bars)+" candles",el("span",null,badge(clean(g.class),g.class==="UNEXPLAINED_MISSING"?"amber":"grey")," ",(S.sum.gapClasses||{})[g.class]||""),])):note("No historical gaps recorded.");
+    b.append(details("Historical gaps ("+(q?q.gap_total:0)+")",gd));
+    b.append(details("Technical details",el("div",null,kv([["Collector status",clean(s.status)],["Last success",when(s.last_success_at)],["Consecutive failures",String(s.failure_count||0)],["Calendar",q?q.calendar:"—"]]),q?raw(JSON.stringify({classes:q.classes,first:q.first,last:q.last,unresolved_total:q.unresolved_total},null,1)):null)));
+    if(native)b.append(note("Native cTrader candles are kept separate from the public Deriv feed. 301 of 301 overlapping desktop candles matched, which is scoped evidence, not proof the feeds are identical.","muted"));
+    return b;
+  }
+
+  async function renderDiscovery(root,sub){
+    root.append(loading());
+    await Promise.all([get("sum","/api/app/summary"),get("lab","/api/lab/overview")]);
+    root.replaceChildren();
+    if(!S.sum||!S.sum.rounds){root.append(unavailable("Discovery results"));return;}
+    const fr=freshness(["sum","lab"]);if(fr)root.append(fr);
+    root.append(card("How to read this",el("ul",{class:"plain"},[
+      ["Rejected","did not pass the research gates and is never promoted.","red"],["Provisional","passed early checks only.","amber"],["Research-qualified","passed training, holdout, stress and regime gates on history. This is not a profit claim.","blue"],["Demo-eligible","enough forward paper trades; a human may still choose to review it.","green"]].map(x=>el("li",null,badge(x[0],x[2])," ",x[1])))));
+    const sc=stageCounts(),de=demoEligible();
+    root.append(card("Strategy stages",kv([["Demo-eligible",de.length?String(de.length):"None"],["Research-qualified",String((sc["Research-qualified"]||0)+(sc["Research-qualified · paper testing"]||0))],["Provisional",String(sc.Provisional||0)],["Rejected",String(sc.Rejected||0)]])));
+    const rows=S.sum.rounds.map(r=>{const [l,t]=roundLabel(r);return [when(r.at),r.kind==="DISCOVERY_ROUND"?"Discovery":"Research",clean(r.symbol||"—")+" · "+prov(r.provider),badge(l,t),r.candidates!=null?num(r.candidates):"—",r.neighbours||"—",reasonText(r.reason||r.status),
+      details("Diagnostic details",el("div",null,kv([["Original code",String(r.reason||r.status||"—")],["Execution",String(r.execution||"—")],["Candidates screened",r.screened==null?"—":String(r.screened)],["Rejected on training",r.trainRejections?Object.entries(r.trainRejections).map(([k,v])=>k+": "+v).join(", "):"—"],["Data load error",r.loadError||"None"]]),raw(r.raw)))];});
+    root.append(card("Discovery and research rounds",table(["When","Kind","Dataset","Outcome","Candidates tested","Neighbours positive","What it means","Details"],rows)));
+    const rj=(S.sum.rejections||[]);
+    root.append(card("Why candidates were rejected",rj.length?table(["Count","Plain-language reason","Code"],rj.map(r=>[num(r.n),reasonText(r.reason),el("code",{text:r.reason})])):note("No rejections recorded.")));
+    const exp=(S.lab&&S.lab.experiments)||[];
+    root.append(card("Recent experiments and robustness checks",exp.length?table(["When","Kind","Outcome","Details"],exp.slice(0,15).map(e=>[when(e.at),clean(e.kind),clean(e.outcome),details("Details",raw(JSON.stringify(e.detail,null,1)||""))])):note("No experiments recorded.")));
+    const el2=el("div");
+    el2.append(note("Strategies eligible for export are downloaded from Strategy Lab. No strategy is currently demo-eligible unless listed above."));
+    root.append(card("Qualified and eligible strategies",de.length?table(["Strategy","Market","State"],de.map(p=>[p.artifact_id.slice(0,12),p.symbol,"Eligible for human review of a supervised demo test; not a trade instruction."])):el2));
+  }
+
+  async function renderLab(root,sub){
+    root.append(loading());
+    await Promise.all([get("lab","/api/lab/overview"),get("home","/api/home")]);
+    root.replaceChildren();
+    const L=S.lab;if(!L){root.append(unavailable("Strategy Lab"));return;}
+    const fr=freshness(["lab"]);if(fr)root.append(fr);
+    root.append(card("How the Strategy Lab works",el("ol",{class:"plain steps"},[
+      "Upload the original TradingView strategy source (Pine). Quorum validates it and stores an unchanged copy.",
+      "Quorum checks the data it needs is qualified and that the instrument details (such as tick size) are known.",
+      "It backtests on training data only, then stress-tests nearby settings and costs.",
+      "Only survivors get one fresh holdout test and then forward paper testing. Both metadata scenarios stay training-only and unverified until the broker is verified.",
+      "Nothing here changes your original strategy or places an order."].map(t=>el("li",{text:t})))));
+    const blockers=((S.sum&&S.sum.rounds)||[]).filter(r=>r.status==="INSTRUMENT_METADATA_REQUIRED");
+    root.append(card("Required metadata and blockers",blockers.length?el("ul",{class:"plain"},blockers.slice(0,3).map(b=>el("li",null,badge("Blocked","amber")," ",reasonText(b.status)+" ("+when(b.at)+")"))):note("No strategy is currently blocked on missing metadata.")));
+    // upload
+    const fn=el("input",{id:"u-fn",type:"text",placeholder:"strategy.pine","aria-label":"File name"}),sym=el("select",{id:"u-sym","aria-label":"Instrument"},["XAUUSD","US30","BTCUSD","STEP_INDEX"].map(s=>el("option",{value:s,text:clean(s)}))),
+      tf=el("select",{id:"u-tf","aria-label":"Timeframe"},[["300","M5"],["900","M15"]].map(x=>el("option",{value:x[0],text:x[1]}))),src=el("textarea",{id:"u-src",rows:"8",placeholder:"Paste the Pine source here","aria-label":"Pine source"}),msg=el("p",{class:"note",id:"u-msg",role:"status"});
+    const up=el("button",{class:"btn",text:"Validate and store",onclick:async()=>{up.disabled=true;msg.textContent="Uploading…";try{const r=await fetch("/api/lab/upload",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({filename:fn.value,symbol:sym.value,timeframe:Number(tf.value),source:src.value})});const j=await r.json().catch(()=>({}));msg.textContent=r.ok?"Accepted. Validation will appear under 'Uploads and validation' after the runner processes it.":"Refused: "+(j.error||r.status);S.at.lab=0;}catch(e){msg.textContent="Upload failed.";}up.disabled=false;}});
+    root.append(card("Upload a strategy",el("div",{class:"form"},el("label",null,"File name",fn),el("label",null,"Instrument",sym),el("label",null,"Timeframe",tf),el("label",null,"Pine source",src),up,msg)));
+    // library
+    const lib=L.strategies||[];
+    root.append(card("Strategy library",lib.length?table(["Strategy","Market","Stage","Original SHA-256","Uploaded","Actions"],lib.map(s=>{const st=STAGES[s.state]||[clean(s.state),"grey"];return [s.filename,clean(s.symbol),badge(st[0],st[1]),el("code",{text:s.source_sha256.slice(0,12)}),when(s.uploaded_at),el("span",{class:"actions"},el("button",{class:"link",text:"History",onclick:()=>showStrategy(s.artifact_id)}),el("a",{class:"link",href:"/api/lab/export?id="+s.artifact_id,download:"",text:"Export for cTrader/TradingView"}))];})):note("No strategies uploaded yet."),"strategies"));
+    root.append(el("div",{id:"strategy-detail"}));
+    // uploads
+    root.append(card("Uploads and validation",(L.uploads||[]).length?table(["File","Market","Status","Reason","When"],L.uploads.map(u=>[u.filename,clean(u.symbol),badge(clean(u.status),/ACCEPT|VALID/.test(u.status)?"green":"amber"),u.reason?reasonText(u.reason):"—",when(u.uploaded_at)])):note("No uploads yet.")));
+    // experiments / scenario A/B
+    const ex=L.experiments||[];
+    root.append(card("Experiments, parameter research and Scenario A/B sensitivity",ex.length?table(["When","Kind","Outcome","Details"],ex.slice(0,20).map(e=>[when(e.at),clean(e.kind),clean(e.outcome),details("Details",raw(JSON.stringify(e.detail,null,1)||""))])):note("No experiments recorded.")));
+    // paper
+    root.append(card("Prospective paper testing",(L.paper||[]).length?table(["Strategy","Market","State","Trades","Note"],L.paper.map(p=>[p.artifact_id.slice(0,12),p.symbol,badge(clean(p.state),p.demoEligible?"green":"blue"),String(p.trades),p.note||clean(p.reason)])):note("No strategy is in forward paper testing.")));
+    root.append(card("Rejected history",(L.rejected||[]).length?table(["When","Strategy","Reason"],L.rejected.slice(0,25).map(r=>[when(r.at),r.artifact_id.slice(0,12),el("span",null,reasonText(r.reason)," ",el("code",{text:r.reason}))])):note("Nothing rejected yet.")));
+    // control + data import map
+    const ctl=el("div",{class:"actions"},el("button",{class:"btn secondary",text:L.paused?"Resume research":"Pause research",onclick:async()=>{await fetch("/api/lab/control",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:L.paused?"resume":"pause"})});S.at.lab=0;route();}}),
+      el("a",{class:"btn secondary",href:"/lab",text:"Dataset and trade-list import (full tool)"}));
+    root.append(card("Research control and data import",el("div",null,ctl,note("Candle-data and TradingView trade-list imports use the existing chunked importer, which stays available at /lab."))));
+    // library of researched ideas from /api/home
+    const H=S.home;
+    root.append(card("Researched strategy ideas (market advisory)",H?table(["Idea","Market","Status","Verdict"],(H.strategies||[]).map(x=>[x.name,clean(x.market),clean(x.status),x.verdict])):unavailable("Advisory library")));
+  }
+  async function showStrategy(id){
+    const box=$("strategy-detail");box.replaceChildren(loading());
+    try{const r=await fetch("/api/lab/strategy?id="+encodeURIComponent(id));if(!r.ok)throw new Error("HTTP "+r.status);const d=await r.json();
+      box.replaceChildren(card("Strategy history · "+id.slice(0,12),el("div",null,kv([["Original SHA-256",d.original?d.original.sha256:"n/a"],["Uploaded",d.original?when(d.original.uploadedAt):"—"],["Versions",String((d.versions||[]).length)]]),table(["When","Stage","Evidence"],(d.history||[]).map(h=>[when(h.at),clean(h.state),details("Evidence",raw(JSON.stringify(h.evidence,null,1)||""))])))));}
+    catch(e){box.replaceChildren(unavailable("Strategy history"));}
+  }
+
+  async function renderReports(root){
+    root.append(loading());
+    await Promise.all([get("sum","/api/app/summary"),get("lab","/api/lab/overview"),get("daily","/api/lab/report/daily"),get("files","/api/lab/files")]);
+    root.replaceChildren();
+    const fr=freshness(["sum","lab","daily"]);if(fr)root.append(fr);
+    const D=S.daily;
+    root.append(card("Daily research report",D?el("div",null,kv([["Generated",when(D.asOf)],["Orders","Disabled"]]),table(["Stage","Strategies"],Object.entries(D.strategiesByStage||{}).map(([k,v])=>[(STAGES[k]||[clean(k)])[0]+" ("+clean(k)+")",String(v)])),(D.topRejections||[]).length?el("ul",{class:"plain"},D.topRejections.map(r=>el("li",null,el("strong",{text:num(r.n)+"× "}),reasonText(r.reason)))):null,note(D.note,"muted")):unavailable("Daily report")));
+    const em=S.lab&&S.lab.email;
+    root.append(card("Notification and email delivery",em?el("div",null,kv([["Configured",em.configured===null?"Not reported yet":em.configured?"Yes":"No"],["Settings last checked",em.checkedAt?when(em.checkedAt)+(em.stale?" (stale)":""):"—"],["Last delivered",em.lastDelivered?when(em.lastDelivered.deliveredAt):"Nothing delivered yet"],["Last test",em.lastTest?when(em.lastTest.createdAt)+" · "+clean(em.lastTest.status):"No test sent"]]),note(em.configuredNote,em.configured?"good":"warn"),
+      (em.recent||[]).length?table(["Queued","Kind","Status","Attempts","Error"],em.recent.map(r=>[when(r.createdAt),clean(r.kind),badge(clean(r.status),r.status==="DELIVERED"?"green":"amber"),String(r.attempts),r.error?clean(r.error):"—"])):null,
+      el("button",{class:"btn secondary",text:"Send a test notification",onclick:async()=>{await fetch("/api/lab/outbox/test",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});S.at.lab=0;route();}}),note("A test counts as delivered only once you actually receive it.","muted")):unavailable("Delivery status")));
+    const rounds=(S.sum&&S.sum.rounds)||[];
+    root.append(card("Discovery results and research history",rounds.length?table(["When","Kind","Dataset","Outcome","Explanation"],rounds.map(r=>{const [l,t]=roundLabel(r);return [when(r.at),r.kind==="DISCOVERY_ROUND"?"Discovery":"Research",clean(r.symbol||"—")+" · "+prov(r.provider),badge(l,t),reasonText(r.reason||r.status)];})):note("No rounds recorded.")));
+    const q=(S.lab&&S.lab.quality)||[];
+    root.append(card("Dataset quality reports",q.length?table(["Dataset","Stored","Qualified","Verdict","Reason"],q.map(x=>[x.key.replace(/:/g," · "),num(x.report.bars),num(x.report.qualified_bars)+" / "+num(x.report.min_qualified_bars),badge(clean(x.report.verdict),x.report.verdict==="QUALIFIED"?"green":x.report.verdict==="QUALIFIED_TAIL_ONLY"?"amber":"red"),reasonText(x.report.reason)])):note("No quality reports yet.")));
+    const ds=(S.lab&&S.lab.datasets)||[];
+    root.append(card("Imported datasets",ds.length?table(["Dataset","Provider","Candles","Imported","Identity"],ds.map(d=>[clean(d.symbol)+" M"+d.timeframe_seconds/60,prov(d.provider),num(d.bars),when(d.imported_at),el("code",{text:d.dataset_id.slice(0,12)})])):note("No imported datasets.")));
+    root.append(card("Operational acceptance report",note("The operational acceptance ledger is maintained in the repository (docs/COMPLETION_LEDGER.md). It is not served by this app, so nothing is shown here rather than a summary that could drift from it.","muted")));
+  }
+
+  async function renderSystem(root,sub){
+    root.append(loading());
+    await Promise.all([get("sum","/api/app/summary"),get("lab","/api/lab/overview"),get("ct","/api/ctrader/status")]);
+    root.replaceChildren();
+    if(!S.sum){root.append(unavailable("System data"));return;}
+    const fr=freshness(["sum","lab"]);if(fr)root.append(fr);
+    const now=Date.now()/1000,sec=(id,title,body,open)=>{const d=el("details",{class:"sec",id:"sys-"+id,open:(sub===id||open)||null},el("summary",{text:title}),el("div",{class:"dbody"},body));d.addEventListener("toggle",()=>{if(d.open&&sub!==id)setRoute("system",id,true);});return d;};
+    // broker connections
+    root.append(sec("broker","Broker connections",el("div",null,kv([["Deriv cTrader demo (native)",S.sum.ctrader?badge(S.sum.ctrader.status==="VIEW_ONLY_DEMO_VERIFIED"?"Connected · view-only demo":clean(S.sum.ctrader.status),S.sum.ctrader.status==="VIEW_ONLY_DEMO_VERIFIED"?"green":"amber"):badge("Not connected","grey")],["Deriv public feed","Read-only market data"],["Biquote aggregated feed","Read-only market data"],["Exness","No connection; specifications pending verification"],["Trading","Disabled"]]))));
+    // cTrader
+    const ctStatus=S.ct&&S.ct.status;const row=(S.sum.streams||[]).find(s=>s.provider==="DERIV_CTRADER_DEMO");
+    const msg=el("p",{class:"note",id:"ct-msg",role:"status"});
+    const CT_OK="https://id.ctrader.com/my/settings/openapi/grantingaccess/";
+    const btn=el("button",{class:"btn",text:"Connect cTrader",disabled:!["AWAITING_OWNER_CONSENT","REAUTHORIZATION_REQUIRED"].includes(ctStatus),onclick:async()=>{btn.disabled=true;try{const r=await fetch("/api/ctrader/start",{method:"POST",cache:"no-store",redirect:"error",headers:{"X-Quorum-CT-Start":"1"}});const j=r.ok?await r.json():null;if(!j||typeof j.consent_url!=="string"||!j.consent_url.startsWith(CT_OK))throw new Error("cTrader authorization could not be started.");window.location.assign(j.consent_url);}catch(e){msg.textContent=e.message||"cTrader authorization could not be started.";btn.disabled=false;}}});
+    root.append(sec("ctrader","cTrader Open API",el("div",null,kv([["Status",ctStatus?clean(ctStatus):S.err.ct?"Unavailable":"—"],["Scope","View only · demo only"],["Collection",row?(row.status?"Enabled · "+clean(row.status):"Enabled · no run yet"):"Not enabled"],["Trading","Disabled"],["Last collected candle",row&&row.last_candle_epoch?utc(row.last_candle_epoch):"—"]]),el("div",{class:"actions"},btn),msg,note("Opens Spotware's consent page for view-only access to one Deriv demo account. No trading permission and no live account. Tokens and account identifiers are never shown here.","muted"))));
+    // collectors
+    root.append(sec("collectors","Data collectors",el("div",null,table(["Market","Provider","TF","Status","Last success","Failures"],(S.sum.streams||[]).map(s=>{const [t,tone]=collectorTone(s,now);return [clean(s.symbol),el("span",null,prov(s.provider)," ",isNative(s.provider)?badge("native","blue"):null),"M"+s.tf/60,badge(t,tone),when(s.last_success_at),String(s.failure_count||0)];})),
+      note("Provider gateways"),table(["Provider","State","Reason","Failures","Next attempt"],(S.sum.gateway||[]).map(g=>[prov(g.provider),badge(g.status==="CLOSED"?"Healthy":clean(g.status),g.status==="CLOSED"?"green":"amber"),clean(g.reason),String(g.failures),g.next_probe_at>now?when(g.next_probe_at):"Due"]))),true));
+    // runner
+    const R=S.lab&&S.lab.runner,J=(S.lab&&S.lab.jobs)||{};
+    root.append(sec("runner","Research runner",R?el("div",null,kv([["Heartbeat",R.healthy?badge("Healthy","green"):badge("Not healthy","red")],["Last heartbeat",R.heartbeatAt?when(R.heartbeatAt)+" · "+ago(R.ageSeconds):"Never"],["Research",S.lab.paused?"Paused":"Running"],["Jobs by state",Object.entries(J).map(([k,v])=>clean(k)+": "+v).join(" · ")||"—"]])):unavailable("Runner status")));
+    // db
+    const B=S.sum.budget||(S.lab&&S.lab.budget);
+    root.append(sec("db","Database and resource usage",B?kv([["Read budget level",clean(B.level)],["Reads today",B.reads!=null?num(B.reads):"—"],["Soft daily budget",B.softBudget!=null?num(B.softBudget):"—"],["Day",B.day!=null?String(B.day):"—"]]):unavailable("Resource usage")));
+    // scheduled
+    root.append(sec("jobs","Scheduled jobs",kv([["Next daily research round","from "+utc(S.sum.next.dailyResearchRoundAt)],["Runner check interval","About every 10 minutes"],["Collector cadence","Every 5 minutes (native collector spaces attempts by 5 minutes)"],["Note",S.sum.next.note]])));
+    // notifications
+    const em=S.lab&&S.lab.email;
+    root.append(sec("notify","Notification delivery",em?kv([["Email",em.configured===null?"Not reported":em.configured?"Configured":"Not configured"],["Queue",Object.entries((S.lab&&S.lab.outbox)||{}).map(([k,v])=>clean(k)+": "+v).join(" · ")||"Empty"],["Last error",em.lastError?clean(em.lastError.error):"None"]]):unavailable("Notification status")));
+    // security
+    root.append(sec("security","Security and permissions",kv([["Access","Cloudflare Access sign-in required for this page and every API it calls"],["Orders and trading","Disabled everywhere"],["Research mode","Advisory only"],["Secrets","Credentials, tokens, OAuth codes and account identifiers are never displayed"],["Page policy","No external scripts, frames or forms"]])));
+    // acceptance
+    root.append(sec("acceptance","Operational acceptance",el("div",null,note("Tracked in the completion ledger (not live measurements).","muted"),el("ul",{class:"plain"},TRACKED.map(t=>el("li",null,el("strong",{text:t[0]+": "}),t[1]))))));
+    // diagnostics
+    const diag=el("div",null,el("button",{class:"btn secondary",text:"Load technical diagnostics",onclick:async()=>{diag.replaceChildren(loading());const r=await get("research","/api/research?symbol=STEP_INDEX&provider=DERIV_PUBLIC&tf=300",true);
+      if(!r){diag.replaceChildren(unavailable("Diagnostics"));return;}
+      diag.replaceChildren(note("Loaded "+when(S.at.research)+". These are the raw collector events and heartbeats.","muted"),table(["When","Severity","Event","Component"],(r.events||[]).map(e=>[when(e.created_at),badge(e.severity,e.severity==="ERROR"?"red":e.severity==="WARNING"?"amber":"grey"),clean(e.event_type),e.component])),table(["Worker","Status","Heartbeat"],(r.workers||[]).map(w=>[w.worker_id,clean(w.status),ago(now-w.heartbeat_at)])));}}),note("Loaded only when requested, to avoid extra database reads.","muted"));
+    const ev=S.sum.events||[];
+    root.append(sec("diagnostics","Technical diagnostics",el("div",null,ev.length?table(["Event (last 24 h)","Severity","Count","Latest"],ev.map(e=>[clean(e.event_type),e.severity,String(e.n),when(e.last_at)])):note("No events in the last 24 hours."),diag)));
+  }
+
+  // ---- router: #/tab/sub, deep links, back/forward, refresh persistence --------------------------------------------------------
+  function parseHash(){const p=location.hash.replace(/^#\/?/,"").split("/").filter(Boolean);const t=TABS.some(x=>x[0]===p[0])?p[0]:"overview";return [t,p[1]?decodeURIComponent(p[1]):null];}
+  function setRoute(tab,sub,silent){const h="#/"+tab+(sub?"/"+encodeURIComponent(sub):"");if(location.hash!==h){if(silent)history.replaceState(null,"",h);else location.hash=h;}}
+  const RENDER={overview:renderOverview,markets:renderMarkets,discovery:renderDiscovery,lab:renderLab,reports:renderReports,system:renderSystem};
+  let seq=0;
+  async function route(){
+    const [tab,sub]=parseHash();S.tab=tab;S.sub=sub;const my=++seq;
+    TABS.forEach(([id])=>{const a=$("tab-"+id);if(a){if(id===tab)a.setAttribute("aria-current","page");else a.removeAttribute("aria-current");}});
+    const root=el("div",{class:"view",id:"view","aria-live":"polite"});
+    $("main").replaceChildren(root);document.title="Quorum AI · "+TABS.find(x=>x[0]===tab)[1];
+    await RENDER[tab](root,sub);
+    if(my!==seq)return;
+    $("updated").textContent=S.sum?"Data as of "+when(S.sum.asOf):"";
+    const ov=S.sum?overall():null;const pill=$("pill");pill.textContent=ov?ov.label:"Loading";pill.className="pill "+(ov?ov.level:"grey");
+    if(sub){const t=$("sys-"+sub)||document.getElementById("sys-"+sub);if(t&&t.scrollIntoView)t.scrollIntoView({block:"start"});}
+  }
+  function init(){
+    const nav=$("nav");TABS.forEach(([id,label])=>nav.append(el("a",{id:"tab-"+id,href:"#/"+id,text:label})));
+    let theme=null;try{theme=localStorage.getItem("quorum-theme");}catch(e){}
+    const set=t=>{document.documentElement.setAttribute("data-theme",t);try{localStorage.setItem("quorum-theme",t);}catch(e){}$("theme").textContent=t==="dark"?"Light theme":"Dark theme";};
+    set(theme||(window.matchMedia&&window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark"));
+    $("theme").addEventListener("click",()=>set(document.documentElement.getAttribute("data-theme")==="dark"?"light":"dark"));
+    $("refresh").addEventListener("click",()=>{["sum","lab","files","daily","home","ct"].forEach(k=>{S.at[k]=0;});route();});
+    window.addEventListener("hashchange",route);
+    // background refresh only while visible; nothing polls while the page is hidden
+    setInterval(()=>{if(!document.hidden&&Date.now()/1000-(S.at.sum||0)>=120){S.at.sum=0;S.at.lab=0;route();}},60000);
+    document.addEventListener("visibilitychange",()=>{if(!document.hidden&&(stale("sum")||stale("lab")))route();});
+    route();
+  }
+  init();
+}
+
+const CSS=":root{color-scheme:dark;--bg:#0b1220;--bg2:#0f1a2e;--card:#121c30;--line:#24324b;--text:#e8eef9;--muted:#9fb0c9;--blue:#5b8def;--blueSoft:#1b2c4d;--green:#34c38f;--greenSoft:#11332a;--amber:#e3a93b;--amberSoft:#3a2d12;--red:#ef6b6b;--redSoft:#3b1a1c;--greySoft:#1b263a;--focus:#8fb4ff}"
++":root[data-theme=light]{color-scheme:light;--bg:#f4f6fa;--bg2:#ffffff;--card:#ffffff;--line:#d6dde9;--text:#14213a;--muted:#55657f;--blue:#2c5fd0;--blueSoft:#e4ecfc;--green:#14825c;--greenSoft:#dff3ea;--amber:#9a6a0a;--amberSoft:#fbf0d8;--red:#b3312f;--redSoft:#fbe3e2;--greySoft:#e8edf5;--focus:#1b4fd6}"
++"*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 Inter,ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,sans-serif}"
++"a{color:var(--blue)}a:focus-visible,button:focus-visible,summary:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,.tablewrap:focus-visible{outline:2px solid var(--focus);outline-offset:2px}"
++".skip{position:absolute;left:-999px}.skip:focus{left:8px;top:8px;background:var(--card);padding:8px;z-index:9}"
++"header.shell{position:sticky;top:0;z-index:5;background:var(--bg2);border-bottom:1px solid var(--line)}.bar{max-width:1280px;margin:0 auto;padding:10px 16px;display:flex;gap:12px;align-items:center;flex-wrap:wrap}"
++".brand{font-weight:650;font-size:16px;letter-spacing:.2px}.brand span{color:var(--blue)}.spacer{flex:1}.muted{color:var(--muted)}small.muted{display:block}"
++"nav.tabs{display:flex;gap:2px;overflow-x:auto;max-width:1280px;margin:0 auto;padding:0 12px}nav.tabs a{padding:10px 14px;color:var(--muted);text-decoration:none;border-bottom:2px solid transparent;white-space:nowrap;font-weight:500}nav.tabs a:hover{color:var(--text)}nav.tabs a[aria-current=page]{color:var(--text);border-bottom-color:var(--blue)}"
++"main{max-width:1280px;margin:0 auto;padding:18px 16px 60px}h2{font-size:20px;margin:2px 0 8px;font-weight:600}h3{font-size:14px;margin:0 0 10px;font-weight:600}"
++".pill{padding:3px 10px;border-radius:999px;font-size:12px;font-weight:600;border:1px solid var(--line)}.pill.green{background:var(--greenSoft);color:var(--green)}.pill.amber{background:var(--amberSoft);color:var(--amber)}.pill.red{background:var(--redSoft);color:var(--red)}.pill.grey{background:var(--greySoft);color:var(--muted)}"
++".btn,button.link{font:inherit;cursor:pointer}.btn{background:var(--blue);color:#fff;border:0;border-radius:6px;padding:7px 12px;font-weight:550;text-decoration:none;display:inline-block}.btn.secondary{background:var(--greySoft);color:var(--text);border:1px solid var(--line)}.btn:disabled{opacity:.5;cursor:not-allowed}button.link{background:none;border:0;color:var(--blue);padding:0;text-decoration:underline}"
++".grid{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(330px,1fr))}.grid.wide{grid-template-columns:repeat(auto-fit,minmax(420px,1fr))}"
++".card,details.market,details.sec{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin:0 0 14px}.grid .card,.grid details.market{margin:0}"
++".hero{border:1px solid var(--line);border-left-width:5px;border-radius:10px;padding:16px;margin-bottom:14px;display:flex;gap:20px;flex-wrap:wrap;justify-content:space-between;background:var(--card)}.hero.green{border-left-color:var(--green)}.hero.amber{border-left-color:var(--amber)}.hero.red{border-left-color:var(--red)}.hero.grey{border-left-color:var(--muted)}"
++".eyebrow{text-transform:uppercase;letter-spacing:.8px;font-size:11px;color:var(--muted)}ul.plain{margin:6px 0 0;padding-left:18px}ul.plain li{margin:3px 0}ol.steps{padding-left:20px}"
++"dl.kv{display:grid;grid-template-columns:minmax(120px,38%) 1fr;gap:5px 12px;margin:0}dl.kv dt{color:var(--muted)}dl.kv dd{margin:0;overflow-wrap:anywhere}"
++".tablewrap{overflow-x:auto;margin:6px 0}table{border-collapse:collapse;width:100%;font-size:13px}th,td{padding:7px 9px;text-align:left;border-bottom:1px solid var(--line);vertical-align:top}th{color:var(--muted);font-weight:550;white-space:nowrap}"
++".badge{display:inline-block;padding:1px 8px;border-radius:999px;font-size:12px;font-weight:550}.badge.green{background:var(--greenSoft);color:var(--green)}.badge.amber{background:var(--amberSoft);color:var(--amber)}.badge.red{background:var(--redSoft);color:var(--red)}.badge.blue{background:var(--blueSoft);color:var(--blue)}.badge.grey{background:var(--greySoft);color:var(--muted)}"
++".note{margin:8px 0;color:var(--muted)}.note.warn{color:var(--amber)}.note.good{color:var(--green)}.banner{padding:9px 12px;border-radius:8px;margin-bottom:12px;border:1px solid var(--line)}.banner.warn{background:var(--amberSoft);color:var(--amber)}"
++"details>summary{cursor:pointer;font-weight:550;display:flex;gap:10px;align-items:center;flex-wrap:wrap}.dbody{margin-top:10px}details details{margin-top:8px}details details>summary{font-weight:500;color:var(--muted)}"
++".stream{border:1px solid var(--line);border-radius:8px;padding:12px;margin:10px 0}.stream.native{border-left:4px solid var(--blue)}.streamhead{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px}"
++".progress{height:8px;background:var(--greySoft);border-radius:999px;overflow:hidden;margin:8px 0 3px}.progress span{display:block;height:100%;background:var(--blue)}"
++".form{display:grid;gap:10px;max-width:640px}.form label{display:grid;gap:4px;color:var(--muted)}input,select,textarea{font:inherit;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:7px 9px}textarea{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px}"
++"pre.raw{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:8px;overflow:auto;max-height:260px;font-size:12px}code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px}.actions{display:flex;gap:12px;flex-wrap:wrap;align-items:center}"
++"@media(max-width:640px){main{padding:12px 10px 50px}.grid,.grid.wide{grid-template-columns:1fr}dl.kv{grid-template-columns:1fr}dl.kv dt{margin-top:6px}.bar{padding:8px 10px}h2{font-size:18px}}"
++"@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}";
+
+export const APP_PAGE='<!doctype html><html lang="en" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Quorum AI</title><style>'+CSS+'</style></head><body>'
++'<a class="skip" href="#main">Skip to content</a><header class="shell"><div class="bar"><div class="brand">Quorum <span>AI</span></div><span id="pill" class="pill grey">Loading</span><span id="updated" class="muted"></span><span class="spacer"></span>'
++'<button id="refresh" class="btn secondary" type="button">Refresh</button><button id="theme" class="btn secondary" type="button">Light theme</button></div><nav class="tabs" id="nav" aria-label="Sections"></nav></header>'
++'<main id="main" tabindex="-1"></main><script>('+appMain.toString()+')()</script></body></html>';

@@ -1,0 +1,49 @@
+import test from "node:test";import assert from "node:assert/strict";import {DatabaseSync} from "node:sqlite";
+import {appData,appRoute,APP_PAGE,REASONS} from "./app.mjs";
+function d1(raw){return {prepare(sql){return {bind:(...p)=>({all:async()=>({results:raw.prepare(sql).all(...p)}),first:async()=>raw.prepare(sql).get(...p)??null}),all:async()=>({results:raw.prepare(sql).all()})};}};}
+function world(){const raw=new DatabaseSync(":memory:");raw.exec(`
+ CREATE TABLE quorum_markets(symbol TEXT,provider TEXT,timeframe_seconds INTEGER,enabled INTEGER);
+ CREATE TABLE quorum_collectors(symbol TEXT,provider TEXT,timeframe_seconds INTEGER,status TEXT,last_candle_epoch INTEGER,last_attempt_at INTEGER,last_success_at INTEGER,failure_count INTEGER);
+ CREATE TABLE quorum_provider_gateway(provider TEXT,status TEXT,reason TEXT,failures INTEGER,next_probe_at INTEGER,updated_at INTEGER);
+ CREATE TABLE lab_jobs(kind TEXT,status TEXT,updated_at INTEGER,result_json TEXT,idem_key TEXT);
+ CREATE TABLE quorum_system_events(severity TEXT,event_type TEXT,created_at INTEGER);
+ CREATE TABLE quorum_workers(worker_id TEXT,status TEXT,heartbeat_at INTEGER);
+ CREATE TABLE quorum_ct_vault(id INTEGER,status TEXT,updated_at INTEGER,cipher TEXT);
+ CREATE TABLE rl_rejections(reason TEXT);`);return raw;}
+test("appData returns lean, secret-free production summaries and compacts research rounds",async()=>{
+  const raw=world();raw.exec(`INSERT INTO quorum_markets VALUES('STEP_INDEX','DERIV_CTRADER_DEMO',300,1),('XAUUSD','BIQUOTE_AGGREGATE',300,0);
+   INSERT INTO quorum_collectors VALUES('STEP_INDEX','DERIV_CTRADER_DEMO',300,'ONLINE',1000,1000,1000,0);
+   INSERT INTO quorum_ct_vault VALUES(1,'VIEW_ONLY_DEMO_VERIFIED',5,'SECRET-CIPHER-TEXT');
+   INSERT INTO lab_jobs VALUES('DISCOVERY_ROUND','DONE',50,'{"status":"REJECTED","reason":"NEIGHBOUR_FRAGILE","candidates_tested":20,"instrument":"STEP_INDEX","provider":"CTRADER_DERIV_DEMO_NATIVE"}','k');
+   INSERT INTO rl_rejections VALUES('TOO_FEW_TRAIN_TRADES'),('TOO_FEW_TRAIN_TRADES');`);
+  const a=await appData(d1(raw),100,{level:"NORMAL"});
+  assert.equal(a.streams.length,1);assert.equal(a.streams[0].provider,"DERIV_CTRADER_DEMO");   // only the enabled row: nothing else is activated
+  assert.equal(a.rounds[0].reason,"NEIGHBOUR_FRAGILE");assert.equal(a.rounds[0].candidates,20);
+  assert.equal(a.rejections[0].n,2);assert.equal(a.ctrader.status,"VIEW_ONLY_DEMO_VERIFIED");
+  assert.equal(a.orders,"DISABLED");assert.ok(!JSON.stringify(a).includes("SECRET-CIPHER-TEXT"));
+});
+test("a failed query becomes null (shown as unavailable), never a guess",async()=>{
+  const raw=new DatabaseSync(":memory:");const a=await appData(d1(raw),100,null);
+  assert.equal(a.streams,null);assert.equal(a.rounds,null);
+});
+test("route: owner authentication comes before any content; page is CSP-locked; other paths fall through",async()=>{
+  const deny=async()=>false,allow=async()=>true,req=p=>new Request("https://x"+p);
+  assert.equal((await appRoute(req("/app"),{},{}, {authorizeOwner:deny})).status,403);
+  assert.equal((await appRoute(req("/api/app/summary"),{},{}, {authorizeOwner:deny})).status,403);
+  const ok=await appRoute(req("/app"),{},{}, {authorizeOwner:allow});
+  assert.equal(ok.status,200);assert.match(ok.headers.get("Content-Security-Policy"),/form-action 'none'/);assert.match(ok.headers.get("Content-Security-Policy"),/default-src 'none'/);
+  assert.equal(ok.headers.get("Cache-Control"),"no-store");
+  assert.equal(await appRoute(req("/dashboard"),{},{}, {authorizeOwner:allow}),null);
+  assert.equal((await appRoute(new Request("https://x/app",{method:"POST"}),{},{}, {authorizeOwner:allow})).status,405);
+});
+test("page: six tabs, compiles, uses textContent rendering and the CSP-compatible fetch-based OAuth start",()=>{
+  for(const t of ["Overview","Markets","Discovery","Strategy Lab","Reports","System"])assert.ok(APP_PAGE.includes('"'+t+'"'),t);
+  const m=APP_PAGE.match(/<script>([\s\S]*)<\/script>/);assert.ok(m);new Function(m[1]);
+  assert.ok(!/\.innerHTML\s*=/.test(m[1]));assert.ok(!/<form|window\.open|eval\(/.test(APP_PAGE));
+  assert.ok(m[1].includes('"X-Quorum-CT-Start":"1"')&&m[1].includes("redirect:\"error\""));
+  assert.ok(m[1].includes("document.hidden"));   // no background polling while hidden
+  assert.ok(m[1].includes("Stored candles are every candle")&&m[1].includes("qualified"));
+});
+test("every rejection code seen in production has a plain-language explanation",()=>{
+  for(const c of ["TOO_FEW_TRAIN_TRADES","TRAIN_NOT_PROFITABLE","TRAIN_PROFIT_FACTOR_LOW","NEIGHBOUR_FRAGILE","NOT_SELECTED_IN_ROUND","HOLDOUT_NOT_POSITIVE","FAILS_TWO_PIP_SPREAD","FAILS_ADVERSE_SLIPPAGE","NOT_BETTER_THAN_RANDOM_ENTRY","NOT_BETTER_THAN_STOP_AWARE_RANDOM_ENTRY","UNRESOLVED_DEFECTS_AND_TAIL_TOO_SHORT","NO_DATA","AWAITING_FRESH_HOLDOUT","INSTRUMENT_METADATA_REQUIRED"])assert.ok(REASONS[c],c);
+});

@@ -8,6 +8,7 @@ import {advisoryData,answerQuestion,ADVISORY_PAGE,refreshLive} from "./advisory.
 import {STRATEGIES,strategyPine} from "./strategies.mjs";
 import {homeData,HOME_PAGE} from "./home.mjs";
 import {labRoute} from "./lab.mjs";
+import {appRoute} from "./app.mjs";
 // Quorum cloud V5: bounded research, frozen forward trials, private dashboard.
 const PAIRS = Object.freeze({
   BTCUSD: "BTC/USD", ETHUSD: "ETH/USD",
@@ -911,6 +912,10 @@ export default {
       const lab=await labRoute(request,env,ctx,{authorizeOwner:authorizeOwnerRequest,authorizeAutomation:(rq,e)=>automationAuthorized(rq,e),
         budget:async()=>{const n=Math.floor(Date.now()/1000);return {...(await readBudgetLevel(env.RESEARCH_DB,n)),softBudget:READ_BUDGET.daily,day:budgetDay(n)};}});
       return lab??new Response("Not found",{status:404});
+    }
+    if(path==="/app"||path==="/app/"||path==="/api/app/summary"){   // unified dashboard preview; /dashboard, /dashboard/classic, /advisory and /lab are unchanged
+      const app=await appRoute(request,env,ctx,{authorizeOwner:authorizeOwnerRequest,budget:async()=>{const n=Math.floor(Date.now()/1000);return {...(await readBudgetLevel(env.RESEARCH_DB,n)),softBudget:READ_BUDGET.daily,day:budgetDay(n)};}});
+      return app??new Response("Not found",{status:404});
     }
     if (request.method!=="GET") return new Response("Method not allowed",{status:405});
     if (path==="/api/evolution/status") {
