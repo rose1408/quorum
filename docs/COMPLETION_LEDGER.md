@@ -658,3 +658,12 @@ Open: collection activation (owner switches), refresh exercise, native dataset c
 - Engineering / automated regression / production deployment: complete for the unified dashboard and the native assessment target.
 - Operational acceptance, broker verification, dataset qualification, strategy qualification: unchanged and still pending where listed earlier; the native stream is not qualified.
 - Interface status: frozen. Further changes only for a confirmed defect.
+
+## SMC / S-R discovery family and native assessment cost check (2026-12-13)
+
+Engineering (PR #76, merged): separate discovery family `smc-sr-v1`, 24 pre-registered Pine candidates (S/R zones with candle patterns and EMA cross, ablations, M15/H1 liquidity-sweep POI, H1-gated hybrids) for XAUUSD, US30 and BTCUSD only. Same gates as every discovery: 1,000 qualified bars, verified spread, parameter neighbours, one holdout look per round with shared multiple-testing penalty, spread and slippage stress, timing and stop-aware nulls. Existing step-discovery pool, spent holdouts and tests unchanged. No orders, no cTrader export. VWAP and volume filters not implemented (no volume in stored candles). Candidate 1 is simplified (order block approximation; conservative entry is a market entry at the structure break).
+Strategy qualification: none. XAUUSD about 1,379, US30 847 and BTCUSD 38 qualified bars; most candidates are expected to fail on too few trades until deeper history exists.
+Owner source material: the three video links gave no transcript to the fetch tool; the family was built from the owner's written brief.
+
+Native assessment D1 cost (12:15Z check, estimate, not a measured rows_read delta): the hourly native assessment loads about one row per stored native bar, 2,045 bars at bucket 499212, so about 49k rows/day (about 1.2% of the 4,000,000 soft budget). Native history grows about 288 bars/day. Projected daily share: 10% at about 16.7k bars (about 51 days), 25% at about 41.7k bars (about 138 days), 36% at the 60,000-bar cap (about 200 days). Not yet a defect; incremental assessment remains the recommended fix before about day 50.
+Separation: the live native feed (DERIV_CTRADER_DEMO) is assessed separately from the public Step Index feed; the only dataset in lab_datasets is the owner-imported native snapshot, and no DISCOVERY_ROUND has run on the live native feed.
