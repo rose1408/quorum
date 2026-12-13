@@ -720,3 +720,48 @@ class DiscoveryCrashRecovery(unittest.TestCase):
         self.assertEqual(a.run_one(), "STALE")
         self.assertEqual(self._states(d1), 20)         # B's single round only
         self.assertEqual(d1.query("SELECT COUNT(*) n FROM rl_holdouts")[0]["n"], 0)
+
+
+class NativeQualityTargetTests(unittest.TestCase):
+    NATIVE = "DERIV_CTRADER_DEMO"
+
+    def _put(self, d1, provider, epochs, base=100.0):
+        for i, e in enumerate(epochs):
+            d1.query("INSERT INTO quorum_candles VALUES (?,?,?,?,?,?,?,?,NULL,0)", ["STEP_INDEX", provider, 300, e, base + i * 0.1, base + i * 0.1 + 0.2, base + i * 0.1 - 0.2, base + i * 0.1 + 0.05])
+
+    def test_native_stream_is_a_separate_hourly_target(self):
+        from quorum.lab_runner import TARGETS, SLOW_TARGETS
+        self.assertIn(("STEP_INDEX", self.NATIVE, 300), TARGETS)
+        self.assertNotIn(("STEP_INDEX", self.NATIVE, 300), SLOW_TARGETS)
+        self.assertIn(("STEP_INDEX", "DERIV_PUBLIC", 300), TARGETS)       # the public feed is still its own target
+
+    def test_native_report_is_keyed_separately_and_never_qualified_while_gaps_are_unexplained(self):
+        d1, clk, r = make()
+        start = (clk.t // 300) * 300 - 300 * 400
+        epochs = [start + 300 * i for i in range(150)] + [start + 300 * i for i in range(200, 400)]     # a 50-slot hole, nothing invented
+        self._put(d1, self.NATIVE, epochs)
+        r.queue.enqueue("DATA_QUALITY", "native-test", {"symbol": "STEP_INDEX", "provider": self.NATIVE, "tf": 300, "bucket": clk.t // 3600}, clk.t)
+        self.assertEqual(r.run_one(), "DONE")
+        rows = d1.query("SELECT dataset_key, report_json FROM lab_quality_reports")
+        self.assertEqual([x["dataset_key"] for x in rows], ["STEP_INDEX:" + self.NATIVE + ":300"])
+        q = json.loads(rows[0]["report_json"])
+        self.assertEqual(q["bars"], 350)                                   # stored count equals what exists; no candle fabricated
+        self.assertNotEqual(q["verdict"], "QUALIFIED")
+        self.assertLess(q["qualified_bars"], 1000)
+        self.assertEqual(q["gap_total"], 1)
+        self.assertEqual(d1.query("SELECT COUNT(*) AS n FROM quorum_candles")[0]["n"], 350)
+        self.assertEqual(d1.query("SELECT COUNT(*) AS n FROM quorum_candles WHERE provider='DERIV_PUBLIC'")[0]["n"], 0)
+
+    def test_public_candles_do_not_leak_into_the_native_assessment(self):
+        d1, clk, r = make()
+        start = (clk.t // 300) * 300 - 300 * 100
+        self._put(d1, "DERIV_PUBLIC", [start + 300 * i for i in range(100)])
+        r.queue.enqueue("DATA_QUALITY", "native-empty", {"symbol": "STEP_INDEX", "provider": self.NATIVE, "tf": 300, "bucket": clk.t // 3600}, clk.t)
+        self.assertEqual(r.run_one(), "DONE")
+        q = json.loads(d1.query("SELECT report_json FROM lab_quality_reports WHERE dataset_key=?", ["STEP_INDEX:" + self.NATIVE + ":300"])[0]["report_json"])
+        self.assertEqual(q["bars"], 0)
+        self.assertNotEqual(q["verdict"], "QUALIFIED")
+
+    def test_native_assessment_does_not_schedule_research_or_touch_holdouts(self):
+        from quorum.lab_runner import DISCOVERY_MARKETS
+        self.assertNotIn(("STEP_INDEX", self.NATIVE), list(DISCOVERY_MARKETS))
