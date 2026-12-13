@@ -1866,6 +1866,7 @@ export async function ctProbe(request,env,ctx,authorize,vault=withVault,session=
   try{
     if(request.method==="GET")return ctProbeReply(200,"CT_PROBE_IDENTITY",await vault(env,async t=>({account_suffix:String(t.account).slice(-4),symbol_id:t.symbol,token_expires_in_s:t.expiresAt-now,refresh_token_present:typeof t.refreshToken==="string"&&t.refreshToken.length>0,provider:"DERIV_CTRADER_DEMO"}),now));
     const body=await request.json().catch(()=>null),from=body?.from,to=body?.to;
+    if(body?.identity===true){const i=await vault(env,t=>session(env,t,{kind:"identity"}),now);return ctProbeReply(200,"CT_PROBE_LIVE_IDENTITY",{provider:"DERIV_CTRADER_DEMO",account_suffix:String(i.account).slice(-4),login_suffix:i.login==null?null:String(i.login).slice(-4),symbol_id:i.symbol});}
     if(!Number.isSafeInteger(from)||!Number.isSafeInteger(to)||from<=0||from%300||to%300||to<=from||to-from>500*300||to>Math.floor(now/300)*300)return ctProbeReply(400,"CT_PROBE_RANGE_INVALID");
     const bars=await vault(env,t=>session(env,t,{kind:"history",from,to,account:t.account,symbol:t.symbol,now}),now);
     return ctProbeReply(200,"CT_PROBE_OK",{provider:"DERIV_CTRADER_DEMO",from,to,count:bars.length,bars});
