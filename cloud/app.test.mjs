@@ -80,8 +80,8 @@ test("native stored count is bounded, cached, and dead jobs are reported without
   const nat=a.streams.find(s=>s.provider==="DERIV_CTRADER_DEMO"),pub=a.streams.find(s=>s.provider==="DERIV_PUBLIC");
   assert.equal(nat.stored.n,7);assert.equal(nat.stored.capped,false);assert.equal(pub.stored,undefined,"assessed public streams are never counted here");
   assert.ok(sqls.some(x=>/LIMIT \?\)/.test(x)),"count is bounded");
-  const before=sqls.filter(x=>/COUNT\(\*\) AS n,MIN/.test(x)).length;await appData(db,2100);
-  assert.equal(sqls.filter(x=>/COUNT\(\*\) AS n,MIN/.test(x)).length,before,"cached for 15 minutes");
+  const before=sqls.filter(x=>/COUNT\(epoch\) AS n,MIN/.test(x)).length;await appData(db,2100);
+  assert.equal(sqls.filter(x=>/COUNT\(epoch\) AS n,MIN/.test(x)).length,before,"cached for 15 minutes");
   assert.equal(a.deadJobs.length,1);assert.match(a.deadJobs[0].note,/instrument details/);assert.match(a.deadJobs[0].action,/obsolete/);
   assert.ok(!sqls.some(x=>/^\s*(UPDATE|DELETE|INSERT)/i.test(x)),"read only");
   assert.equal(raw.prepare("SELECT status FROM lab_jobs").get().status,"DEAD");

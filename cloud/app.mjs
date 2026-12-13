@@ -41,13 +41,13 @@ const compactRound=r=>{
 };
 
 const COUNT_TTL=900,COUNT_CAP=5000,COUNT_MEMO=new WeakMap();
-// Stored-candle count for streams that no quality assessment covers (the live native cTrader stream). Bounded to the newest COUNT_CAP rows and cached
+// Bounded (LIMIT) count, deliberately not a full-table COUNT(*). Stored-candle count for streams that no quality assessment covers (the live native cTrader stream). Bounded to the newest COUNT_CAP rows and cached
 // 15 minutes per isolate, so it never costs a full-table count and at most about COUNT_CAP rows per stream every 15 minutes.
 async function boundedCount(db,s,now){
   let m=COUNT_MEMO.get(db);if(!m){m=new Map();COUNT_MEMO.set(db,m);}
   const key=s.symbol+":"+s.provider+":"+s.tf,hit=m.get(key);if(hit&&now-hit.at<COUNT_TTL)return hit.v;
   let v=null;
-  try{const r=(await db.prepare("SELECT COUNT(*) AS n,MIN(epoch) AS first FROM (SELECT epoch FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? ORDER BY epoch DESC LIMIT ?)").bind(s.symbol,s.provider,s.tf,COUNT_CAP).all()).results?.[0];
+  try{const r=(await db.prepare("SELECT COUNT(epoch) AS n,MIN(epoch) AS first FROM (SELECT epoch FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? ORDER BY epoch DESC LIMIT ?)").bind(s.symbol,s.provider,s.tf,COUNT_CAP).all()).results?.[0];
     if(r)v={n:r.n,first:r.first,capped:r.n>=COUNT_CAP,at:now};}catch{v=null;}
   m.set(key,v);return v;
 }
