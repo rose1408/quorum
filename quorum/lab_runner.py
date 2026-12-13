@@ -290,6 +290,11 @@ class Runner:
             for sym, prov in DISCOVERY_MARKETS:
                 self.queue.enqueue("DISCOVERY_ROUND", f"{sym}:{prov}:300:{now // 86400}", {"symbol": sym, "provider": prov, "tf": 300, "day": now // 86400}, now)
                 n += 1
+            for sym, prov in DISCOVERY_MARKETS:       # separate SMC / S-R family (owner-supplied strategy ideas) on the three owner-selected pairs only
+                from .smc_discovery import SYMBOLS as _SMC_SYMBOLS, FAMILY as _SMC_FAMILY
+                if sym in _SMC_SYMBOLS:
+                    self.queue.enqueue("DISCOVERY_ROUND", f"smc:{sym}:{prov}:300:{now // 86400}", {"symbol": sym, "provider": prov, "tf": 300, "day": now // 86400, "family": _SMC_FAMILY}, now)
+                    n += 1
             # a static owner-imported native snapshot is evaluated ONCE per dataset id (never daily): it cannot supply fresh validation bars
             try:
                 for ds in self.backend.query("SELECT dataset_id, symbol, provider, timeframe_seconds FROM lab_datasets WHERE provider=?", [NATIVE_PROVIDER]):
@@ -391,11 +396,16 @@ class Runner:
         spread, ok = spread_for(self.backend, p["symbol"])
         if not ok:
             return {"status": "EXECUTION_COST_UNVERIFIED", "symbol": p["symbol"]}
+        fam = None
+        if p.get("family") == "smc-sr-v1":
+            from . import smc_discovery as fam
+            if p["symbol"] not in fam.SYMBOLS:
+                return {"status": "FAMILY_NOT_APPLICABLE", "symbol": p["symbol"]}
         rep = discovery_round(ResearchLedger(conn), EvolutionStore(conn, baseline_markets=BASELINE_MARKETS), candles=candles, tf=p["tf"], symbol=p["symbol"],
                               provider=p["provider"], now=self.clock(), spread=spread, source_label="cloud-runner-discovery",
                               floor=step_index_spec.MIN_STOP_PRICE if p["symbol"] == "STEP_INDEX" else 0.0,
                               unit=step_index_spec.PIP if p["symbol"] == "STEP_INDEX" else spread,
-                              execution_verified=bool(p["symbol"] == "STEP_INDEX" and step_index_spec.execution_status(self.backend)["verified"]))
+                              execution_verified=bool(p["symbol"] == "STEP_INDEX" and step_index_spec.execution_status(self.backend)["verified"]), fam=fam)
         conn.commit()
         keep = ("status", "reason", "candidates_tested", "rejected_on_training", "screened", "neighbours_positive", "random_entry_p", "alpha_adjusted", "holdout_looks", "classification", "execution", "random_entry_stop_aware_p", "fresh_bars", "needed", "last_spent_holdout_end")
         return {k: rep[k] for k in keep if k in rep}
