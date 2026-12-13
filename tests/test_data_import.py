@@ -177,10 +177,10 @@ class ChunkSupersession(unittest.TestCase):
         self.b.db.execute("UPDATE lab_dataset_chunks SET payload=? WHERE dataset_id=? AND chunk_no=0", (bad, self.did))
         return bad
 
-    def supersede(self, payload):
+    def supersede(self, payload, rev=1):
         sha = lambda x: self.hashlib.sha256(x.encode()).hexdigest()
-        self.b.query("INSERT INTO lab_dataset_chunk_supersessions VALUES (?,?,?,?,?,?,?,?,?)",
-                     [self.did, 0, payload, sha(payload), sha(self.corrupt_payload), len(self.corrupt_payload), "{}", 2, "t"])
+        self.b.query("INSERT INTO lab_dataset_chunk_recoveries VALUES (?,?,?,?,?,?,?,?,?,?)",
+                     [self.did, 0, rev, payload, sha(payload), sha(self.corrupt_payload), len(self.corrupt_payload), "{}", 2, "t"])
 
     def test_corrupt_chunk_fails_closed_then_loads_through_supersession(self):
         self.corrupt_payload = self.corrupt()
@@ -204,13 +204,26 @@ class ChunkSupersession(unittest.TestCase):
         self.corrupt_payload = self.corrupt()
         self.supersede(self.good)
         with self.assertRaises(Exception):
-            self.b.query("UPDATE lab_dataset_chunk_supersessions SET payload='x'")
+            self.b.query("UPDATE lab_dataset_chunk_recoveries SET payload='x'")
         with self.assertRaises(Exception):
-            self.b.query("DELETE FROM lab_dataset_chunk_supersessions")
+            self.b.query("DELETE FROM lab_dataset_chunk_recoveries")
         with self.assertRaises(Exception):
-            self.supersede(self.good)                         # no second row for the same chunk
+            self.supersede(self.good)                         # same revision cannot be written twice
 
     def test_intact_dataset_unaffected(self):
         out, meta = self.store.load(self.did)
         self.assertEqual(meta["superseded_chunks"], [])
         self.assertEqual(dataset_id("X", "P", 300, out), self.did)
+
+    def test_faulty_attempt_is_superseded_by_a_later_revision_not_edited(self):
+        self.corrupt_payload = self.corrupt()
+        sha = lambda v: self.hashlib.sha256(v.encode()).hexdigest()
+        # revision 1 is a faulty record: payload does not match its own checksum -> ignored, never trusted
+        self.b.query("INSERT INTO lab_dataset_chunk_recoveries VALUES (?,?,?,?,?,?,?,?,?,?)",
+                     [self.did, 0, 1, self.corrupt_payload, sha(self.good), sha(self.corrupt_payload), 1, "{}", 2, "t"])
+        with self.assertRaises(Exception):
+            self.store.load(self.did)
+        self.supersede(self.good, rev=2)
+        out, meta = self.store.load(self.did)
+        self.assertEqual(len(out), len(self.cs))
+        self.assertEqual(self.b.query("SELECT COUNT(*) n FROM lab_dataset_chunk_recoveries")[0]["n"], 2)
