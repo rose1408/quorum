@@ -292,7 +292,7 @@ class Runner:
             # a static owner-imported native snapshot is evaluated ONCE per dataset id (never daily): it cannot supply fresh validation bars
             try:
                 for ds in self.backend.query("SELECT dataset_id, symbol, provider, timeframe_seconds FROM lab_datasets WHERE provider=?", [NATIVE_PROVIDER]):
-                    self.queue.enqueue("DISCOVERY_ROUND", "native:" + ds["dataset_id"] + ":r2", {"symbol": ds["symbol"], "provider": ds["provider"], "tf": ds["timeframe_seconds"],
+                    self.queue.enqueue("DISCOVERY_ROUND", "native:" + ds["dataset_id"] + ":r3", {"symbol": ds["symbol"], "provider": ds["provider"], "tf": ds["timeframe_seconds"],
                                                                                           "day": now // 86400, "dataset_id": ds["dataset_id"], "static_snapshot": True}, now)
                     n += 1
             except D1QuotaError:
