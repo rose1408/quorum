@@ -9,3 +9,8 @@ test("default stays the home page; the flag makes /dashboard serve the unified a
   const classic=await get("/dashboard/classic",{QUORUM_DEFAULT_DASHBOARD:"app"});assert.equal(classic.status,200);assert.ok((await classic.text()).includes("Research Cloud"));
   const r=await get("/dashboard",{QUORUM_DEFAULT_DASHBOARD:"app"});assert.match(r.headers.get("Content-Security-Policy"),/form-action 'none'/);assert.equal(r.headers.get("Cache-Control"),"no-store");
 });
+test("System tab links to every legacy dashboard",async()=>{
+  const html=await (await get("/app")).text().catch(()=>"");
+  const {APP_PAGE}=await import("./app.mjs");
+  for(const h of ["/dashboard/home","/dashboard/classic","/advisory","/lab","Previous dashboards"])assert.ok(APP_PAGE.includes(h),h);
+});
