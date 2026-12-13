@@ -1853,6 +1853,24 @@ export function ctRewrite(request,res){
   if(path==="/api/ctrader/callback"&&loc==="/dashboard#health"){const h=new Headers(res.headers);h.set("Location","/dashboard/classic#health");return new Response(null,{status:303,headers:h});}
   return res;
 }
+// Owner-only, read-only acceptance probe. Reads the vault only to report masked identity/expiry and, on request,
+// one bounded closed-bar window. It stores nothing, never enables collection and never returns a token.
+const CT_PROBE_HEADERS={"Cache-Control":"no-store","Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff"};
+const ctProbeReply=(status,code,extra={})=>Response.json({status:code,trading_enabled:false,...extra},{status,headers:CT_PROBE_HEADERS});
+export async function ctProbe(request,env,ctx,authorize,vault=withVault,session=demoSession,now=Math.floor(Date.now()/1000)){
+  const u=new URL(request.url);
+  if(!await authorize(request,env,ctx))return ctProbeReply(403,"OWNER_AUTH_REQUIRED");
+  if(!["same-origin",null].includes(request.headers.get("Sec-Fetch-Site")))return ctProbeReply(403,"CT_ORIGIN_REQUIRED");
+  if(request.method!=="GET"&&request.method!=="POST")return ctProbeReply(405,"METHOD_NOT_ALLOWED");
+  if(!ctConfigured(env))return ctProbeReply(503,"CT_DISABLED");
+  try{
+    if(request.method==="GET")return ctProbeReply(200,"CT_PROBE_IDENTITY",await vault(env,async t=>({account_suffix:String(t.account).slice(-4),symbol_id:t.symbol,token_expires_in_s:t.expiresAt-now,refresh_token_present:typeof t.refreshToken==="string"&&t.refreshToken.length>0,provider:"DERIV_CTRADER_DEMO"}),now));
+    const body=await request.json().catch(()=>null),from=body?.from,to=body?.to;
+    if(!Number.isSafeInteger(from)||!Number.isSafeInteger(to)||from<=0||from%300||to%300||to<=from||to-from>500*300||to>Math.floor(now/300)*300)return ctProbeReply(400,"CT_PROBE_RANGE_INVALID");
+    const bars=await vault(env,t=>session(env,t,{kind:"history",from,to,account:t.account,symbol:t.symbol,now}),now);
+    return ctProbeReply(200,"CT_PROBE_OK",{provider:"DERIV_CTRADER_DEMO",from,to,count:bars.length,bars});
+  }catch(error){const msg=String(error?.message??"");return ctProbeReply(503,/^CT_[A-Z0-9_]{1,64}$/.test(msg)?msg:"CT_PROBE_FAILED");}
+}
 export function ctCollectionAllowed(env){return ctConfigured(env)&&env.QUORUM_CT_COLLECTION_ENABLED==="yes";}
 export function ctWindow(now,last,oldest,history=false){
  const end=Math.floor(now/300)*300;
@@ -2425,6 +2443,7 @@ export default {
   fetch: withHttpMeter(async function(request, env, ctx) {
     const path = new URL(request.url).pathname;
     if(path.startsWith("/api/ctrader/")){
+      if(path==="/api/ctrader/probe")return ctProbe(request,env,ctx,authorizeOwnerRequest);
       // The dashboard is served with form-action 'none': it starts authorization with a same-origin fetch and navigates itself.
       const wantsJson=request.method==="POST"&&path==="/api/ctrader/start"&&request.headers.get("X-Quorum-CT-Start")==="1";
       if(wantsJson&&!["same-origin",null].includes(request.headers.get("Sec-Fetch-Site")))return Response.json({status:"CT_ORIGIN_REQUIRED",trading_enabled:false},{status:403,headers:{"Cache-Control":"no-store"}});
