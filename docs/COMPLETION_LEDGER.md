@@ -540,3 +540,18 @@ Levels: Implemented / Automated-test verified / Owner-observed / Production-veri
 - Fix (verified defect, observability only): a failed dataset load now records `dataset_load_error` (exception type + 160 chars) in the quality report and in the job result instead of an unexplained NO_DATA. Still fails closed; no gate, threshold or holdout rule changed.
 - The native evaluation was re-keyed once (`native:<dataset_id>:r2`) because the first run evaluated nothing. It remains a one-shot per key; it is not repeated fresh validation.
 - Status: engineering fix = merged on green CI; production confirmation = pending next runner cycle; native dataset research evaluation = pending. feed_identity UNVERIFIED, verdict DIFFERENT, execution gate CLOSED are unchanged.
+
+## 2026-12-13 — cTrader Open API approval: acceptance status (owner reports Spotware app Active)
+| Requirement | Result | Evidence |
+|---|---|---|
+| Six configuration names present, no values exposed | PASS (dashboard view) | 3 encrypted secrets; 3 plain "no" flags |
+| Deployed code = repo | PASS | all 88 non-comment lines of cloud/ctrader.mjs found verbatim in deployed Worker |
+| OAuth security | PASS in code/tests (live state echo UNVERIFIED) | one-use 5-min hashed state, `__Host-` Secure HttpOnly SameSite=Lax cookie, same-origin POST, owner Access auth, exchange refused without state; 8 Node tests pass |
+| Token encryption | PASS (offline) | AES-GCM with AAD; no plaintext in sealed value; tamper rejected; vault empty in D1 |
+| View-only scope | PASS (offline) | consent `scope=accounts`; permissionScope must be SCOPE_VIEW; trading scope and missing scope rejected |
+| Live/trading rejected | PASS (offline) | live-only, non-Deriv, two-demo cases rejected; live never authorised; socket sends only allowlisted read messages (first message 2100) |
+| Production log redaction | **FAIL / OPEN** | Workers Logs on, invocation logs persisted at 100 %: callback `code`/`state` would be stored. Flag stays "no". Owner step required |
+| Demo authentication, symbol mapping, state echo | NOT TESTED | needs owner OAuth after the log setting is fixed |
+| Collection | DISABLED | QUORUM_CT_COLLECTION_ENABLED=no; market row enabled=0 |
+
+PR #52 production confirmation (Dec 13 cycle, day 20800): Premium Fusion XAUUSD M5 Scenario A (mintick 0.001, slippage 0.01) and B (0.01, 0.10) now run (no PineUnsupported); train window 827 bars; **both report 0 trades** (net 0, no fragments, no partial exits observed). The result is not yet attributable to strategy conditions versus the interpreter, so PR #55 adds `interpreter_diagnostics` (entry calls / fills / exit calls / close calls) to each scenario row; read it after the next cycle. No holdout read.

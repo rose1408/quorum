@@ -793,6 +793,7 @@ class Interpreter:
         self.entry_id = NA
         self.orders, self.exits, self.exits_seq = [], {}, []
         self.res = Result()
+        self.diag = {"entry_calls": 0, "entry_fills": 0, "exit_calls": 0, "close_calls": 0}   # observability only: never affects trades
         self.input_names = {}
         self.ops = 0
         self.consts_own = {}
@@ -1404,6 +1405,7 @@ class Interpreter:
             qty = k.get("qty", a[2] if len(a) > 2 else None)
             if any(x in k for x in ("limit", "stop", "oca_name", "oca_type", "when")) or (len(a) > 3):
                 raise PineUnsupported("strategy.entry: only market entries (id, direction, qty, comment) are supported")
+            self.diag["entry_calls"] += 1
             self.orders.append(("entry", ident, 1 if side == "strategy.long" else -1,
                                 float(qty) if _num(qty) else None, k.get("comment") or ""))
         elif name == "strategy.exit":
@@ -1416,6 +1418,7 @@ class Interpreter:
             pct, qty = k.get("qty_percent"), k.get("qty")
             if _num(pct) and _num(qty):
                 raise PineUnsupported("strategy.exit: give qty or qty_percent, not both")
+            self.diag["exit_calls"] += 1
             prior = self.exits.get(ident)
             self.exits[ident] = {"id": ident, "from": frm or "", "stop": self._tick(k.get("stop")), "limit": self._tick(k.get("limit")),
                                  "pct": float(pct) if _num(pct) else (None if _num(qty) else 100.0),
@@ -1424,6 +1427,7 @@ class Interpreter:
             if not prior:
                 self.exits_seq.append(ident)
         elif name in ("strategy.close", "strategy.close_all"):
+            self.diag["close_calls"] += 1
             self.orders.append(("close", a[0] if (a and name == "strategy.close") else None, 0, None, k.get("comment") or ""))
         elif name == "strategy.closedtrades" or name == "strategy.opentrades":
             return NA
@@ -1507,6 +1511,7 @@ class Interpreter:
                     continue
                 if self.pos:
                     self.fill(base - self.slip * self.pos, bar.ts, "reverse")
+                self.diag["entry_fills"] += 1
                 self.open_pos(side, base + self.slip * side, bar.ts, ident, qty, comment)
 
     def check_exits(self, bar):
