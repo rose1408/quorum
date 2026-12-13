@@ -30,3 +30,8 @@ test("errors surface only sanitized CT_ codes",async()=>{
   const r=await ctProbe(post({from:1797000000,to:1797000300}),env,null,yes,vault,bad,NOW),t=await r.text();
   assert.equal(r.status,503);assert.ok(!t.includes("AT-SECRET"));assert.match(t,/CT_PROBE_FAILED/);
 });
+test("identity request returns only masked suffixes",async()=>{
+  const session=async(e,t,op)=>{assert.equal(op.kind,"identity");return {account:2639956,login:2697513,symbol:2448}};
+  const r=await ctProbe(post({identity:true}),env,null,yes,vault,session,NOW),t=await r.text(),j=JSON.parse(t);
+  assert.equal(j.status,"CT_PROBE_LIVE_IDENTITY");assert.equal(j.login_suffix,"7513");assert.equal(j.account_suffix,"9956");assert.ok(!t.includes("2697513")&&!t.includes("SECRET"));
+});
