@@ -175,12 +175,13 @@ def load_fixture_candles(backend, symbol, provider, tf):
     return store.load(row[0]["dataset_id"])[0] if row else []
 
 
-def load_genuine_dataset(backend, symbol, provider, tf, limit=MAX_CANDLES):
+def load_genuine_dataset(backend, symbol, provider, tf, limit=MAX_CANDLES, errors=None):
     """Latest complete imported dataset (owner CSV or tick import) for a stream that has no collector candles.
 
     This only supplies candles. It grants nothing: the result still goes through assess() with the provider's calendar
     assignment, evidence and repairs, so an unregistered provider with gaps stays NOT_QUALIFIED/TAIL_ONLY. Datasets are
-    immutable and integrity-checked on load; a missing table or failed check means no data (fail closed)."""
+    immutable and integrity-checked on load; a missing table or failed check means no data (fail closed). When `errors` (a list)
+    is given, the reason a dataset could not be loaded is appended to it, so a failed load is never silent."""
     try:
         row = backend.query("SELECT dataset_id FROM lab_datasets WHERE symbol=? AND provider=? AND timeframe_seconds=? "
                             "ORDER BY imported_at DESC LIMIT 1", [symbol, provider, tf])
@@ -188,7 +189,9 @@ def load_genuine_dataset(backend, symbol, provider, tf, limit=MAX_CANDLES):
             return [], None
         from .data_import import DatasetStore
         candles, _meta = DatasetStore(backend).load(row[0]["dataset_id"])
-    except Exception:
+    except Exception as exc:
+        if errors is not None:
+            errors.append(f"{type(exc).__name__}: {str(exc)[:160]}")
         return [], None
     return candles[-limit:], row[0]["dataset_id"]
 
@@ -199,7 +202,7 @@ def qualify(backend, symbol, provider, tf, now, limit=MAX_CANDLES):
         candles = load_fixture_candles(backend, symbol, provider, tf)
         return candles, assess(candles, symbol, provider, tf, now)
     candles = load_candles(backend, symbol, provider, tf, limit=limit)
-    dataset_id, derived = None, None
+    dataset_id, derived, load_errors = None, None, []
     if not candles and tf > BASE_TF and tf % BASE_TF == 0:
         # no provider candles at this timeframe: derive from the stored M5 bars (all constituents required, nothing interpolated)
         from .aggregate import aggregate
@@ -207,9 +210,12 @@ def qualify(backend, symbol, provider, tf, now, limit=MAX_CANDLES):
         candles, derived = aggregate(base, BASE_TF, tf)
         candles = candles[-limit:]
     if not candles and derived is None:
-        candles, dataset_id = load_genuine_dataset(backend, symbol, provider, tf, limit)
+        load_errors = []
+        candles, dataset_id = load_genuine_dataset(backend, symbol, provider, tf, limit, load_errors)
     evidence, repairs, events = _quality_context(backend, symbol, provider, tf, now)
     report = assess(candles, symbol, provider, tf, now, evidence, repairs, events)
+    if not candles and load_errors:
+        report["dataset_load_error"] = load_errors[0]
     if dataset_id:
         report["dataset_id"] = dataset_id      # traceability: which immutable import was assessed
     if derived is not None:
@@ -285,7 +291,7 @@ class Runner:
             # a static owner-imported native snapshot is evaluated ONCE per dataset id (never daily): it cannot supply fresh validation bars
             try:
                 for ds in self.backend.query("SELECT dataset_id, symbol, provider, timeframe_seconds FROM lab_datasets WHERE provider=?", [NATIVE_PROVIDER]):
-                    self.queue.enqueue("DISCOVERY_ROUND", "native:" + ds["dataset_id"], {"symbol": ds["symbol"], "provider": ds["provider"], "tf": ds["timeframe_seconds"],
+                    self.queue.enqueue("DISCOVERY_ROUND", "native:" + ds["dataset_id"] + ":r2", {"symbol": ds["symbol"], "provider": ds["provider"], "tf": ds["timeframe_seconds"],
                                                                                           "day": now // 86400, "dataset_id": ds["dataset_id"], "static_snapshot": True}, now)
                     n += 1
             except D1QuotaError:
@@ -374,7 +380,10 @@ class Runner:
         all_candles, quality = qualify(self.backend, p["symbol"], p["provider"], p["tf"], self.clock())
         candles = qualified_candles(all_candles, quality)
         if not candles:
-            return {"status": "DATA_NOT_QUALIFIED", "reason": quality["reason"], "qualified_bars": quality["qualified_bars"]}
+            out = {"status": "DATA_NOT_QUALIFIED", "reason": quality["reason"], "qualified_bars": quality["qualified_bars"]}
+            if quality.get("dataset_load_error"):
+                out["dataset_load_error"] = quality["dataset_load_error"]
+            return out
         if len(candles) < 1000:
             return {"status": "INSUFFICIENT_DATA", "bars": len(candles)}
         spread, ok = spread_for(self.backend, p["symbol"])
