@@ -128,6 +128,7 @@ def sensitivity_train_only(parsed, candles, tf, spread, symbol, provider):
             res = it.run()
             row["slippage_price_units"] = getattr(it, "slip", None)
             row["metrics"] = jsonable(metrics(res.trades))
+            row["interpreter_diagnostics"] = dict(it.diag, bars=res.bars)   # entry calls vs fills: separates 'conditions never true' from 'orders not filled'
         except Exception as exc:       # a scenario that cannot run is reported, never skipped silently
             row["error"] = f"{type(exc).__name__}: {str(exc)[:160]}"
         out.append(row)
