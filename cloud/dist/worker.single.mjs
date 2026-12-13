@@ -1879,7 +1879,7 @@ export function ctWindow(now,last,oldest,history=false){
  if(history&&Number.isSafeInteger(oldest)&&oldest>now-7*86400)return {from:oldest-144*300,to:oldest};
  return {from:end-(last?96:144)*300,to:end};
 }
-async function collectCT(env,now){
+export async function collectCT(env,now,deps={}){
  if(!ctCollectionAllowed(env))return "CT_NOT_DUE";
  const db=env.RESEARCH_DB,key=["STEP_INDEX",CT,300];
  const gate=await db.prepare("SELECT status,next_probe_at,lease_until,failures FROM quorum_provider_gateway WHERE provider=?").bind(CT).first();
@@ -1895,7 +1895,7 @@ async function collectCT(env,now){
   const oldest=(await db.prepare("SELECT MIN(epoch) AS oldest FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=?").bind(...key).first())?.oldest;
   const backfill=!!m.last_candle_epoch&&now-(m.last_candle_epoch+300)<=600&&Math.floor(now/300)%6===0&&oldest>now-7*86400;
   const range=ctWindow(now,m.last_candle_epoch,oldest,backfill);
-  const rows=await withVault(env,t=>demoSession(env,t,{kind:"history",...range,account:t.account,symbol:t.symbol,now}));
+  const rows=await (deps.vault??withVault)(env,t=>(deps.session??demoSession)(env,t,{kind:"history",...range,account:t.account,symbol:t.symbol,now}));
   if(rows.some((r,i)=>i&&r[0]!==rows[i-1][0]+300))throw Error("CT_CONTIGUOUS_HISTORY_REQUIRED");
   const known=(await db.prepare("SELECT epoch,open,high,low,close FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? AND epoch>=? AND epoch<=?").bind(...key,rows[0][0],rows.at(-1)[0]).all()).results;
   const repair=missingClosedBars(rows,known,m.last_candle_epoch??null,300);
