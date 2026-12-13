@@ -106,8 +106,14 @@ function appMain(){
   const prov=p=>PROVIDERS[p]||clean(p);
   const isNative=p=>p==="DERIV_CTRADER_DEMO"||p==="CTRADER_DERIV_DEMO_NATIVE";
   const reasonText=code=>{const R=(S.sum&&S.sum.reasons)||{};return String(code||"").split(/[,;]\s*/).filter(Boolean).map(c=>R[c.trim()]||clean(c)).join(" ");};
-  function card(title,body,extra){return el("section",{class:"card"+(extra?" "+extra:"")},title?el("h3",{text:title}):null,body);}
-  function kv(rows){const d=el("dl",{class:"kv"});rows.forEach(([k,v])=>d.append(el("dt",{text:k}),el("dd",null,v)));return d;}
+  // Provenance: every card says whether it shows a live measurement, a historical result, hand-maintained ledger text, or nothing available.
+  const KIND={live:["LIVE","green","Measured from the production database moments ago."],hist:["HISTORICAL","blue","A result computed on past data. It describes the past and is not a prediction."],ledger:["LEDGER","amber","Maintained by hand in the completion ledger. Not a live measurement."],na:["UNAVAILABLE","grey","Could not be read right now."]};
+  const KIND_BY_TITLE={"Active research markets":"live","Latest research activity":"hist","Qualified datasets":"live","Strategies":"live","Native and public provider status":"live","Important pending requirements":"ledger","Owner actions":"live","Next scheduled research":"live","Recent discoveries":"hist","Daily report delivery":"live"};
+  const tag=k=>{const x=KIND[k];return x?el("span",{class:"badge "+x[1]+" tag",title:x[2],text:x[0]}):null;};
+  const GLOSS={"Stored candles":"Every price bar held in the database, including bars that sit next to gaps.","Qualified candles":"Only the clean, gap-free recent stretch that research is allowed to use. At least 1,000 are required.","Net R":"Profit measured in units of the risk taken per trade. +1R means a win equal to the amount risked.","Drawdown":"The biggest fall from a peak in account value during the test.","ATR 14":"Average True Range over 14 bars: the typical bar size, used to scale stops and costs.","Regime":"A label for current market behaviour, such as trending or ranging.","Holdout net R":"Result on data kept hidden during design and used once at the end.","ATR":"Average True Range: the typical size of a price bar, used to scale stops and costs.","Holdout":"Data kept hidden during design and used once at the end to check the idea was not just fitted to the past.","Neighbour test":"Nudges each setting slightly. A real edge survives; a lucky fit collapses.","Profit factor":"Total wins divided by total losses. Above 1 means wins outweigh losses.","Regime":"A label for current market behaviour, such as trending or ranging.","PHT":"Philippine time (UTC+8), the same as Manila.","Shadow account":"A pretend account that follows a strategy with normalized units. No real money.","Provisional":"Passed early checks only; not yet research-qualified."};
+  const term=l=>GLOSS[l]?el("abbr",{title:GLOSS[l],tabindex:"0",class:"term",text:l}):l;
+  function card(title,body,extra,kind){const k=kind||KIND_BY_TITLE[title]||null;return el("section",{class:"card"+(extra?" "+extra:"")},title?el("h3",null,title," ",k?tag(k):null):null,body);}
+  function kv(rows){const d=el("dl",{class:"kv"});rows.forEach(([k,v])=>d.append(el("dt",null,typeof k==="string"&&GLOSS[k]?term(k):k),el("dd",null,v)));return d;}
   function table(head,rows,cls){const t=el("table",{class:cls||""}),th=el("tr");head.forEach(h=>th.append(el("th",{text:h,scope:"col"})));t.append(el("thead",null,th));
     const tb=el("tbody");rows.forEach(r=>{const tr=el("tr");r.forEach(c=>tr.append(el("td",null,c)));tb.append(tr);});t.append(tb);return el("div",{class:"tablewrap",tabindex:"0"},t);}
   function details(title,body,open){const d=el("details",open?{open:true}:null,el("summary",{text:title}),el("div",{class:"dbody"},body));return d;}
@@ -157,6 +163,138 @@ function appMain(){
   }
   function demoEligible(){return ((S.lab&&S.lab.paper)||[]).filter(p=>p.demoEligible);}
   function stageCounts(){const c={};((S.lab&&S.lab.stages)||[]).forEach(s=>{const k=(STAGES[s.state]||[s.state])[0];c[k]=(c[k]||0)+1;});return c;}
+
+
+  // ---- shared research data (one lazy fetch per stream, cached 60 s) --------------------------------------------------------------
+  const STREAMS=[["STEP_INDEX","DERIV_PUBLIC",300,"Step Index · public Deriv · M5"],["STEP_INDEX","DERIV_CTRADER_DEMO",300,"Step Index · native cTrader · M5"],["XAUUSD","BIQUOTE_AGGREGATE",300,"XAUUSD · M5"],["XAUUSD","BIQUOTE_AGGREGATE",900,"XAUUSD · M15"],["US30","BIQUOTE_AGGREGATE",300,"US30 · M5"],["BTCUSD","BIQUOTE_AGGREGATE",300,"BTCUSD · M5"]];
+  const research=(sym,prov,tf,force)=>get("r:"+sym+":"+prov+":"+tf,"/api/research?symbol="+encodeURIComponent(sym)+"&provider="+encodeURIComponent(prov)+"&tf="+tf,force);
+  const fmt=(v,n=2)=>typeof v==="number"&&Number.isFinite(v)?v.toLocaleString("en-US",{minimumFractionDigits:n,maximumFractionDigits:n}):"—";
+  const hm=e=>new Date(e*1000).toLocaleTimeString("en-PH",{timeZone:"Asia/Manila",hour:"2-digit",minute:"2-digit",hour12:false});
+  const pj=r=>{try{return r?JSON.parse(r):null;}catch(e){return null;}};
+  const post=async(url,body)=>{try{const r=await fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});let b={};try{b=await r.json();}catch(e){}return {s:r.status,b};}catch(e){return {s:0,b:{error:"network"}};}};
+  function svg(tag,attrs,label){const e=document.createElementNS("http://www.w3.org/2000/svg",tag);for(const k in attrs)e.setAttribute(k,attrs[k]);if(label!==undefined)e.textContent=label;return e;}
+  // Closed-candle chart: stored bars only, a dashed marker where the stored sequence has a gap (never an invented candle).
+  function drawChart(host,ohlcEl,rows,tf,limit,offset){
+    host.replaceChildren();const end=Math.max(0,rows.length-offset),sl=rows.slice(Math.max(0,end-limit),end);
+    if(!sl.length){host.append(note("No stored closed candles for this stream."));ohlcEl.textContent="";return;}
+    const lo0=Math.min(...sl.map(r=>r.low)),hi0=Math.max(...sl.map(r=>r.high)),pad=Math.max((hi0-lo0)*.08,Math.abs(hi0)*.00001),lo=lo0-pad,hi=hi0+pad,L=14,R=765,T=16,B=300,w=(R-L)/sl.length,y=v=>T+(B-T)*(hi-v)/(hi-lo);
+    const g=svg("svg",{viewBox:"0 0 850 340",role:"img","aria-label":"Stored closed candles for the selected stream, Manila time"});
+    for(let j=0;j<=5;j++){const yy=T+(B-T)*j/5;g.append(svg("line",{x1:L,y1:yy,x2:R,y2:yy,class:"ax"}),svg("text",{x:R+8,y:yy+4,class:"axt"},fmt(hi-(hi-lo)*j/5)));}
+    sl.forEach((r,i)=>{const x=L+w*(i+.5),up=r.close>=r.open;
+      if(i&&r.epoch-sl[i-1].epoch!==tf)g.append(svg("line",{x1:x-w/2,x2:x-w/2,y1:T,y2:B,class:"gapline"}));
+      g.append(svg("line",{x1:x,x2:x,y1:y(r.high),y2:y(r.low),class:up?"cu":"cd"}),svg("rect",{x:x-Math.max(1,w*.3),y:Math.min(y(r.open),y(r.close)),width:Math.max(1,w*.6),height:Math.max(1,Math.abs(y(r.open)-y(r.close))),class:up?"cu f":"cd f"}));
+      if(i===0||i===sl.length-1||i%Math.max(1,Math.ceil(sl.length/5))===0)g.append(svg("text",{x:x,y:B+20,class:"axt","text-anchor":i===0?"start":i===sl.length-1?"end":"middle"},hm(r.epoch)));});
+    const cross=svg("line",{y1:T,y2:B,class:"cross",visibility:"hidden"});g.append(cross);
+    const show=r=>{ohlcEl.textContent=when(r.epoch)+"  ·  O "+fmt(r.open)+"  H "+fmt(r.high)+"  L "+fmt(r.low)+"  C "+fmt(r.close);};show(sl.at(-1));
+    const pt=ev=>{const rc=g.getBoundingClientRect(),px=(ev.clientX-rc.left)/rc.width*850,i=Math.max(0,Math.min(sl.length-1,Math.floor((px-L)/w))),x=L+w*(i+.5);cross.setAttribute("x1",x);cross.setAttribute("x2",x);cross.setAttribute("visibility","visible");show(sl[i]);};
+    g.addEventListener("pointermove",pt);g.addEventListener("pointerdown",pt);g.addEventListener("pointerleave",()=>{cross.setAttribute("visibility","hidden");show(sl.at(-1));});
+    host.append(g);
+  }
+  function pairsEl(rows){return kv(rows.map(r=>[r[0],r[1]]));}
+  function chartPanel(s){
+    const box=el("div"),d=el("details",null,el("summary",null,"Price chart and technical details ",tag("live")),el("div",{class:"dbody"},box));let done=false;
+    d.addEventListener("toggle",async()=>{
+      if(!d.open||done)return;done=true;box.replaceChildren(loading());
+      const r=await research(s.symbol,s.provider,s.tf);box.replaceChildren();
+      if(!r||!r.candles){done=false;box.append(unavailable("Chart data"));if(S.err["r:"+s.symbol+":"+s.provider+":"+s.tf])box.append(note(S.err["r:"+s.symbol+":"+s.provider+":"+s.tf],"warn"));return;}
+      const rows=r.candles,bars=el("select",{"aria-label":"Visible bars"},["30","60","120"].map(v=>el("option",{value:v,text:v+" bars",selected:v==="120"?true:null}))),sl=el("input",{type:"range",min:"0",max:String(Math.max(0,rows.length-30)),value:"0","aria-label":"Scroll back"}),host=el("div",{class:"chart"}),oh=el("p",{class:"note"});
+      const redraw=()=>{sl.max=String(Math.max(0,rows.length-Number(bars.value)));drawChart(host,oh,rows,s.tf,Number(bars.value),Math.min(Number(sl.value),Number(sl.max)));};
+      bars.addEventListener("change",()=>{sl.value="0";redraw();});sl.addEventListener("input",redraw);
+      box.append(el("div",{class:"actions"},bars,el("label",{class:"muted"},"Scroll back ",sl)),host,oh,note("Time axis in Manila. Dashed vertical lines mark gaps in the stored sequence; gaps are never filled with invented candles.","muted"));redraw();
+      const a=r.analysis||{};
+      box.append(details("Technical observations",pairsEl([["Evidence",clean(a.status)],["Contiguous bars",String(a.contiguous??0)],["SMA 8 / 21",fmt(a.ma8)+" / "+fmt(a.ma21)],["ATR 14",fmt(a.atr14)],["20-bar support / resistance",fmt(a.support)+" / "+fmt(a.resistance)],["Alignment",clean(a.alignment)],["Regime",clean(a.regime)]])));
+      const q=r.quality||{};box.append(details("Data quality of the latest stored sample",pairsEl([["Sample bars",String(q.bars??0)],["Contiguous suffix",String(q.contiguous??0)],["Observed gaps",String(q.gaps??0)],["Missing grid intervals (includes sessions)",String(q.missing??0)]])));
+      if(r.crossTimeframe)box.append(details("Cross-timeframe consistency (gold)",table(["Comparable M15","Differences","Missing M5 coverage","Status"],[[String(r.crossTimeframe.matched),String(r.crossTimeframe.mismatch),String(r.crossTimeframe.unmatched),clean(r.crossTimeframe.status)]])));
+      box.append(details("Provider session calendar evidence",(r.calendar||[]).length?table(["UTC date","Opening times","Closing times","Observed"],r.calendar.map(x=>{const p=pj(x.evidence_json);return [x.utc_date,(p&&p.opens||[]).join(", "),(p&&p.closes||[]).join(", "),when(x.observed_at)];})):note("No verified provider schedule received. A missing calendar does not imply a closure.","muted")));
+      box.append(details("Latest closed candles",table(["Closed bar","Open","High","Low","Close"],rows.slice(-15).reverse().map(c=>[when(c.epoch),fmt(c.open),fmt(c.high),fmt(c.low),fmt(c.close)]))));
+    });
+    return d;
+  }
+  // Market news (stored high-impact USD releases): used by Markets.
+  function newsCard(){
+    const H=S.home,up=H&&H.next&&H.next.upcoming;
+    return card("Upcoming high-impact USD releases",!(H&&H.next&&H.next.news)?unavailable("Market news"):el("div",null,note((H.next.news.total)+" events stored, "+H.next.news.withActual+" with an official actual. Consensus is frozen at release time. These move gold, US30 and Bitcoin; they do not apply to Step Index.","muted"),
+      (up||[]).length?table(["Release","Event","Consensus","Previous","Actual"],up.map(e=>[when(e.release_at),e.title,e.forecast_text||"—",e.previous_text||"—",e.actual_text||"—"])):note("No upcoming high-impact release is stored.")),"newscard","live");
+  }
+  // Advisory Q&A (answers only from stored evidence).
+  function advisoryCard(){
+    const q=el("input",{type:"text",maxlength:"300",placeholder:"e.g. Is there an edge in the US30 Monday dip?","aria-label":"Question"}),m=el("select",{"aria-label":"Market"},["ALL","STEP_INDEX","XAUUSD","US30","BTCUSD"].map(v=>el("option",{value:v,text:v==="ALL"?"Any market":clean(v)}))),out=el("div");
+    const ask=async()=>{if(!q.value.trim())return;out.replaceChildren(loading());try{const r=await fetch("/api/advisory/explain?q="+encodeURIComponent(q.value)+"&market="+encodeURIComponent(m.value),{cache:"no-store"});if(!r.ok)throw new Error("HTTP "+r.status);const j=await r.json();
+      out.replaceChildren(...(j.answer||[]).map(t=>el("p",{text:t})),(j.evidence||[]).length?el("p",{class:"muted"},"Evidence: ",(j.evidence||[]).map(e=>e.title+(e.source?" ("+e.source+")":"")).join("; ")):null,(j.caveats||[]).length?el("ul",{class:"plain"},j.caveats.map(c=>el("li",{text:c}))):null,(j.topics||[]).length?el("p",{class:"muted"},"Topics I can explain: "+j.topics.map(t=>t.title).join("; ")):null);}catch(e){out.replaceChildren(unavailable("The advisory answer"));}};
+    q.addEventListener("keydown",e=>{if(e.key==="Enter")ask();});
+    return card("Ask the advisory",el("div",null,note("Answers come only from evidence Quorum has stored. This is research context, not a trade instruction.","muted"),el("div",{class:"actions"},q,m,el("button",{class:"btn",type:"button",text:"Ask",onclick:ask})),out),"","hist");
+  }
+  // Historical-data and trade-list importer (same verified, chunked protocol as /lab).
+  const hexOf=async u=>[...new Uint8Array(await crypto.subtle.digest("SHA-256",u))].map(b=>b.toString(16).padStart(2,"0")).join("");
+  const b64=u=>{let s="";for(let i=0;i<u.length;i+=8192)s+=String.fromCharCode.apply(null,u.subarray(i,i+8192));return btoa(s);};
+  function importerCard(){
+    const kind=el("select",{"aria-label":"File type"},[["CANDLES","Historical candle data"],["TRADES","TradingView trade list"]].map(x=>el("option",{value:x[0],text:x[1]}))),
+      sym=el("select",{"aria-label":"Instrument"},["XAUUSD","US30","BTCUSD","STEP_INDEX"].map(v=>el("option",{value:v,text:clean(v)}))),
+      pv=el("input",{type:"text",placeholder:"Provider label, e.g. MT5_EXPORT","aria-label":"Provider label"}),tf=el("select",{"aria-label":"Timeframe"},["M5","M15"].map(v=>el("option",{value:v,text:v}))),
+      off=el("input",{type:"text",placeholder:"UTC offset of the file clock, in seconds (0 = UTC)","aria-label":"UTC offset seconds"}),pc=el("select",{"aria-label":"Price convention"},["bid","ask","mid","last","unknown"].map(v=>el("option",{value:v,text:v}))),
+      file=el("input",{type:"file",accept:".csv,.txt","aria-label":"File"}),prog=el("progress",{value:"0",max:"1"}),msg=el("p",{class:"note",role:"status"}),list=el("div");
+    const loadFiles=async()=>{const d=await get("files","/api/lab/files",true);list.replaceChildren(d&&d.files&&d.files.length?table(["File","Kind","Market","Provider","Pieces","Status","Reason"],d.files.map(x=>[x.filename,x.kind+(x.fixture?" (FIXTURE)":""),clean(x.symbol),x.provider,x.chunks_received+"/"+x.chunk_count,clean(x.status),x.reason?reasonText(x.reason):"—"])):note("No files uploaded yet."));};
+    const go=el("button",{class:"btn",type:"button",text:"Upload file",onclick:async()=>{
+      const say=t=>{msg.textContent=t;},f=file.files[0];if(!f){say("Choose a file first.");return;}
+      const o=Number(off.value);if(off.value.trim()===""||!Number.isInteger(o)){say("Enter the file clock's UTC offset in seconds (0 for UTC). It is required and never guessed.");return;}
+      if(!pv.value.trim()){say("Enter a provider label.");return;}
+      go.disabled=true;try{
+        const buf=new Uint8Array(await f.arrayBuffer()),CH=150000,count=Math.ceil(buf.length/CH),k=kind.value;
+        const st=await post("/api/lab/file/start",{kind:k,filename:f.name,size:buf.length,sha256:await hexOf(buf),chunkCount:count,symbol:sym.value,provider:pv.value.trim().toUpperCase(),timeframe:k==="CANDLES"?tf.value:undefined,utcOffsetSeconds:o,priceConvention:k==="CANDLES"?pc.value:undefined});
+        if(st.s>=300){say("Refused: "+(st.b.error||st.s));return;}
+        if(st.b.status==="ALREADY_UPLOADED"){say("Already uploaded ("+st.b.state+").");await loadFiles();return;}
+        prog.max=count;prog.value=0;
+        for(let n=0;n<count;n++){const part=buf.subarray(n*CH,Math.min(buf.length,(n+1)*CH));let ok=false,last="";
+          for(let a=0;a<4&&!ok;a++){const r=await post("/api/lab/file/chunk",{fileId:st.b.fileId,n:n,sha256:await hexOf(part),data:b64(part)});ok=r.s<300;last=r.b.error||r.s;if(!ok)await new Promise(res=>setTimeout(res,500*(a+1)));}
+          if(!ok){say("Stopped at piece "+(n+1)+" of "+count+": "+last+". Re-select the same file and upload again; finished pieces are kept.");return;}
+          prog.value=n+1;say("Sent "+(n+1)+" of "+count+" pieces");}
+        const fin=await post("/api/lab/file/finish",{fileId:st.b.fileId});
+        say(fin.s<300?"Uploaded. The runner will verify, parse and qualify it; the result appears in the table below.":"Not finished: "+(fin.b.error||fin.s));await loadFiles();
+      }finally{go.disabled=false;}}});
+    loadFiles();
+    return card("Import historical candles or a TradingView trade list",el("div",null,note("Large files are sent in small verified pieces. The timezone and price convention are required and never guessed. Tick archives are imported by the runner, not uploaded here.","muted"),
+      el("div",{class:"form"},el("label",null,"File type",kind),el("label",null,"Instrument",sym),el("label",null,"Provider label",pv),el("label",null,"Timeframe (candles only)",tf),el("label",null,"UTC offset (seconds)",off),el("label",null,"Price convention (candles only)",pc),el("label",null,"File (.csv or .txt)",file),go,prog,msg),list),"","live");
+  }
+  // Research evidence for one stream (V12 coverage, experiments, registry, lineage, learning, shadow accounts, rules): lazy and per stream.
+  function evidencePanel(kinds){
+    const sel=el("select",{"aria-label":"Research stream"},STREAMS.map((x,i)=>el("option",{value:String(i),text:x[3]}))),out=el("div"),
+      run=async(force)=>{const x=STREAMS[Number(sel.value)];out.replaceChildren(loading());const r=await research(x[0],x[1],x[2],force);out.replaceChildren();
+        if(!r){out.append(unavailable("Research evidence for this stream"));if(S.err["r:"+x[0]+":"+x[1]+":"+x[2]])out.append(note(S.err["r:"+x[0]+":"+x[1]+":"+x[2]],"warn"));return;}
+        const fr=freshness(["r:"+x[0]+":"+x[1]+":"+x[2]]);if(fr)out.append(fr);kinds(out,r,x);};
+    sel.addEventListener("change",()=>run(false));run(false);
+    return el("div",null,el("div",{class:"actions"},el("label",{class:"muted"},"Stream ",sel),el("button",{class:"btn secondary",type:"button",text:"Reload",onclick:()=>run(true)})),out);
+  }
+  function v12Sections(out,r){
+    const v=r.v12||{},cv=v.coverage||{},rg=v.regime||{},m15=v.m15,latest=(v.jobs||[])[0],vd=latest&&latest.decision_json?pj(latest.decision_json):null;
+    out.append(details("Historical coverage (V12)",el("div",null,kv([["Stored source candles",String(cv.n??0)],["Observed span (days)",fmt(cv.observedSpanDays)],["Earliest stored",when(cv.first)],["Latest stored",when(cv.last)],["History checkpoint",clean(v.history&&v.history.status)]].concat((cv.targets||[]).map(t=>[t.days+"-day target",t.spanReached?"Span reached · coverage unverified":"Not reached"]))),note("A long calendar span does not prove continuous coverage. Targets are 30, 90 and 365 days.","muted")),true));
+    out.append(details("Closed-bar regime",el("div",null,kv([["Regime",clean(rg.regime)],["Volatility",clean(rg.volatility)],["EMA20 / EMA50",fmt(rg.ema20)+" / "+fmt(rg.ema50)],["Hull 21",fmt(rg.hma)],["RSI14 (simple)",fmt(rg.rsi)],["MACD histogram",fmt(rg.hist,4)],["Confirmed M15 direction",m15?(m15.direction===1?"Up":m15.direction===-1?"Down":"Flat"):"Unavailable"]]),note("Same-source completed bars only; no future candles used.","muted"))));
+    out.append(details("Exploratory experiments",el("div",null,(v.jobs||[]).length?table(["Cutoff","State","Hypotheses scored","Phase","Forward start"],v.jobs.map(j=>[when(j.cutoff),clean(j.state),String(j.progress),String(j.phase),when(j.forward_start)])):note("Waiting for 210 contiguous closed bars."),
+      kv([["Latest candidate",(vd&&vd.variant&&vd.variant.id)||"—"],["Historical qualification",vd?(vd.qualified===true?"Qualified for research only":vd.qualified===false?"Rejected":"Pending"):"Pending"],["Holdout net R",fmt(vd&&vd.holdBase&&vd.holdBase.netR)],["Stressed holdout net R",fmt(vd&&vd.holdStress&&vd.holdStress.netR)],["Prospective net R",fmt(vd&&vd.forwardBase&&vd.forwardBase.netR)]]))));
+    out.append(details("Strategy evidence leaderboard",(r.leaderboard||[]).length?table(["Versioned strategy","Windows","Trades","Positive windows","Net R","Stress R","Max stress drawdown","Status"],r.leaderboard.map(x=>[x.id,String(x.windows),String(x.trades),String(x.positiveWindows),fmt(x.netR),fmt(x.stressNetR),fmt(x.maxStressDrawdown*100)+"%",clean(x.status)])):note("No completed evidence yet. No strategy is certified.")));
+    const st=r.statistics||{};out.append(details("Statistical audit",kv([["Status",clean(st.status)],["Completed windows",String(st.n??0)],["Variants in sample",String(st.tested??0)],["Mean net R",fmt(st.mean)],["Descriptive standard error",fmt(st.descriptiveSE)]])));
+  }
+  function researchSections(out,r){
+    out.append(details("Strategy registry · generated rule variants",(r.registry||[]).length?table(["Strategy ID","Family","Fast / slow","Lookback","Stop / target","Regime","Registered"],r.registry.map(x=>{const v=pj(x.definition_json)||{};return [x.strategy_id,v.family,fmt(v.fast,0)+" / "+fmt(v.slow,0),fmt(v.lookback,0),fmt(v.stop)+" / "+fmt(v.target),v.regime,when(x.created_at)];})):note("No variants registered yet."),false));
+    out.append(details("Research supervisor · resumable jobs",(r.jobs||[]).length?table(["Cutoff","State","Tested / total","Updated"],r.jobs.map(j=>[when(j.cutoff),clean(j.state),(pj(j.scores_json)||[]).length+" / "+(pj(j.variants_json)||[]).length,when(j.updated_at)])):note("Waiting for contiguous bars.")));
+    out.append(details("Frozen research lineage",(r.trials||[]).length?table(["Frozen","Forward start","State","Adaptive","Static control"],r.trials.map(t=>{const p=pj(t.plan_json)||{};return [when(t.created_at),when(t.forward_start),clean(t.state),(p.adaptive&&(p.adaptive.variant&&p.adaptive.variant.id||p.adaptive.family))||"None",(p.control&&(p.control.variant&&p.control.variant.id||p.control.family))||"None"];})):note("No frozen trials.")));
+    out.append(details("Discovery notifications",(r.discoveries||[]).length?table(["Time","Event","Evidence"],r.discoveries.map(x=>[when(x.created_at),clean(x.event_type),x.message])):note("No discovery events yet.")));
+    const done=(r.trials||[]).filter(t=>t.state==="COMPLETED");
+    out.append(details("Adaptive vs static control",done.length?table(["Completed","Outcome","Adaptive net R","Control net R","Adaptive drawdown","Control drawdown"],done.map(t=>{const x=pj(t.result_json)||{};return [when(t.completed_at),clean(x.outcome),fmt(x.adaptive&&x.adaptive.netR),fmt(x.control&&x.control.netR),x.adaptive?fmt(x.adaptive.drawdown*100)+"%":"—",x.control?fmt(x.control.drawdown*100)+"%":"—"];})):note("No completed comparison. A single comparison cannot establish a learning edge; nothing is promoted automatically.")));
+  }
+  function shadowSections(out,r){
+    out.append(note("Normalized hypothetical units, not real money, lots or positions.","muted"));
+    out.append(details("Persistent shadow accounts · partial exits",(r.shadow||[]).length?table(["Account","State","Equity units","Closed positions","Open position","Next bar"],r.shadow.map(x=>{const a=pj(x.account_json)||{};return [x.id,clean(x.state),fmt(a.equity),String(a.closed??0),a.position?"OPEN · "+fmt(a.position.remaining,4):"None",when(x.next_epoch)];})):note("Awaiting a genuinely future qualifying trial."),true));
+    const v=r.v12||{};
+    out.append(details("Source-aware risk reservation book",el("div",null,kv([["Realized normalized equity",fmt(v.portfolio&&v.portfolio.realizedEquity)],["Reserved modeled initial loss",fmt(v.portfolio&&v.portfolio.reserved,3)],["Open virtual positions",String((v.portfolio&&v.portfolio.open)??0)]]),(v.book||[]).length?table(["Market","Source","State","Open","Reserve","Equity"],v.book.map(x=>[clean(x.symbol)+" M"+x.tf/60,prov(x.provider),clean(x.state),x.open?"Yes":"No",fmt(x.riskReserve,3),fmt(x.equity)])):note("No active shared-book slot."))));
+    out.append(details("Latest simulated trade evidence",(r.paper||[]).length?table(["Bar","Arm","Direction","Entry","Exit","Net R","Equity","Exit reason"],r.paper.map(p=>{const t=pj(p.evidence_json)||{};return [when(p.epoch),p.arm,t.side===1?"Long":t.side===-1?"Short":"—",fmt(t.entry),fmt(t.exit),fmt(t.netR),fmt(t.equity),clean(t.reason)];})):note("No prospective simulated trades recorded.")));
+  }
+  function rulesSections(out,r){
+    const ru=r.rules||{};
+    if(!ru.available){out.append(note("Real-rule tables are not installed.","warn"));return;}
+    out.append(note("Observational signals only. They come from fixed rules whatever the data quality; they are not data-qualified, not paper tests, and cannot become a champion. A signal is not evidence of profitability.","warn"));
+    out.append(details("Rule state",(ru.state||[]).length?table(["Stream","Rule","Bars","Gaps","Status","Last candle","Last signal"],ru.state.map(x=>[clean(x.symbol)+" M"+x.timeframe_seconds/60+" · "+prov(x.provider),clean(x.rule),String(x.bars),String(x.gap_count),clean(x.status),when(x.last_epoch),when(x.last_signal_epoch)])):note("Not evaluated yet."),true));
+    out.append(details("Recent signals",(ru.signals||[]).length?table(["Candle","Stream","Side","Rule","Entry","Stop","First target","Timed exit"],ru.signals.map(x=>[when(x.epoch),clean(x.symbol)+" M"+x.timeframe_seconds/60,x.side>0?"Buy":"Sell",clean(x.rule),fmt(x.entry),fmt(x.stop),x.tp1>0?fmt(x.tp1):"—",x.exit_epoch?when(x.exit_epoch):"—"])):note("No signal recorded yet.")));
+  }
 
   // ---- tabs -------------------------------------------------------------------------------------------------------------------
   async function renderOverview(root){
@@ -213,7 +351,7 @@ function appMain(){
 
   async function renderMarkets(root,sub){
     root.append(loading());
-    await Promise.all([get("sum","/api/app/summary"),get("lab","/api/lab/overview")]);
+    await Promise.all([get("sum","/api/app/summary"),get("lab","/api/lab/overview"),get("home","/api/home")]);
     root.replaceChildren();
     if(!S.sum){root.append(unavailable("Market data"));return;}
     const fr=freshness(["sum","lab"]);if(fr)root.append(fr);
@@ -229,6 +367,7 @@ function appMain(){
       grid.append(d);
     });
     root.append(grid);
+    root.append(newsCard());
   }
   function sessionBadge(st,now){
     const q=st.map(qualityFor).find(Boolean);if(!st.length)return badge("No stream","grey");
@@ -256,6 +395,7 @@ function appMain(){
     const gd=gaps.length?table(["From","To","Missing","Classification"],gaps.slice(0,40).map(g=>[utc(g.from),utc(g.to),num(g.bars)+" candles",el("span",null,badge(clean(g.class),g.class==="UNEXPLAINED_MISSING"?"amber":"grey")," ",(S.sum.gapClasses||{})[g.class]||""),])):note("No historical gaps recorded.");
     b.append(details("Historical gaps ("+(q?q.gap_total:0)+")",gd));
     b.append(details("Technical details",el("div",null,kv([["Collector status",clean(s.status)],["Last success",when(s.last_success_at)],["Consecutive failures",String(s.failure_count||0)],["Calendar",q?q.calendar:"—"]]),q?raw(JSON.stringify({classes:q.classes,first:q.first,last:q.last,unresolved_total:q.unresolved_total},null,1)):null)));
+    b.append(chartPanel(s));
     if(native)b.append(note("Native cTrader candles are kept separate from the public Deriv feed. 301 of 301 overlapping desktop candles matched, which is scoped evidence, not proof the feeds are identical.","muted"));
     return b;
   }
@@ -279,6 +419,9 @@ function appMain(){
     root.append(card("Recent experiments and robustness checks",exp.length?table(["When","Kind","Outcome","Details"],exp.slice(0,15).map(e=>[when(e.at),clean(e.kind),clean(e.outcome),details("Details",raw(JSON.stringify(e.detail,null,1)||""))])):note("No experiments recorded.")));
     const el2=el("div");
     el2.append(note("Strategies eligible for export are downloaded from Strategy Lab. No strategy is currently demo-eligible unless listed above."));
+    root.append(advisoryCard());
+    root.append(card("Research coverage, regime and experiments (V12)",evidencePanel(v12Sections),"","live"));
+    root.append(card("Research registry, lineage and comparisons",evidencePanel(researchSections),"","hist"));
     root.append(card("Qualified and eligible strategies",de.length?table(["Strategy","Market","State"],de.map(p=>[p.artifact_id.slice(0,12),p.symbol,"Eligible for human review of a supervised demo test; not a trade instruction."])):el2));
   }
 
@@ -315,8 +458,9 @@ function appMain(){
     root.append(card("Rejected history",(L.rejected||[]).length?table(["When","Strategy","Reason"],L.rejected.slice(0,25).map(r=>[when(r.at),r.artifact_id.slice(0,12),el("span",null,reasonText(r.reason)," ",el("code",{text:r.reason}))])):note("Nothing rejected yet.")));
     // control + data import map
     const ctl=el("div",{class:"actions"},el("button",{class:"btn secondary",text:L.paused?"Resume research":"Pause research",onclick:async()=>{await fetch("/api/lab/control",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:L.paused?"resume":"pause"})});S.at.lab=0;route();}}),
-      el("a",{class:"btn secondary",href:"/lab",text:"Dataset and trade-list import (full tool)"}));
-    root.append(card("Research control and data import",el("div",null,ctl,note("Candle-data and TradingView trade-list imports use the existing chunked importer, which stays available at /lab."))));
+      el("a",{class:"btn secondary",href:"/lab",text:"Open the classic /lab page"}));
+    root.append(card("Research control",el("div",null,ctl,note("Pausing stops new research jobs from being leased. It never touches collection or stored evidence.","muted")),"","live"));
+    root.append(importerCard());
     // library of researched ideas from /api/home
     const H=S.home;
     root.append(card("Researched strategy ideas (market advisory)",H?table(["Idea","Market","Status","Verdict"],(H.strategies||[]).map(x=>[x.name,clean(x.market),clean(x.status),x.verdict])):unavailable("Advisory library")));
@@ -381,6 +525,8 @@ function appMain(){
     root.append(sec("security","Security and permissions",kv([["Access","Cloudflare Access sign-in required for this page and every API it calls"],["Orders and trading","Disabled everywhere"],["Research mode","Advisory only"],["Secrets","Credentials, tokens, OAuth codes and account identifiers are never displayed"],["Page policy","No external scripts, frames or forms"]])));
     // acceptance
     root.append(sec("acceptance","Operational acceptance",el("div",null,note("Tracked in the completion ledger (not live measurements).","muted"),el("ul",{class:"plain"},TRACKED.map(t=>el("li",null,el("strong",{text:t[0]+": "}),t[1]))))));
+    root.append(sec("shadow","Shadow accounts and independent virtual risk",evidencePanel(shadowSections)));
+    root.append(sec("rules","Real-rule observations",evidencePanel(rulesSections)));
     // diagnostics
     const diag=el("div",null,el("button",{class:"btn secondary",text:"Load technical diagnostics",onclick:async()=>{diag.replaceChildren(loading());const r=await get("research","/api/research?symbol=STEP_INDEX&provider=DERIV_PUBLIC&tf=300",true);
       if(!r){diag.replaceChildren(unavailable("Diagnostics"));return;}
@@ -446,9 +592,12 @@ const CSS=":root{color-scheme:dark;--bg:#0b1220;--bg2:#0f1a2e;--card:#121c30;--l
 +".form{display:grid;gap:10px;max-width:640px}.form label{display:grid;gap:4px;color:var(--muted)}input,select,textarea{font:inherit;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:7px 9px}textarea{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px}"
 +"pre.raw{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:8px;overflow:auto;max-height:260px;font-size:12px}code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px}.actions{display:flex;gap:12px;flex-wrap:wrap;align-items:center}"
 +"@media(max-width:640px){main{padding:12px 10px 50px}.grid,.grid.wide{grid-template-columns:1fr}dl.kv{grid-template-columns:1fr}dl.kv dt{margin-top:6px}.bar{padding:8px 10px}h2{font-size:18px}}"
++".tag{margin-left:6px;font-size:10px;letter-spacing:.04em;vertical-align:middle}abbr.term{text-decoration:underline dotted;cursor:help}abbr.term:focus{outline:2px solid var(--blue);outline-offset:2px}"
++".chart svg{width:100%;height:auto;display:block;touch-action:pan-y}.chart .ax{stroke:var(--line);stroke-width:1}.chart .axt{fill:var(--muted);font-size:11px}.chart .cu{stroke:var(--green)}.chart .cd{stroke:var(--red)}.chart .cu.f{fill:var(--green)}.chart .cd.f{fill:var(--red)}.chart .gapline{stroke:var(--amber);stroke-dasharray:3 3;opacity:.8}.chart .cross{stroke:var(--muted);stroke-dasharray:2 3}.actions input[type=range]{padding:0}"
++"progress{accent-color:var(--blue);width:220px}ul.plain{margin:6px 0;padding-left:18px}"
 +"@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}";
 
-export const APP_PAGE='<!doctype html><html lang="en" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Quorum AI</title><style>'+CSS+'</style></head><body>'
+export const APP_PAGE='<!doctype html><html lang="en" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><link rel="icon" href="data:,"><title>Quorum AI</title><style>'+CSS+'</style></head><body>'
 +'<a class="skip" href="#main">Skip to content</a><header class="shell"><div class="bar"><div class="brand">Quorum <span>AI</span></div><span id="pill" class="pill grey">Loading</span><span id="updated" class="muted"></span><span class="spacer"></span>'
 +'<button id="refresh" class="btn secondary" type="button">Refresh</button><button id="theme" class="btn secondary" type="button">Light theme</button></div><nav class="tabs" id="nav" aria-label="Sections"></nav></header>'
 +'<main id="main" tabindex="-1"></main><script>('+appMain.toString()+')()</script></body></html>';

@@ -47,3 +47,19 @@ test("page: six tabs, compiles, uses textContent rendering and the CSP-compatibl
 test("every rejection code seen in production has a plain-language explanation",()=>{
   for(const c of ["TOO_FEW_TRAIN_TRADES","TRAIN_NOT_PROFITABLE","TRAIN_PROFIT_FACTOR_LOW","NEIGHBOUR_FRAGILE","NOT_SELECTED_IN_ROUND","HOLDOUT_NOT_POSITIVE","FAILS_TWO_PIP_SPREAD","FAILS_ADVERSE_SLIPPAGE","NOT_BETTER_THAN_RANDOM_ENTRY","NOT_BETTER_THAN_STOP_AWARE_RANDOM_ENTRY","UNRESOLVED_DEFECTS_AND_TAIL_TOO_SHORT","NO_DATA","AWAITING_FRESH_HOLDOUT","INSTRUMENT_METADATA_REQUIRED"])assert.ok(REASONS[c],c);
 });
+
+test("batch 1: consolidated functions are present, lazy, and use the existing protocols", async()=>{
+  const {APP_PAGE}=await import("./app.mjs");
+  for(const needle of ["/api/research?symbol=","/api/advisory/explain?q=","/api/lab/file/start","/api/lab/file/chunk","/api/lab/file/finish","/api/lab/files","crypto.subtle.digest","DERIV_CTRADER_DEMO","chartPanel","evidencePanel","importerCard","advisoryCard","newsCard","shadowSections","rel=\"icon\""])
+    assert.ok(APP_PAGE.includes(needle),"missing "+needle);
+  assert.ok(!/\.innerHTML\s*=|insertAdjacentHTML|document\.write/.test(APP_PAGE),"no HTML injection sinks");
+  // the chart is drawn from stored candles only and marks gaps instead of inventing candles
+  assert.ok(APP_PAGE.includes("gapline"));
+  const sc=APP_PAGE.match(/<script>([\s\S]*)<\/script>/)[1];new Function(sc);
+});
+test("batch 3: classic dashboard no longer hard-codes native collection as DISABLED", async()=>{
+  const w=(await import("node:fs")).readFileSync(new URL("./worker.mjs",import.meta.url),"utf8");
+  assert.ok(!w.includes("['Collection','DISABLED']"));
+  assert.ok(w.includes("Native collection")&&w.includes("ctPaint"));
+  assert.ok(!w.includes("collection stays disabled until"));
+});
