@@ -1598,10 +1598,24 @@ const compactRound=r=>{
     diagnostics:x.interpreter_diagnostics??null,raw:String(r.result_json||"").slice(0,1800)};
 };
 
+const COUNT_TTL=900,COUNT_CAP=5000,COUNT_MEMO=new WeakMap();
+// Stored-candle count for streams that no quality assessment covers (the live native cTrader stream). Bounded to the newest COUNT_CAP rows and cached
+// 15 minutes per isolate, so it never costs a full-table count and at most about COUNT_CAP rows per stream every 15 minutes.
+async function boundedCount(db,s,now){
+  let m=COUNT_MEMO.get(db);if(!m){m=new Map();COUNT_MEMO.set(db,m);}
+  const key=s.symbol+":"+s.provider+":"+s.tf,hit=m.get(key);if(hit&&now-hit.at<COUNT_TTL)return hit.v;
+  let v=null;
+  try{const r=(await db.prepare("SELECT COUNT(*) AS n,MIN(epoch) AS first FROM (SELECT epoch FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? ORDER BY epoch DESC LIMIT ?)").bind(s.symbol,s.provider,s.tf,COUNT_CAP).all()).results?.[0];
+    if(r)v={n:r.n,first:r.first,capped:r.n>=COUNT_CAP,at:now};}catch{v=null;}
+  m.set(key,v);return v;
+}
+const DEAD_NOTES=[[/mintick|instrument metadata/i,"The job needed verified instrument details (tick size) that were not attached. Later rounds report this as a blocked requirement instead of failing.","None for the job itself: it is obsolete. Supplying verified broker instrument details is already listed under pending requirements."]];
+const deadNote=e=>{for(const [re,t,a] of DEAD_NOTES)if(re.test(e||""))return [t,a];return ["The job used up its retries. The error is kept as evidence.","Review the error text. The runner will not retry this job by itself."];};
+
 // One lean read-only summary. A failed query yields null for that section so the page can say "unavailable" instead of guessing.
 async function appData(db,now,budget=null){
   const q=async(sql,...p)=>{try{return (await db.prepare(sql).bind(...p).all()).results??[];}catch{return null;}};
-  const [streams,gateway,jobs,rounds,events,workers,vault,rej]=await Promise.all([
+  const [streams,gateway,jobs,rounds,events,workers,vault,rej,dead]=await Promise.all([
     q("SELECT m.symbol,m.provider,m.timeframe_seconds AS tf,c.status,c.last_candle_epoch,c.last_attempt_at,c.last_success_at,c.failure_count FROM quorum_markets m LEFT JOIN quorum_collectors c ON c.symbol=m.symbol AND c.provider=m.provider AND c.timeframe_seconds=m.timeframe_seconds WHERE m.enabled=1 ORDER BY m.symbol,m.provider,m.timeframe_seconds"),
     q("SELECT provider,status,reason,failures,next_probe_at,updated_at FROM quorum_provider_gateway"),
     q("SELECT kind,status,COUNT(*) AS n FROM lab_jobs GROUP BY kind,status"),
@@ -1609,10 +1623,13 @@ async function appData(db,now,budget=null){
     q("SELECT severity,event_type,COUNT(*) AS n,MAX(created_at) AS last_at FROM quorum_system_events WHERE created_at>? GROUP BY severity,event_type ORDER BY n DESC LIMIT 20",now-86400),
     q("SELECT worker_id,status,heartbeat_at FROM quorum_workers ORDER BY heartbeat_at DESC LIMIT 40"),
     q("SELECT status,updated_at FROM quorum_ct_vault WHERE id=1"),
-    q("SELECT reason,COUNT(*) AS n FROM rl_rejections GROUP BY reason ORDER BY n DESC LIMIT 20")]);
+    q("SELECT reason,COUNT(*) AS n FROM rl_rejections GROUP BY reason ORDER BY n DESC LIMIT 20"),
+    q("SELECT kind,attempts,updated_at,error,params_json FROM lab_jobs WHERE status='DEAD' ORDER BY updated_at DESC LIMIT 10")]);
+  if(streams)await Promise.all(streams.filter(s=>/CTRADER/.test(s.provider)).map(async s=>{s.stored=await boundedCount(db,s,now);}));
   const nextMidnight=(Math.floor(now/86400)+1)*86400;
   return {asOf:now,orders:"DISABLED",streams,gateway,jobs,rounds:rounds?rounds.map(compactRound):null,events,
     workers:workers?workers.map(w=>({id:w.worker_id,status:w.status,age:now-w.heartbeat_at})):null,
+    deadJobs:dead?dead.map(j=>{let p={};try{p=JSON.parse(j.params_json||"{}");}catch{}return {kind:j.kind,attempts:j.attempts,at:j.updated_at,symbol:p.symbol||null,provider:p.provider||null,tf:p.tf||null,error:String(j.error||"").slice(0,200),note:deadNote(j.error)[0],action:deadNote(j.error)[1]};}):null,
     ctrader:vault&&vault[0]?{status:vault[0].status,updatedAt:vault[0].updated_at}:null,rejections:rej,budget,
     next:{dailyResearchRoundAt:nextMidnight,note:"Research rounds are scheduled once per UTC day per dataset; the runner checks for due work every 10 minutes."},
     markets:MARKETS.map(([symbol,label])=>({symbol,label})),gapClasses:GAP_CLASSES,reasons:REASONS};
@@ -1673,7 +1690,7 @@ function appMain(){
   function card(title,body,extra,kind){const k=kind||KIND_BY_TITLE[title]||null;return el("section",{class:"card"+(extra?" "+extra:"")},title?el("h3",null,title," ",k?tag(k):null):null,body);}
   function kv(rows){const d=el("dl",{class:"kv"});rows.forEach(([k,v])=>d.append(el("dt",null,typeof k==="string"&&GLOSS[k]?term(k):k),el("dd",null,v)));return d;}
   function table(head,rows,cls){const t=el("table",{class:cls||""}),th=el("tr");head.forEach(h=>th.append(el("th",{text:h,scope:"col"})));t.append(el("thead",null,th));
-    const tb=el("tbody");rows.forEach(r=>{const tr=el("tr");r.forEach(c=>tr.append(el("td",null,c)));tb.append(tr);});t.append(tb);return el("div",{class:"tablewrap",tabindex:"0"},t);}
+    const tb=el("tbody");rows.forEach(r=>{const tr=el("tr");r.forEach((c,i)=>tr.append(el("td",{"data-label":head[i]||""},c)));tb.append(tr);});t.append(tb);return el("div",{class:"tablewrap"+(cls&&/cards/.test(cls)?" cardwrap":""),tabindex:"0"},t);}
   function details(title,body,open){const d=el("details",open?{open:true}:null,el("summary",{text:title}),el("div",{class:"dbody"},body));return d;}
   function note(text,tone){return el("p",{class:"note "+(tone||"")},text);}
   function raw(text){return el("pre",{class:"raw",text});}
@@ -1696,6 +1713,7 @@ function appMain(){
   // ---- derived facts (real data only) ----------------------------------------------------------------------------------------
   function qualityMap(){const m={};((S.lab&&S.lab.quality)||[]).forEach(q=>{m[q.key]=q.report||{};});return m;}
   function streamsFor(sym){return ((S.sum&&S.sum.streams)||[]).filter(s=>s.symbol===sym);}
+  function assessedAt(s){const q=((S.lab&&S.lab.quality)||[]).find(x=>x.key===s.symbol+":"+s.provider+":"+s.tf);return q&&Number.isFinite(q.bucket)?q.bucket*3600:null;}
   function qualityFor(s){return qualityMap()[s.symbol+":"+s.provider+":"+s.tf]||null;}
   function collectorTone(s,now){
     if(s.status==null)return ["No collector run yet","grey"];
@@ -1867,7 +1885,7 @@ function appMain(){
     const grid=el("div",{class:"grid"});
     // active markets
     const rows=[];S.sum.markets.forEach(m=>streamsFor(m.symbol).forEach(s=>{const [t,tone]=collectorTone(s,now);rows.push([m.label,[prov(s.provider),isNative(s.provider)?badge("native","blue"):null],"M"+s.tf/60,s.last_candle_epoch?ago(now-s.last_candle_epoch):"—",badge(t,tone)]);}));
-    grid.append(card("Active research markets",rows.length?table(["Market","Provider","TF","Last candle","Collector"],rows):note("No enabled markets.")));
+    grid.append(card("Active research markets",rows.length?table(["Market","Provider","TF","Last candle","Collector"],rows,"cards"):note("No enabled markets."),"span2"));
     // research activity
     const rounds=(S.sum.rounds||[]).slice(0,5);
     grid.append(card("Latest research activity",rounds.length?el("ul",{class:"plain"},rounds.map(r=>el("li",null,badge(roundLabel(r)[0],roundLabel(r)[1])," ",clean(r.symbol||"—")+" · "+prov(r.provider)+" · "+ago(now-r.at)))):note("No research rounds recorded yet.")));
@@ -1927,6 +1945,14 @@ function appMain(){
     root.append(grid);
     root.append(newsCard());
   }
+  // Historical failures are evidence, not current health: the runner heartbeat and collectors above say how the system is now.
+  function deadBlock(){
+    const d=S.sum&&S.sum.deadJobs;if(!d)return null;
+    if(!d.length)return note("No job has permanently failed.","muted");
+    return el("div",null,el("h4",{text:"Historical failures (kept as evidence)"}),
+      note("These jobs used up their retries in the past. They do not affect current health, and they are not retried or deleted so the record stays intact.","muted"),
+      table(["When","Job","Dataset","Why it failed","Owner action"],d.map(j=>[when(j.at),clean(j.kind)+" · "+j.attempts+" attempts",clean(j.symbol||"—")+" · "+prov(j.provider)+(j.tf?" · M"+j.tf/60:""),el("span",null,j.note," ",el("code",{text:j.error})),j.action]),"cards"));
+  }
   function sessionBadge(st,now){
     const q=st.map(qualityFor).find(Boolean);if(!st.length)return badge("No stream","grey");
     const newest=Math.max(...st.map(s=>s.last_candle_epoch||0));const age=now-newest;
@@ -1940,12 +1966,16 @@ function appMain(){
     const b=el("div",{class:"stream"+(native?" native":"")});
     b.append(el("div",{class:"streamhead"},el("strong",{text:prov(s.provider)+" · M"+s.tf/60}),native?badge("NATIVE cTrader","blue"):badge("Public / aggregated","grey"),badge(ct,tone)));
     const qual=q?q.qualified_bars:null;
+    const st=s.stored,at=assessedAt(s);
+    const storedTxt=q?num(q.bars):st?(st.capped?num(st.n)+"+ (newest "+num(st.n)+" counted; refreshed every 15 min)":num(st.n)+" (counted "+ago(now-st.at)+")"):"Not available yet";
+    const qualTxt=q?num(qual)+" of "+num(min)+" required":"Assessment pending. The research runner has not assessed this live stream yet. That does not mean data is missing: the stored candles above are real.";
     b.append(kv([["Latest candle",s.last_candle_epoch?utc(s.last_candle_epoch)+" · "+ago(now-s.last_candle_epoch):"—"],
-      ["Stored candles",q?num(q.bars):"Not assessed yet"],
-      ["Qualified candles",q?num(qual)+" of "+num(min)+" required":"Not assessed yet"],
-      ["Qualification",q?el("span",null,badge(clean(q.verdict),q.verdict==="QUALIFIED"?"green":q.verdict==="QUALIFIED_TAIL_ONLY"?"amber":"red")," ",reasonText(q.reason)):"—"],
+      ["Stored candles",storedTxt],
+      ["Qualified candles",qualTxt],
+      ["Last assessed",q?(at?utc(at)+" · "+ago(now-at):"—"):"No assessment yet"],
+      ["Qualification",q?el("span",null,badge(clean(q.verdict),q.verdict==="QUALIFIED"?"green":q.verdict==="QUALIFIED_TAIL_ONLY"?"amber":"red")," ",reasonText(q.reason)):badge("Pending","grey")],
       ["Data freshness",q&&q.age_seconds!=null?"Assessment saw the last candle "+ago(q.age_seconds)+" before it ran":"—"],
-      ["Research eligibility",q&&q.verdict==="QUALIFIED"?"Eligible":q?"Not eligible yet: "+reasonText(q.reason):"Unknown"],
+      ["Research eligibility",q&&q.verdict==="QUALIFIED"?"Eligible":q?"Not eligible yet: "+reasonText(q.reason):"Not eligible until assessed"],
       ["Broker verification","Not verified (no verified broker metadata attached)"]]));
     if(q){const pct=Math.max(0,Math.min(100,Math.round(100*(qual||0)/min)));
       b.append(el("div",{class:"progress",role:"progressbar","aria-valuemin":"0","aria-valuemax":String(min),"aria-valuenow":String(qual||0),"aria-label":"Qualified candles"},el("span",{style:"width:"+pct+"%"})),el("small",{class:"muted",text:pct+"% of the qualification minimum"}));}
@@ -1970,7 +2000,7 @@ function appMain(){
     root.append(card("Strategy stages",kv([["Demo-eligible",de.length?String(de.length):"None"],["Research-qualified",String((sc["Research-qualified"]||0)+(sc["Research-qualified · paper testing"]||0))],["Provisional",String(sc.Provisional||0)],["Rejected",String(sc.Rejected||0)]])));
     const rows=S.sum.rounds.map(r=>{const [l,t]=roundLabel(r);return [when(r.at),r.kind==="DISCOVERY_ROUND"?"Discovery":"Research",clean(r.symbol||"—")+" · "+prov(r.provider),badge(l,t),r.candidates!=null?num(r.candidates):"—",r.neighbours||"—",reasonText(r.reason||r.status),
       details("Diagnostic details",el("div",null,kv([["Original code",String(r.reason||r.status||"—")],["Execution",String(r.execution||"—")],["Candidates screened",r.screened==null?"—":String(r.screened)],["Rejected on training",r.trainRejections?Object.entries(r.trainRejections).map(([k,v])=>k+": "+v).join(", "):"—"],["Data load error",r.loadError||"None"]]),raw(r.raw)))];});
-    root.append(card("Discovery and research rounds",table(["When","Kind","Dataset","Outcome","Candidates tested","Neighbours positive","What it means","Details"],rows)));
+    root.append(card("Discovery and research rounds",table(["When","Kind","Dataset","Outcome","Candidates tested","Neighbours positive","What it means","Details"],rows,"cards")));
     const rj=(S.sum.rejections||[]);
     root.append(card("Why candidates were rejected",rj.length?table(["Count","Plain-language reason","Code"],rj.map(r=>[num(r.n),reasonText(r.reason),el("code",{text:r.reason})])):note("No rejections recorded.")));
     const exp=(S.lab&&S.lab.experiments)||[];
@@ -2070,7 +2100,7 @@ function appMain(){
       note("Provider gateways"),table(["Provider","State","Reason","Failures","Next attempt"],(S.sum.gateway||[]).map(g=>[prov(g.provider),badge(g.status==="CLOSED"?"Healthy":clean(g.status),g.status==="CLOSED"?"green":"amber"),clean(g.reason),String(g.failures),g.next_probe_at>now?when(g.next_probe_at):"Due"]))),true));
     // runner
     const R=S.lab&&S.lab.runner,J=(S.lab&&S.lab.jobs)||{};
-    root.append(sec("runner","Research runner",R?el("div",null,kv([["Heartbeat",R.healthy?badge("Healthy","green"):badge("Not healthy","red")],["Last heartbeat",R.heartbeatAt?when(R.heartbeatAt)+" · "+ago(R.ageSeconds):"Never"],["Research",S.lab.paused?"Paused":"Running"],["Jobs by state",Object.entries(J).map(([k,v])=>clean(k)+": "+v).join(" · ")||"—"]])):unavailable("Runner status")));
+    root.append(sec("runner","Research runner",R?el("div",null,kv([["Heartbeat",R.healthy?badge("Healthy","green"):badge("Not healthy","red")],["Last heartbeat",R.heartbeatAt?when(R.heartbeatAt)+" · "+ago(R.ageSeconds):"Never"],["Research",S.lab.paused?"Paused":"Running"],["Jobs by state",Object.entries(J).map(([k,v])=>clean(k)+": "+v).join(" · ")||"—"]]),deadBlock()):unavailable("Runner status")));
     // db
     const B=S.sum.budget||(S.lab&&S.lab.budget);
     root.append(sec("db","Database and resource usage",B?kv([["Read budget level",clean(B.level)],["Reads today",B.reads!=null?num(B.reads):"—"],["Soft daily budget",B.softBudget!=null?num(B.softBudget):"—"],["Day",B.day!=null?String(B.day):"—"]]):unavailable("Resource usage")));
@@ -2097,14 +2127,17 @@ function appMain(){
   function parseHash(){const p=location.hash.replace(/^#\/?/,"").split("/").filter(Boolean);const t=TABS.some(x=>x[0]===p[0])?p[0]:"overview";return [t,p[1]?decodeURIComponent(p[1]):null];}
   function setRoute(tab,sub,silent){const h="#/"+tab+(sub?"/"+encodeURIComponent(sub):"");if(location.hash!==h){if(silent)history.replaceState(null,"",h);else location.hash=h;}}
   const RENDER={overview:renderOverview,markets:renderMarkets,discovery:renderDiscovery,lab:renderLab,reports:renderReports,system:renderSystem};
-  let seq=0;
+  let seq=0,lastTab=null;
   async function route(){
-    const [tab,sub]=parseHash();S.tab=tab;S.sub=sub;const my=++seq;
+    const [tab,sub]=parseHash();const switched=lastTab!==null&&lastTab!==tab,keepY=!switched&&lastTab!==null?window.scrollY:null;lastTab=tab;S.tab=tab;S.sub=sub;const my=++seq;
     TABS.forEach(([id])=>{const a=$("tab-"+id);if(a){if(id===tab)a.setAttribute("aria-current","page");else a.removeAttribute("aria-current");}});
     const root=el("div",{class:"view",id:"view","aria-live":"polite"});
     $("main").replaceChildren(root);document.title="Quorum AI · "+TABS.find(x=>x[0]===tab)[1];
+    if(switched)window.scrollTo(0,0);
     await RENDER[tab](root,sub);
     if(my!==seq)return;
+    if(keepY!==null)window.scrollTo(0,keepY);
+    const act=$("tab-"+tab);if(act&&act.scrollIntoView)act.scrollIntoView({block:"nearest",inline:"center"});
     $("updated").textContent=S.sum?"Data as of "+when(S.sum.asOf):"";
     const ov=S.sum?overall():null;const pill=$("pill");pill.textContent=ov?ov.label:"Loading";pill.className="pill "+(ov?ov.level:"grey");
     if(sub){const t=$("sys-"+sub)||document.getElementById("sys-"+sub);if(t&&t.scrollIntoView)t.scrollIntoView({block:"start"});}
@@ -2112,7 +2145,7 @@ function appMain(){
   function init(){
     const nav=$("nav");TABS.forEach(([id,label])=>nav.append(el("a",{id:"tab-"+id,href:"#/"+id,text:label})));
     let theme=null;try{theme=localStorage.getItem("quorum-theme");}catch(e){}
-    const set=t=>{document.documentElement.setAttribute("data-theme",t);try{localStorage.setItem("quorum-theme",t);}catch(e){}$("theme").textContent=t==="dark"?"Light theme":"Dark theme";};
+    const set=t=>{document.documentElement.setAttribute("data-theme",t);try{localStorage.setItem("quorum-theme",t);}catch(e){}$("theme").textContent=t==="dark"?"Light":"Dark";$("theme").setAttribute("aria-label",t==="dark"?"Switch to light theme":"Switch to dark theme");};
     set(theme||(window.matchMedia&&window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark"));
     $("theme").addEventListener("click",()=>set(document.documentElement.getAttribute("data-theme")==="dark"?"light":"dark"));
     $("refresh").addEventListener("click",()=>{["sum","lab","files","daily","home","ct"].forEach(k=>{S.at[k]=0;});route();});
@@ -2136,7 +2169,7 @@ const CSS=":root{color-scheme:dark;--bg:#0b1220;--bg2:#0f1a2e;--card:#121c30;--l
 +"main{max-width:1280px;margin:0 auto;padding:18px 16px 60px}h2{font-size:20px;margin:2px 0 8px;font-weight:600}h3{font-size:14px;margin:0 0 10px;font-weight:600}"
 +".pill{padding:3px 10px;border-radius:999px;font-size:12px;font-weight:600;border:1px solid var(--line)}.pill.green{background:var(--greenSoft);color:var(--green)}.pill.amber{background:var(--amberSoft);color:var(--amber)}.pill.red{background:var(--redSoft);color:var(--red)}.pill.grey{background:var(--greySoft);color:var(--muted)}"
 +".btn,button.link{font:inherit;cursor:pointer}.btn{background:var(--blue);color:#fff;border:0;border-radius:6px;padding:7px 12px;font-weight:550;text-decoration:none;display:inline-block}.btn.secondary{background:var(--greySoft);color:var(--text);border:1px solid var(--line)}.btn:disabled{opacity:.5;cursor:not-allowed}button.link{background:none;border:0;color:var(--blue);padding:0;text-decoration:underline}"
-+".grid{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(330px,1fr))}.grid.wide{grid-template-columns:repeat(auto-fit,minmax(420px,1fr))}"
++".grid{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(330px,1fr))}.grid.wide{grid-template-columns:repeat(auto-fit,minmax(420px,1fr))}.grid{align-items:start}@media(min-width:1000px){.card.span2{grid-column:span 2}}"
 +".card,details.market,details.sec{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin:0 0 14px}.grid .card,.grid details.market{margin:0}"
 +".hero{border:1px solid var(--line);border-left-width:5px;border-radius:10px;padding:16px;margin-bottom:14px;display:flex;gap:20px;flex-wrap:wrap;justify-content:space-between;background:var(--card)}.hero.green{border-left-color:var(--green)}.hero.amber{border-left-color:var(--amber)}.hero.red{border-left-color:var(--red)}.hero.grey{border-left-color:var(--muted)}"
 +".eyebrow{text-transform:uppercase;letter-spacing:.8px;font-size:11px;color:var(--muted)}ul.plain{margin:6px 0 0;padding-left:18px}ul.plain li{margin:3px 0}ol.steps{padding-left:20px}"
@@ -2153,13 +2186,19 @@ const CSS=":root{color-scheme:dark;--bg:#0b1220;--bg2:#0f1a2e;--card:#121c30;--l
 +".tag{margin-left:6px;font-size:10px;letter-spacing:.04em;vertical-align:middle}abbr.term{text-decoration:underline dotted;cursor:help}abbr.term:focus{outline:2px solid var(--blue);outline-offset:2px}"
 +".chart svg{width:100%;height:auto;display:block;touch-action:pan-y}.chart .ax{stroke:var(--line);stroke-width:1}.chart .axt{fill:var(--muted);font-size:11px}.chart .cu{stroke:var(--green)}.chart .cd{stroke:var(--red)}.chart .cu.f{fill:var(--green)}.chart .cd.f{fill:var(--red)}.chart .gapline{stroke:var(--amber);stroke-dasharray:3 3;opacity:.8}.chart .cross{stroke:var(--muted);stroke-dasharray:2 3}.actions input[type=range]{padding:0}"
 +"progress{accent-color:var(--blue);width:220px}ul.plain{margin:6px 0;padding-left:18px}"
-+".grid>*,.card{min-width:0}main{overflow-x:clip}"
++".grid>*,.card{min-width:0}main{overflow-x:clip}h4{margin:14px 0 4px;font-size:14px}"
++"nav.tabs a[aria-current=page]{color:var(--text);border-bottom-color:var(--blue);font-weight:650}nav.tabs{scrollbar-width:thin}"
++"@media(max-width:640px){.bar{gap:8px;padding:8px 10px}#updated{display:none}.bar .btn{padding:7px 10px}.brand{font-size:15px}.btn,button.link,input,select,textarea{min-height:44px}nav.tabs a{padding:13px 14px;min-height:44px}summary{min-height:44px;padding:6px 0}.chart svg{touch-action:pan-y}"
++"}"
++"@media(max-width:900px){.cardwrap{overflow:visible}.cardwrap table,.cardwrap tbody,.cardwrap tr,.cardwrap td{display:block;width:100%}.cardwrap thead{position:absolute;left:-9999px}"
++".cardwrap tr{border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin:0 0 10px;background:var(--bg)}.cardwrap td{border:0;padding:3px 0;display:grid;grid-template-columns:38% 1fr;gap:8px}"
++".cardwrap td::before{content:attr(data-label);color:var(--muted);font-size:12px}.cardwrap td:empty{display:none}}"
 +":root:not([data-theme=light]) .btn:not(.secondary){color:#0b1220}:root:not([data-theme=light]) .badge.blue{color:#9dbcff}:root[data-theme=light] .badge.green,:root[data-theme=light] .pill.green{color:#0d6a49}:root[data-theme=light] .badge.amber,:root[data-theme=light] .pill.amber{color:#6f4a00}"
 +"@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}";
 
 const APP_PAGE='<!doctype html><html lang="en" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><link rel="icon" href="data:,"><title>Quorum AI</title><style>'+CSS+'</style></head><body>'
 +'<a class="skip" href="#main">Skip to content</a><header class="shell"><div class="bar"><div class="brand">Quorum <span>AI</span></div><span id="pill" class="pill grey">Loading</span><span id="updated" class="muted"></span><span class="spacer"></span>'
-+'<button id="refresh" class="btn secondary" type="button">Refresh</button><button id="theme" class="btn secondary" type="button">Light theme</button></div><nav class="tabs" id="nav" aria-label="Sections"></nav></header>'
++'<button id="refresh" class="btn secondary" type="button">Refresh</button><button id="theme" class="btn secondary" type="button">Light</button></div><nav class="tabs" id="nav" aria-label="Sections"></nav></header>'
 +'<main id="main" tabindex="-1"></main><script>('+appMain.toString()+')()</script></body></html>';
 
 return {appRoute};
