@@ -2087,6 +2087,7 @@ function appMain(){
     if(!S.sum){root.append(unavailable("System data"));return;}
     const fr=freshness(["sum","lab"]);if(fr)root.append(fr);
     const now=Date.now()/1000,sec=(id,title,body,open)=>{const d=el("details",{class:"sec",id:"sys-"+id,open:(sub===id||open)||null},el("summary",{text:title,onclick:()=>{d.dataset.u="1";}}),el("div",{class:"dbody"},body));d.addEventListener("toggle",()=>{if(d.open&&d.dataset.u&&sub!==id)setRoute("system",id,true);});return d;};
+    root.append(sec("legacy","Previous dashboards",el("div",null,el("p",{class:"note",text:"The earlier pages are kept as fallbacks. They read the same data and nothing here depends on them."}),el("ul",{class:"plain"},[["/dashboard/home","Previous home dashboard"],["/dashboard/classic","Classic dashboard: all operational detail, collector and runner health, cTrader connection"],["/advisory","Advisory: questions and plain-language explanations"],["/lab","Strategy lab: uploads, evidence and exports"]].map(x=>el("li",null,el("a",{class:"link",href:x[0],text:x[0]})," ",el("span",{class:"muted",text:x[1]}))))),false));
     // broker connections
     root.append(sec("broker","Broker connections",el("div",null,kv([["Deriv cTrader demo (native)",S.sum.ctrader?badge(S.sum.ctrader.status==="VIEW_ONLY_DEMO_VERIFIED"?"Connected · view-only demo":clean(S.sum.ctrader.status),S.sum.ctrader.status==="VIEW_ONLY_DEMO_VERIFIED"?"green":"amber"):badge("Not connected","grey")],["Deriv public feed","Read-only market data"],["Biquote aggregated feed","Read-only market data"],["Exness","No connection; specifications pending verification"],["Trading","Disabled"]]))));
     // cTrader
@@ -2201,9 +2202,9 @@ const APP_PAGE='<!doctype html><html lang="en" data-theme="dark"><head><meta cha
 +'<button id="refresh" class="btn secondary" type="button">Refresh</button><button id="theme" class="btn secondary" type="button">Light</button></div><nav class="tabs" id="nav" aria-label="Sections"></nav></header>'
 +'<main id="main" tabindex="-1"></main><script>('+appMain.toString()+')()</script></body></html>';
 
-return {appRoute};
+return {appRoute,APP_PAGE};
 })();
-const {appRoute}=AppCore;
+const {appRoute,APP_PAGE}=AppCore;
 
 // Quorum cloud V5: bounded research, frozen forward trials, private dashboard.
 const PAIRS = Object.freeze({
@@ -3156,7 +3157,9 @@ export default {
         return Response.json(await homeData(env.RESEARCH_DB,now,STRATEGIES,adv,{...(await readBudgetLevel(env.RESEARCH_DB,now)),softBudget:READ_BUDGET.daily,day:budgetDay(now)}),{headers});
       } catch {return Response.json({error:"HOME_UNAVAILABLE"},{status:503,headers});}
     }
-    if (path==="/dashboard") return new Response(HOME_PAGE,{headers:{
+    // Default landing page. The unified /app interface becomes the default only when QUORUM_DEFAULT_DASHBOARD=app is set (owner decision);
+    // /dashboard/home always serves the previous home page and /dashboard/classic the classic dashboard as fallbacks.
+    if (path==="/dashboard"||path==="/dashboard/home") return new Response(path==="/dashboard"&&env.QUORUM_DEFAULT_DASHBOARD==="app"?APP_PAGE:HOME_PAGE,{headers:{
       "Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff",
       "Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
     }});
