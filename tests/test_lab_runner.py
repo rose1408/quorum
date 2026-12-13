@@ -239,6 +239,20 @@ class RunnerTests(unittest.TestCase):
         prm, res = json.loads(rows[0]["params_json"]), json.loads(rows[0]["result_json"])
         self.assertEqual((prm["provider"], res["provider"], res["instrument"], res["dataset"]), (NATIVE_PROVIDER, NATIVE_PROVIDER, "STEP_INDEX", f"STEP_INDEX:{NATIVE_PROVIDER}:300"))
         self.assertTrue(prm["static_snapshot"])
+        self.assertNotEqual(res.get("reason"), "NO_DATA")                          # the imported snapshot really loaded and was assessed
+
+    def test_failed_dataset_load_is_reported_not_silent(self):
+        from quorum.data_import import DatasetStore
+        from quorum.lab_runner import NATIVE_PROVIDER, qualify
+        d1, clk, r = make()
+        self.addCleanup(d1.close)
+        cs = walk(8, 50)
+        DatasetStore(d1).put(symbol="STEP_INDEX", provider=NATIVE_PROVIDER, tf=300, candles=cs, report={"raw_sha256": "x"}, source="test", now=1, by="owner")
+        d1.query("DROP TRIGGER lab_chunks_no_update")
+        d1.query("UPDATE lab_dataset_chunks SET payload='AAAA'")
+        _, rep = qualify(d1, "STEP_INDEX", NATIVE_PROVIDER, 300, T0)
+        self.assertTrue(rep["dataset_load_error"])
+        self.assertEqual(rep["qualified_bars"], 0)
 
     def test_minimum_bar_gate_is_exactly_1000_and_is_not_lowered(self):
         for n, expect_round in ((999, False), (1000, True)):

@@ -532,3 +532,11 @@ Levels: Implemented / Automated-test verified / Owner-observed / Production-veri
 | Dataset qualification | Step Index public M5 and M15 QUALIFIED; BTCUSD M5 tail only (1,665 bars); XAUUSD M5 tail only (1,379); US30 not qualified (847); XAUUSD M15 not qualified (459 of 1,000, structurally blocked, see above); native Step Index snapshot 1,418 qualified |
 | Strategy qualification | none: no candidate has passed every requirement. XAUUSD no candidate, US30 data not qualified, BTCUSD failed random-entry comparison, Step Index neighbour-fragile (3 of 5). Premium Fusion scenarios A/B have not yet produced metrics in production |
 | External blockers | Spotware approval and OAuth authorization; Exness spread, commission, margin, sessions and file provenance; a closed demo swap record; PRIMARY or owner evidence for the provider's Friday session end |
+
+## 2026-12-13 — native dataset first evaluation returned NO_DATA (PR #54)
+
+- Finding (production, D1 read-only): the one-shot native DISCOVERY_ROUND (idem_key `native:f731bd86…`, created 2026-12-12 10:44:04Z, DONE, attempts 1) returned `DATA_NOT_QUALIFIED / NO_DATA / 0 qualified bars`. No candles were loaded, so **no holdout was read or consumed**.
+- Verified: all eight `lab_dataset_chunks` payloads are byte-identical to the locally generated payloads; header row, counts, types and the loader's lookup are correct; the same data loads and assesses locally (2,000 bars, QUALIFIED_TAIL_ONLY, 1,418 qualified). Cause of the production failure is therefore **not yet determined**: `load_genuine_dataset` swallowed the exception.
+- Fix (verified defect, observability only): a failed dataset load now records `dataset_load_error` (exception type + 160 chars) in the quality report and in the job result instead of an unexplained NO_DATA. Still fails closed; no gate, threshold or holdout rule changed.
+- The native evaluation was re-keyed once (`native:<dataset_id>:r2`) because the first run evaluated nothing. It remains a one-shot per key; it is not repeated fresh validation.
+- Status: engineering fix = merged on green CI; production confirmation = pending next runner cycle; native dataset research evaluation = pending. feed_identity UNVERIFIED, verdict DIFFERENT, execution gate CLOSED are unchanged.
