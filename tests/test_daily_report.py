@@ -22,10 +22,10 @@ class DailyReportTests(unittest.TestCase):
         f = gather(d, T)
         text = render(f)
         self.assertIn("unavailable", text)
-        self.assertIn("OUTSTANDING BLOCKERS", text)
-        self.assertIn("no research round completed", text)
+        self.assertIn("WHAT NEEDS ATTENTION", text)
+        self.assertIn("No full research run completed", text)
         self.assertTrue(any("qualification status unavailable" in b for b in blockers(f)))
-        self.assertIn("orders are disabled", text)
+        self.assertIn("Orders are disabled", text)
 
     def test_queued_once_per_date_and_next_day_gets_new_one(self):
         d = db()
