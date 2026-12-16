@@ -793,7 +793,7 @@ class Interpreter:
         self.entry_id = NA
         self.orders, self.exits, self.exits_seq = [], {}, []
         self.res = Result()
-        self.diag = {"entry_calls": 0, "entry_fills": 0, "exit_calls": 0, "close_calls": 0}   # observability only: never affects trades
+        self.diag = {"entry_calls": 0, "entry_fills": 0, "exit_calls": 0, "close_calls": 0, "zero_qty_exit_bars": 0}   # observability only: never affects trades
         self.input_names = {}
         self.ops = 0
         self.consts_own = {}
@@ -1530,7 +1530,10 @@ class Interpreter:
             if want < self.entry_qty - 1e-12 and not _num(self.instrument.get("qty_step")):
                 raise PineUnsupported("a partial exit needs the instrument's quantity step (qty_step); TradingView rounds the "
                                       "quantity and the rounding cannot be guessed")
-            q = min(self._round_qty(want), avail)
+            rq = self._round_qty(want)
+            q = min(rq, avail)
+            if want > 1e-12 and rq <= 0:
+                self.diag["zero_qty_exit_bars"] += 1     # observability only: this exit order cannot fill at the supplied quantity step
             reserved[x["id"]] = q
             avail = round(avail - q, 12)
         events = []   # (segment, distance along segment, creation order, kind, order)

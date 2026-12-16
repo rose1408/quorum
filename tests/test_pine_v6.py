@@ -301,3 +301,35 @@ class WarmupSeeding(unittest.TestCase):
                 self.assertAlmostEqual(g, want, places=9)
         self.assertIsNone(self.val("ta.rsi", self.N - 1))
         self.assertIsNotNone(self.val("ta.rsi", self.N))
+
+
+class ZeroQuantityPartialExit(unittest.TestCase):
+    """A partial exit whose quantity floors to zero at the supplied step can never fill. The position then stays open with no error, so the
+    interpreter counts these bars in its diagnostics (observability only; trades are unchanged)."""
+    SRC = '//@version=6\nstrategy("t", overlay=true, default_qty_type=strategy.fixed, default_qty_value=0.01)\n' + '''if bar_index == 2
+    strategy.entry("L", strategy.long)
+strategy.exit("TP1", "L", qty_percent=75, limit=105, stop=95)
+strategy.exit("RUN", "L", stop=95)
+'''
+
+    def _cs(self):
+        cs = bars()
+        cs[6] = C(ts=cs[6].ts, open=100, high=106, low=99, close=105)
+        return cs
+
+    def _run(self, step):
+        from quorum.pine import Interpreter
+        prog, info = parse(self.SRC)
+        it = Interpreter(prog, info, self._cs(), 900, instrument={"mintick": 0.01, "qty_step": step})
+        return it, it.run()
+
+    def test_unfillable_partial_exit_is_counted_and_trades_unchanged(self):
+        it, res = self._run(0.01)
+        self.assertGreater(it.diag["zero_qty_exit_bars"], 0)
+        self.assertEqual(it.diag["entry_fills"], 1)
+        self.assertEqual([t for t in res.trades], [])             # same outcome as before: position never closes at this step
+
+    def test_finer_step_fills_and_counter_stays_zero(self):
+        it, res = self._run(0.0001)
+        self.assertEqual(it.diag["zero_qty_exit_bars"], 0)
+        self.assertTrue(res.trades)

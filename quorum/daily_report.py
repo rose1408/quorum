@@ -17,6 +17,7 @@ KIND = "DAILY_RESEARCH_REPORT"
 PHT = datetime.timezone(datetime.timedelta(hours=8))
 MIN_BARS = 1000
 STALE_HEARTBEAT = 900            # same rule as the dashboard
+OLD_RECORD_SECONDS = 48 * 3600  # a worker record silent for longer is history, not a current outage
 STALE_CANDLE = 3 * 3600          # a 5-minute collector older than this is reported as stale
 
 
@@ -184,7 +185,13 @@ def render(f):
     bl = blockers(f)
     lines, ready, waiting = _stream_lines(f)
     collectors = [w for w in f["workers"] if "collector" in w["id"]]
-    bad = [w for w in collectors if w["status"] not in ("ONLINE", "RUNNING") or w["age"] > STALE_HEARTBEAT]
+    # A collector is a current problem only if it reported recently (within 48 h) and is stale, failed or stopped. A record that has not
+    # reported for longer than that is old history (for example a replaced collector): it stays in the database as failure evidence and is
+    # listed once as "old record", never as an active outage. A varying working status (cooldown, variant phase) is not a failure.
+    recent = [w for w in collectors if w["age"] <= OLD_RECORD_SECONDS]
+    old_records = [w for w in collectors if w["age"] > OLD_RECORD_SECONDS and str(w["status"]).startswith(("FAILED", "STOPPED"))]
+    bad = [w for w in recent if str(w["status"]).startswith(("FAILED", "STOPPED")) or w["age"] > STALE_HEARTBEAT]
+    collectors = recent
     runner = [w for w in f["workers"] if w["id"] == "lab-runner"]
     runner_ok = bool(runner) and runner[0]["status"] != "STOPPED" and runner[0]["age"] <= STALE_HEARTBEAT
     passed = [e for e in f["experiments"] if str(e["outcome"]).upper() in ("PASSED", "SURVIVED", "PASSED_RESEARCH_GATES")]
@@ -237,6 +244,8 @@ def render(f):
                 L.append(f"- {x}")
     elif not bad:
         L.append("- Nothing. No action needed from you.")
+    if old_records:
+        L.append("- For the record: " + ", ".join(w["id"].replace("-", " ") for w in old_records) + " has not reported for more than 2 days (an old record, kept as history; not a current outage).")
     if bad:
         L.append("- Data collection: " + ", ".join(w["id"].replace("-", " ") for w in bad) + " is not reporting normally.")
     L += ["", "Technical figures (database usage, gap counts, worker details) are on the dashboard if you want them."]
