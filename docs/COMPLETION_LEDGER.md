@@ -684,3 +684,45 @@ Completion levels, kept separate:
 - Dataset qualification: STEP_INDEX public only. XAUUSD tail only; US30, BTCUSD and native Step Index below 1,000.
 - Strategy qualification: none.
 External blockers and owner actions: supply tick size/profile for the XAUUSD strategy; decide on deeper XAUUSD/US30/BTCUSD history import; confirm whether the D1 quota is shared with other applications; merge decision for PR #78. Open recommendations: incremental quality assessment before native cost passes about 10% of budget (about day 50), runner restart on main change, gap watcher, GitHub secret scanning, license choice, stale branch cleanup.
+
+## FINAL COMPLETION AUDIT, 2026-12-16 (evidence read from production D1 about 05:00-05:30Z, 13:00-13:30 Manila)
+
+Trading and automated order placement remain disabled. Nothing below promotes a strategy or reuses a spent holdout.
+
+### Batch 1: operational acceptance
+| Item | Result | Evidence |
+|---|---|---|
+| Scheduled checks Dec 13-15 | All four executed; none had to be redone | Dec 13 12:15Z native cost check, Dec 14 00:45Z Premium Fusion diagnostics, Dec 15 00:30Z reopening, Dec 15 03:00Z audit (results in earlier sections of this ledger) |
+| Collectors | github-deriv ONLINE, github-news ONLINE, cloud-market-collector heartbeats current, cloud-history-backfill HISTORY_TARGET_REACHED | quorum_workers heartbeats within 10 min. worker-news-collector shows FAILED_HTTP_429 from about Dec 10 (stale; the GitHub news collector replaced it, so this is a stale record, not an outage). USTEC and DE30 stopped by design |
+| Native cTrader dataset | NOT_QUALIFIED: 909 qualified of 2,799 stored, 2 unresolved gaps; collector healthy, +288 bars/day | lab_quality_reports bucket 499275 |
+| Native vs public separation | Separate dataset keys; native not used by any daily discovery round | only discovery on native data was the owner snapshot (3 rounds, 20 candidates, NEIGHBOUR_FRAGILE 2/5) |
+| Reopening and calendar | Observed one weekend; NY17-v1 left unchanged and not accepted on one weekend | AUDIT_LEDGER 2026-12-12..14 section |
+| Runner reliability | WORKING AS DESIGNED, BUT RATE-LIMITED BY ITS OWN BUDGET: lab-runner reports PAUSED_BUDGET most of each UTC day | lab_jobs.DAILY_ROW_BUDGET is 1,000,000 rows/day; github-lab-runner used about 1.01M on Dec 15 and 0.81M reads by about 05:00Z on Dec 16; pending DATA_QUALITY/ALERT_CHECK jobs wait until 00:00Z. See defect list |
+| D1 consumption | Quorum total reads Dec 11-15: 2.18M, 1.85M, 2.59M, 2.86M, 2.11M (about 37-57% of the 5M free allowance, shared by the whole account) | quorum_read_budget. Native assessment adds an estimated 49k rows/day now, 10% of the soft budget at about day 51, 25% at about day 138 (estimate from stored bar count, not a measured delta) |
+| Daily email | One DELIVERED row per UTC day, distinct dedupe keys, 9 outbox rows total, none duplicated or failed | lab_outbox. Plain-language layout (PR #78) merged Dec 16; first use expected on the next report |
+| Premium Fusion A/B diagnostics | NOT AVAILABLE: no interpreter diagnostics exist because neither scenario has run | M5 (Exness Pro Research): INSTRUMENT_METADATA_REQUIRED, blocked until the owner records tick size; M15: DATA_NOT_QUALIFIED, 661 of 1,000 qualified. Zero-trade cause cannot be traced without a run. No interpreter defect confirmed |
+| Security and holdout protections | Holdouts intact: rl_holdouts has 2 spent rows (BTCUSD, Step Index public), append-only; qualification threshold 1,000; Access enforced; branch protection with six required checks | no weakening in PRs #70-#79 |
+
+### Batch 2: strategy discovery (step-discovery-v1 and smc-sr-v1 combined; cumulative from first round)
+| Market | Stored / qualified (M5) | Candidates tested | Passed training screen | Passed holdout | Stress / robustness | Most promising | Main rejection reasons | Demo eligible | Next activity |
+|---|---|---|---|---|---|---|---|---|---|
+| XAUUSD | 3,478 / 1,984 (tail only; M15 1,264 / 661) | 84 (60 step + 24 SMC) | 1 (step), 0 (SMC) | 0 holdout looks | not reached | none; best neighbour agreement 3/5 | too few train trades (most), train not profitable | NO | next daily round after runner budget resets (00:00Z) |
+| US30 | 3,478 / 604 | 0 (data not qualified) | n/a | n/a | n/a | none | DATA_NOT_QUALIFIED (needs 1,000) | NO | same |
+| BTCUSD | 3,951 / 814 | 60 (SMC family blocked on data) | 3 | 1 look, rejected | holdout net +2.95%, PF 1.43, neighbours 4/5, but p=0.47 (random entry) and 0.55 (stop-aware): not distinguishable from chance | one trend-style candidate, only exploratory | NOT_BETTER_THAN_RANDOM_ENTRY | NO | same |
+| Step Index (public) | 5,763 / 5,763 | 60 step-family (cap reached; FAMILY_EXHAUSTED) | 12 (counts repeat across rounds) | 1 look, rejected | holdout net negative; fails 2-pip spread and adverse-slippage stress; random-entry p about 0.80 | none | NEIGHBOUR_FRAGILE, HOLDOUT_NOT_POSITIVE | NO (execution assumptions provisional) | no new candidates until the family is extended or a fresh holdout accrues |
+| Step Index (native cTrader) | 2,799 / 909 | 20 on the owner snapshot only | 1 | 0 | n/a | none | NEIGHBOUR_FRAGILE 2/5 | NO | waits for 1,000 qualified |
+Premium Fusion: Quorum has discovered NO improvement to the uploaded strategy, because no baseline or scenario has been evaluated (blocked as above). Experiment counts: 224 training records, 2 holdout records, 224 rejections.
+
+### Batch 3: roadmap classification (summary; detail in the earlier tables of this ledger)
+Completed and verified: Access-protected Worker, D1, trading disabled; unified dashboard accepted and frozen; qualification (gap, duplicate, OHLC, staleness) and defect preservation; separate native and public datasets; native cTrader collection and read-back; Step Index cTrader parity (candles 1,152/1,152, signals 859/859); daily report once per UTC day (9 delivered); branch protection and six required checks; discovery holdout one-use and multiple-testing control (2 spent holdouts preserved); SMC/S-R family live in production (rounds ran Dec 13-16).
+Implemented, awaiting operational evidence: runner restart and crash recovery, leases and fencing under failure, quota recovery path (budget pause and resume works daily, deliberate failure injection not done), paper engine (0 watches, needs a qualified candidate), Friday close and calendar acceptance (one weekend seen), plain-language report first delivery.
+Ongoing autonomous research: daily discovery rounds on XAUUSD, US30, BTCUSD, Step Index; v12 variant workers; native assessment hourly.
+External dependency: more clean history for XAUUSD M15, US30, BTCUSD (data accrues daily; gaps reset it); Exness account evidence (spread, commission, margin, sessions, provenance); Deriv swap record; Biquote gaps; TradingView trade list for Premium Fusion parity.
+Confirmed implementation defect: none in strategy, qualification or security logic. Operational: runner daily budget (1M rows) is exhausted by about 03-05Z each day, delaying qualification refresh and discovery until 00:00Z. Cosmetic: stale worker-news-collector row is shown as "Needs a look" in every daily report.
+Owner action required: record tick size and profile for the Premium Fusion XAUUSD M5 strategy; decide the runner budget (see below); decide on a deeper-history import for XAUUSD, US30, BTCUSD; Exness and Step Index verification items; license choice and GitHub secret scanning.
+
+### Batch 4: defects
+No independently achievable defect was fixed in this audit. The runner budget is a safety limit that protects the shared free allowance (Quorum used 1.9-2.9M of 5M/day); raising it, or the larger fix of assessing quality incrementally, changes qualification code or a safety limit and is left to the owner. The stale news-collector record is a status row; clearing it is a data edit, not a code defect.
+
+### Batch 5: readiness decision
+Application readiness: READY TO RUN UNATTENDED as a research application, with one known operating limit: the runner pauses on its own budget most days, so qualification and discovery refresh once per day, not hourly. It collects data, qualifies it, tests candidates under the full gates, reports daily and keeps trading disabled. It still needs the owner for the items above. Strategy profitability: NOT ESTABLISHED. Demo eligibility: NONE.
