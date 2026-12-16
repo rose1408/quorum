@@ -693,7 +693,7 @@ Trading and automated order placement remain disabled. Nothing below promotes a 
 | Item | Result | Evidence |
 |---|---|---|
 | Scheduled checks Dec 13-15 | All four executed; none had to be redone | Dec 13 12:15Z native cost check, Dec 14 00:45Z Premium Fusion diagnostics, Dec 15 00:30Z reopening, Dec 15 03:00Z audit (results in earlier sections of this ledger) |
-| Collectors | github-deriv ONLINE, github-news ONLINE, cloud-market-collector heartbeats current, cloud-history-backfill HISTORY_TARGET_REACHED | quorum_workers heartbeats within 10 min. worker-news-collector shows FAILED_HTTP_429 from about Dec 10 (stale; the GitHub news collector replaced it, so this is a stale record, not an outage). USTEC and DE30 stopped by design |
+| Collectors | github-deriv ONLINE, github-news ONLINE, cloud-market-collector heartbeats current, cloud-history-backfill HISTORY_TARGET_REACHED | quorum_workers heartbeats within 10 min. worker-news-collector shows FAILED_HTTP_429 since about Dec 9 (stale; the GitHub news collector replaced it, so this is a stale record, not an outage). USTEC and DE30 stopped by design |
 | Native cTrader dataset | NOT_QUALIFIED: 909 qualified of 2,799 stored, 2 unresolved gaps; collector healthy, +288 bars/day | lab_quality_reports bucket 499275 |
 | Native vs public separation | Separate dataset keys; native not used by any daily discovery round | only discovery on native data was the owner snapshot (3 rounds, 20 candidates, NEIGHBOUR_FRAGILE 2/5) |
 | Reopening and calendar | Observed one weekend; NY17-v1 left unchanged and not accepted on one weekend | AUDIT_LEDGER 2026-12-12..14 section |
