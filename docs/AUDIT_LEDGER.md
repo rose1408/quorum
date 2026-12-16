@@ -264,3 +264,11 @@ Demonstrated facts only. Calendar NY17-v1 places the Friday close at 22:00 UTC.
 - DEFECT FOUND IN PRODUCTION: both sensitivity scenarios returned `PineUnsupported: a partial exit needs the instrument's quantity step (qty_step)`, so no scenario metrics were produced. Cause: the strategy's partial exits need a quantity step as well as a tick size. Fix in this PR: both scenarios now carry `qty_step_assumption` 0.01 (the volume step observed on the Exness Standard XAUUSDm account, used for both scenarios as a labelled assumption, not assigned to this strategy) and scoped metadata may carry an optional `qty_step`. Verified offline on the real Premium Fusion v1.05 source: both scenarios run, slippage 0.01 and 0.10 price units. Production confirmation is due at the next cycle.
 - Results: US30 DATA_NOT_QUALIFIED (847 qualified bars); XAUUSD M5 discovery NO_CANDIDATE; BTCUSD REJECTED (random-entry tests); STEP_INDEX REJECTED NEIGHBOUR_FRAGILE (3/5).
 - Premium Fusion XAUUSD M15: 459 qualified bars of 1,062, up from 373 (needs 1,000); XAUUSD M5 has 1,379 qualified bars.
+
+## Weekend and reopening observation, 2026-12-12..14 (recorded 2026-12-16; observation only)
+
+Source: quorum_candles M5, queried 2026-12-16 ~01:00Z. The NY17-v1 calendar was NOT changed and is NOT accepted on this evidence; the Friday close remains unverified by the Friday evidence rule, and one weekend is not enough.
+- XAUUSD (BIQUOTE_AGGREGATE): last bar before the weekend 2026-12-11 21:55Z; first bar after reopening 2026-12-13 23:00Z (inside the expected 22:00-23:00Z window); single gap, 176,700 s.
+- US30 (BIQUOTE_AGGREGATE): last bar 2026-12-11 21:50Z; first bar after reopening 2026-12-13 23:00Z; single gap, 177,000 s.
+- BTCUSD (BIQUOTE_AGGREGATE): continuous across the weekend (no weekend gap). Two 1,200 s gaps (4 missing bars each) on 2026-12-13, starting 05:05Z and 07:10Z, unexplained by evidence; classed by the quality assessor as unresolved.
+- STEP_INDEX (DERIV_PUBLIC): continuous, no gaps in the window.

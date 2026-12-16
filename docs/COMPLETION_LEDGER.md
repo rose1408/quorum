@@ -667,3 +667,20 @@ Owner source material: the three video links gave no transcript to the fetch too
 
 Native assessment D1 cost (12:15Z check, estimate, not a measured rows_read delta): the hourly native assessment loads about one row per stored native bar, 2,045 bars at bucket 499212, so about 49k rows/day (about 1.2% of the 4,000,000 soft budget). Native history grows about 288 bars/day. Projected daily share: 10% at about 16.7k bars (about 51 days), 25% at about 41.7k bars (about 138 days), 36% at the 60,000-bar cap (about 200 days). Not yet a defect; incremental assessment remains the recommended fix before about day 50.
 Separation: the live native feed (DERIV_CTRADER_DEMO) is assessed separately from the public Step Index feed; the only dataset in lab_datasets is the owner-imported native snapshot, and no DISCOVERY_ROUND has run on the live native feed.
+
+## Operational verification and consolidated roadmap audit (2026-12-16 ~01:00Z)
+
+Daily report (item 6): lab_outbox holds 8 DAILY_RESEARCH_REPORT rows, one per UTC day, all DELIVERED, each with a distinct dedupe key; Dec 13, 14, 15 and 16 each have exactly one. No duplicates.
+Qualified bars (M5, latest assessment): XAUUSD 1,952 of 3,446 (QUALIFIED_TAIL_ONLY, 3 unresolved); US30 573 of 3,447 (NOT_QUALIFIED, 5 unresolved); BTCUSD 783 of 3,920 (NOT_QUALIFIED, 3 unresolved); STEP_INDEX public 5,732 of 5,732 (QUALIFIED); STEP_INDEX native cTrader 878 of 2,768 (NOT_QUALIFIED, 2 unresolved).
+Runner and collectors: lab-runner heartbeat was PAUSED_BUDGET at the check (a D1 quota backoff; Quorum's own reads were 478,602 on the day, so the cause is not shown by Quorum's own counters and is unverified); cloud-market-collector was PROVIDER_COOLDOWN; github-deriv collector ONLINE. Reads per UTC day, Dec 11-15: 2.18M, 1.85M, 2.59M, 2.86M, 2.11M.
+Strategy qualification: none. SMC/S-R family (smc-sr-v1) ran Dec 13-16; XAUUSD candidates were rejected for too few trades; US30 and BTCUSD were not qualified.
+
+Completion levels, kept separate:
+- Engineering: unified dashboard, native cTrader assessment target, SMC/S-R family (PR #76), ledger updates; daily plain-language report PR #78 open.
+- Automated regression: python and node suites green at last merge.
+- Production: dashboard default deployed and verified; SMC family reaches the runner on next cycle.
+- Operational acceptance: daily report once per day verified; weekend observation recorded (one weekend only).
+- Broker verification: not complete. Exness Pro Research strategy waits for the owner's tick size; Premium Fusion metadata unverified.
+- Dataset qualification: STEP_INDEX public only. XAUUSD tail only; US30, BTCUSD and native Step Index below 1,000.
+- Strategy qualification: none.
+External blockers and owner actions: supply tick size/profile for the XAUUSD strategy; decide on deeper XAUUSD/US30/BTCUSD history import; confirm whether the D1 quota is shared with other applications; merge decision for PR #78. Open recommendations: incremental quality assessment before native cost passes about 10% of budget (about day 50), runner restart on main change, gap watcher, GitHub secret scanning, license choice, stale branch cleanup.
