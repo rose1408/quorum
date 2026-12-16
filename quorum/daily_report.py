@@ -9,7 +9,7 @@ Schedule: 08:00 Philippine time (UTC+8) is 00:00 UTC, so the report for PHT date
 or after 00:00 UTC of D. The dedupe key is the date, so a restart, a second runner or a retry can never create a second one.
 """
 from __future__ import annotations
-import datetime, json
+import datetime, json, re
 
 from . import lab_outbox
 
@@ -129,46 +129,117 @@ def blockers(f):
     return out
 
 
-def render(f):
-    L = [f"Quorum daily research report - {report_day(f['as_of'])} (due 08:00 Philippine time; generated {_ts(f['as_of'])})",
-         "Independent Quorum research. Advisory and paper only; orders are disabled.", "", "1. MARKET DATA"]
+FEEDS = {"BIQUOTE_AGGREGATE": "broker price feed", "DERIV_PUBLIC": "Deriv public feed", "DERIV_CTRADER_DEMO": "cTrader demo feed", "CTRADER_DERIV_DEMO_NATIVE": "cTrader imported file"}
+MARKET_NAMES = {"XAUUSD": "Gold (XAUUSD)", "US30": "US30 (Dow Jones)", "BTCUSD": "Bitcoin (BTCUSD)", "STEP_INDEX": "Step Index"}
+VERDICTS = {"QUALIFIED": "clean", "QUALIFIED_TAIL_ONLY": "usable, but only the most recent stretch is clean", "NOT_QUALIFIED": "not ready yet"}
+OUTCOMES = {"DATA_NOT_QUALIFIED": "skipped because the price history was not clean enough", "INSTRUMENT_METADATA_REQUIRED": "waiting for account details only you can confirm",
+            "NO_CANDIDATE": "ran, nothing passed the first screen"}
+
+
+REASONS = {"TOO_FEW_TRAIN_TRADES": "they made too few trades in the practice data to judge", "NEIGHBOUR_FRAGILE": "small setting changes broke them",
+           "NOT_BETTER_THAN_RANDOM_ENTRY": "they did no better than random entries"}
+
+
+def _ago(now, t):
+    if not t:
+        return "no data"
+    d = max(0, int(now - t))
+    if d < 90:
+        return "just now"
+    if d < 5400:
+        return f"{d // 60} minutes ago"
+    if d < 172800:
+        return f"{round(d / 3600)} hours ago"
+    return f"{d // 86400} days ago"
+
+
+def _manila(now):
+    return datetime.datetime.fromtimestamp(now, PHT).strftime("%a %d %b %Y, %H:%M") + " Manila time"
+
+
+def _stream_lines(f):
+    out, ready, waiting = [], 0, 0
     for s in f["streams"]:
+        name = MARKET_NAMES.get(s["symbol"], s["symbol"]) + f" - {s['tf'] // 60}-minute chart, {FEEDS.get(s['provider'], s['provider'])}"
         if s["qualified"] is None:
-            L.append(f"- {s['symbol']}: quality status unavailable; newest candle {_ts(s['last_candle'])}")
+            out.append(f"- {name}: status unavailable right now.")
             continue
-        L.append(f"- {s['symbol']} (M{s['tf'] // 60}): newest candle {_ts(s['last_candle'])}; {s['bars']} bars stored, {s['qualified']} qualified; "
-                 f"verdict {s['verdict']}; gaps {s['gaps']}, unresolved {s['unresolved']}" + (f"; reason {s['reason']}" if s["reason"] else ""))
-    for a in f["aggregation"]:
-        L.append(f"- M5-to-native cross-check {a['key']}: {a['identical']} of {a['compared']} comparable bars identical, {a['mismatched']} mismatched, {a['incomplete']} buckets not buildable (not filled)")
-    L += ["", "2. RESEARCH (last 24 h)"]
-    if f["round_outcomes"]:
-        L.append("- research rounds by outcome: " + ", ".join(f"{k} {v}" for k, v in sorted(f["round_outcomes"].items())))
-    else:
-        L.append("- no research round completed (nothing met the data and strategy requirements)")
-    exp = f["experiments"]
-    L.append("- experiments recorded: " + (", ".join(f"{e['kind']}/{e['outcome']} {e['n']}" for e in exp) if exp else "none"))
-    L.append(f"- strategies registered: {f['strategies']}; by latest stage: " + (", ".join(f"{k} {v}" for k, v in sorted(f["stages"].items())) or "none"))
-    L.append("- rejected in the last 24 h: " + (", ".join(f"{r['reason']} {r['n']}" for r in f["rejections_24h"]) or "none") + f" (all-time rejections: {f['rejections_total']})")
-    d, e = f["discovery"], f["step_index_evidence"]
-    L.append(f"- Step Index original discovery: {d['candidates_tested']} candidates tested so far, {d['holdout_looks']} holdout looks; execution assumptions "
-             + ("PROVISIONAL (owner-screenshot specification recorded; account-specific verification outstanding, so no discovery or demo alert can be sent)" if e.get("UNVERIFIED") and not e.get("VERIFIED")
-                else "see evidence table" if e else "NOT RECORDED"))
-    L += ["", "3. PROSPECTIVE PAPER TESTING",
-          "- watches: " + (", ".join(f"{k} {v}" for k, v in sorted(f["paper_watches"].items())) or "none") + f"; paper trades recorded: {f['paper_trades']}"]
-    L += ["", "4. INFRASTRUCTURE"]
-    for w in f["workers"]:
-        L.append(f"- {w['id']}: {w['status']}, heartbeat {w['age']} s ago")
-    if not f["workers"]:
-        L.append("- no worker heartbeats available")
-    L.append(f"- collector errors in the last 24 h: {f['collection_errors_24h']}")
-    d = f["d1_today"]
-    L.append("- D1 rows counted by Quorum today (UTC, so far): " + (", ".join(f"{k} read {v['read']} / written {v['written']}" for k, v in sorted(d.items())) or "none recorded")
-             + ("; yesterday read " + str(f["d1_yesterday"]["read"]) + " / written " + str(f["d1_yesterday"]["written"]) if f["d1_yesterday"] else ""))
-    L.append("- This counts only Quorum's own usage. The D1 free allowance is shared by the whole account and other applications also consume it; Quorum cannot reserve capacity.")
-    L.append("- notifications in the last 24 h: " + (", ".join(f"{o['kind']}/{o['status']} {o['n']}" for o in f["outbox_24h"]) or "none"))
+        fresh = _ago(f["as_of"], s["last_candle"])
+        stale = s["last_candle"] is not None and f["as_of"] - s["last_candle"] > STALE_CANDLE
+        if s["qualified"] >= MIN_BARS:
+            ready += 1
+            state = f"Enough clean price history ({s['qualified']:,} bars)."
+        else:
+            waiting += 1
+            state = f"Still building clean history: {s['qualified']:,} of {MIN_BARS:,} bars needed ({min(100, s['qualified'] * 100 // MIN_BARS)}%)."
+        note = f" Latest price {fresh}." + (" This looks stalled." if stale else "")
+        gaps = s["unresolved"]
+        extra = f" {gaps} unexplained gap{'s' if gaps != 1 else ''} in the data." if gaps else ""
+        out.append(f"- {name}: {state}{note}{extra}")
+    return out, ready, waiting
+
+
+def render(f):
+    now = f["as_of"]
     bl = blockers(f)
-    L += ["", "5. OUTSTANDING BLOCKERS"] + ([f"- {x}" for x in bl] if bl else ["- none recorded by the checks above"])
-    L += ["", "Discovery alerts are sent separately and only when every supervised demo-eligibility gate is met. Most days nothing qualifies; that is the filters working."]
+    lines, ready, waiting = _stream_lines(f)
+    collectors = [w for w in f["workers"] if "collector" in w["id"]]
+    bad = [w for w in collectors if w["status"] not in ("ONLINE", "RUNNING") or w["age"] > STALE_HEARTBEAT]
+    runner = [w for w in f["workers"] if w["id"] == "lab-runner"]
+    runner_ok = bool(runner) and runner[0]["status"] != "STOPPED" and runner[0]["age"] <= STALE_HEARTBEAT
+    passed = [e for e in f["experiments"] if str(e["outcome"]).upper() in ("PASSED", "SURVIVED", "PASSED_RESEARCH_GATES")]
+    L = [f"Quorum daily report - {_manila(now)}", "Independent Quorum research. Advisory and paper only. Orders are disabled; nothing here is a trading instruction.", ""]
+    L.append("THE SHORT VERSION")
+    if passed:
+        L.append(f"- {len(passed)} idea(s) cleared the research checks in the last 24 hours. That is still exploratory, not a recommendation to trade.")
+    else:
+        L.append("- No strategy is ready to use today. That is normal: most days nothing passes, and that means the safety filters are doing their job.")
+    L.append(f"- Price data: {ready} of {ready + waiting} feeds have enough clean history to research; the rest are still collecting." if lines else "- Price data: status unavailable.")
+    L.append("- The research system is running." if runner_ok else "- The research system needs a look: no recent sign of life from the research runner.")
+    L.append("- Problems with data collection: " + ("none reported in the last 24 hours." if f["collection_errors_24h"] == 0 else f"{f['collection_errors_24h']} reported in the last 24 hours." if f["collection_errors_24h"] else "could not be checked."))
+    L += ["", "YOUR MARKETS"] + (lines or ["- Market status unavailable."])
+    L.append(f"  (Research needs at least {MIN_BARS:,} clean 5-minute bars per market. That is a minimum, not proof that a market is reliable.)")
+    agg = [a for a in f["aggregation"] if a.get("compared")]
+    if agg:
+        ok = sum(1 for a in agg if a["mismatched"] == 0)
+        L.append(f"- Cross-check of our chart building against the broker's own bars: {ok} of {len(agg)} recent checks matched exactly.")
+    L += ["", "WHAT THE RESEARCH DID (last 24 hours)"]
+    if f["round_outcomes"]:
+        for k, v in sorted(f["round_outcomes"].items()):
+            L.append(f"- {v} research run{'s' if v != 1 else ''}: {OUTCOMES.get(k, k.replace('_', ' ').lower())}.")
+    else:
+        L.append("- No full research run completed (nothing met the data and strategy requirements).")
+    tests = sum(e["n"] for e in f["experiments"])
+    L.append(f"- Ideas tested: {tests}." if tests else "- Ideas tested: none.")
+    rej = f["rejections_24h"]
+    if rej:
+        L.append(f"- Ideas rejected: {sum(r['n'] for r in rej)}, mostly because {REASONS.get(rej[0]['reason'], rej[0]['reason'].replace('_', ' ').lower())}.")
+    d = f["discovery"]
+    L.append(f"- All time: {f['rejections_total']} ideas rejected, {f['strategies']} strategies on file, {d['holdout_looks']} final tests on held-back data used.")
+    L += ["", "PAPER TESTING", "- " + ("No paper trades yet; nothing has qualified to be watched." if not f["paper_trades"] and not f["paper_watches"] else
+                                          f"{f['paper_trades']} paper trades recorded; watches: " + (", ".join(f"{k} {v}" for k, v in sorted(f['paper_watches'].items())) or "none") + ".")]
+    L += ["", "SYSTEM HEALTH"]
+    L.append(f"- Research runner: {'running' if runner_ok else 'check needed'}" + (f" (last check {_ago(now, now - runner[0]['age'])})." if runner else "."))
+    L.append(f"- Data collectors: {len(collectors) - len(bad)} of {len(collectors)} working." + (" Needs a look: " + ", ".join(w["id"].replace("-", " ") for w in bad) + "." if bad else "") if collectors else "- Data collectors: status unavailable.")
+    n = f["outbox_24h"]
+    L.append("- Alerts sent in the last 24 hours: " + (", ".join(f"{o['kind'].replace('_', ' ').lower()} ({o['n']})" for o in n) if n else "none."))
+    L += ["", "WHAT NEEDS ATTENTION"]
+    if bl:
+        for x in bl:
+            m = re.match(r"(\w+): (\d+) qualified bars", x)
+            if m:
+                L.append(f"- {MARKET_NAMES.get(m.group(1), m.group(1))}: more clean price history is needed before research can start ({int(m.group(2)):,} of {MIN_BARS:,}). It usually grows as data keeps arriving, but a new gap in the data can set it back.")
+            elif "newest collector candle" in x:
+                L.append(f"- {MARKET_NAMES.get(x.split(':')[0], x.split(':')[0])}: price updates look stalled.")
+            elif x.startswith("report data unavailable"):
+                L.append("- Some report figures could not be read this time: " + x.split(": ", 1)[1] + ".")
+            else:
+                L.append(f"- {x}")
+    elif not bad:
+        L.append("- Nothing. No action needed from you.")
+    if bad:
+        L.append("- Data collection: " + ", ".join(w["id"].replace("-", " ") for w in bad) + " is not reporting normally.")
+    L += ["", "Technical figures (database usage, gap counts, worker details) are on the dashboard if you want them."]
     return "\n".join(L)
 
 
