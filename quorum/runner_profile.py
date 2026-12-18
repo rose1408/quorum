@@ -3,8 +3,8 @@
 Records, per UTC day and category: jobs processed, jobs that did not finish DONE, database calls, rows read and written, candle cache
 hits and misses, and aggregate processing time. Nothing else: no SQL text, no parameters, no candle data, no credentials, no names.
 The category set is fixed (CATEGORIES), so the table has at most about ten rows a day. Counts are held in memory and added to the table
-at the runner's existing 15-minute usage flush and at exit; a tally is cleared only after its write succeeded (a failed write is
-retried at the next flush, a restart starts from zero, so nothing is counted twice). The table is optional: if it cannot be written
+at the runner's existing 15-minute usage flush and at exit; a tally is removed when its write is attempted (a failed or unanswered write is
+never retried: a write whose answer is lost may already have been applied, so a retry could count it twice; diagnostics are at-most-once and may undercount, never overcount; a restart starts from zero). The table is optional: if it cannot be written
 the runner carries on, and the counters never change job order, the daily cap or any gate."""
 KIND_CATEGORY = {
     "DATA_QUALITY": "data_quality",
@@ -27,6 +27,8 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS quorum_runner_profile(
   cache_hits INTEGER NOT NULL DEFAULT 0, cache_misses INTEGER NOT NULL DEFAULT 0, duration_ms INTEGER NOT NULL DEFAULT 0,
   first_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(day, category))"""
 
+MAX_PENDING = 40            # pending (day, category) tallies; the oldest are dropped beyond this, so memory stays bounded when D1 is down for long
+MAX_FAILED_FLUSHES = 3      # after this many consecutive failed flushes the runner stops attempting diagnostic writes until it restarts
 CACHE_STATS = {"hits": 0, "misses": 0}   # incremented by lab_runner.load_candles (single runner process)
 
 
@@ -38,7 +40,9 @@ class RunnerProfile:
     def __init__(self):
         self.pending = {}                       # (day, category) -> {field: n, "first_at": t}
         self.attributed = {"rows_read": 0, "rows_written": 0, "db_calls": 0, "cache_hits": 0, "cache_misses": 0}
-        self._flushed_totals = None             # backend totals at the last successful flush
+        self._flushed_totals = None             # backend totals at the last flush
+        self.failed_flushes = 0
+        self.dropped = 0                        # tallies discarded (failed write, unanswered write, or bound); the sum of undercounts, in tallies
 
     def snapshot(self, backend):
         return (getattr(backend, "reads", 0), getattr(backend, "writes", 0), getattr(backend, "calls", 0),
@@ -57,6 +61,10 @@ class RunnerProfile:
         e = self.pending.setdefault((day, cat), {f: 0 for f in FIELDS} | {"first_at": now})
         for k, v in d.items():
             e[k] += v
+        while len(self.pending) > MAX_PENDING:
+            oldest = min(self.pending, key=lambda k: (k[0], self.pending[k]["first_at"]))
+            del self.pending[oldest]
+            self.dropped += 1
 
     def flush(self, backend, day, now):
         """Add the pending tallies (and the not-in-a-job remainder) to the table. Returns the number of rows written."""
@@ -70,7 +78,13 @@ class RunnerProfile:
         if any(v > 0 for v in rest.values()):
             self._add(day, OVERHEAD, {k: max(0, v) for k, v in rest.items()}, now)
         n = 0
-        for (d, cat), e in list(self.pending.items()):
+        batch, self.pending = list(self.pending.items()), {}      # removed before any write: at-most-once, never counted twice
+        ok, attempted = True, False
+        for (d, cat), e in batch:
+            if self.failed_flushes >= MAX_FAILED_FLUSHES or not ok:
+                self.dropped += 1
+                continue
+            attempted = True
             try:
                 backend.query(
                     "INSERT INTO quorum_runner_profile(day,category,jobs,jobs_not_done,db_calls,rows_read,rows_written,cache_hits,cache_misses,duration_ms,first_at,updated_at) "
@@ -78,10 +92,12 @@ class RunnerProfile:
                     "db_calls=db_calls+excluded.db_calls,rows_read=rows_read+excluded.rows_read,rows_written=rows_written+excluded.rows_written,"
                     "cache_hits=cache_hits+excluded.cache_hits,cache_misses=cache_misses+excluded.cache_misses,duration_ms=duration_ms+excluded.duration_ms,updated_at=excluded.updated_at",
                     [d, cat] + [e[f] for f in FIELDS] + [e["first_at"], now])
+                n += 1
             except Exception:
-                continue                       # keep the tally; retried at the next flush (table missing or D1 refused)
-            del self.pending[(d, cat)]         # cleared only after a successful write: no duplicate counting
-            n += 1
+                ok = False                      # the answer may have been lost after the write was applied: do not retry this tally
+                self.dropped += 1
+        if attempted:
+            self.failed_flushes = 0 if ok else self.failed_flushes + 1
         # Totals are re-read after the writes so this flush's own writes count as overhead of the next period, never as a gap.
         self._flushed_totals = (cur[0], cur[1], cur[2], 0, 0)
         for k in self.attributed:

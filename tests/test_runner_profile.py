@@ -74,20 +74,57 @@ class RunnerProfileTests(unittest.TestCase):
         b.flush_usage(self.clock())
         self.assertEqual(rows(self.d1)["data_quality"]["jobs"], 2)         # one from each process, none repeated
 
-    def test_failed_write_is_kept_and_retried_without_double_counting(self):
+    def test_write_applied_but_answer_lost_is_not_counted_twice(self):
         self.run_kind("DATA_QUALITY", "x")
         real = self.d1.query
-        state = {"fail": True}
-        def flaky(sql, params=()):
-            if state["fail"] and "quorum_runner_profile" in sql and sql.startswith("INSERT"):
+        state = {"lose_answer": True}
+        def lossy(sql, params=()):
+            out = real(sql, params)                                          # the write is applied in D1 ...
+            if state["lose_answer"] and "quorum_runner_profile" in sql and sql.startswith("INSERT"):
+                raise RuntimeError("response lost")                          # ... but the runner never hears back
+            return out
+        self.d1.query = lossy
+        self.r.flush_usage(self.clock())
+        state["lose_answer"] = False
+        for _ in range(3):
+            self.r.flush_usage(self.clock())
+        self.assertEqual(rows(self.d1)["data_quality"]["jobs"], 1)          # exactly once, not twice
+        self.assertGreaterEqual(self.r.profile.dropped, 1)
+
+    def test_write_not_applied_is_dropped_and_never_overcounts(self):
+        self.run_kind("DATA_QUALITY", "x")
+        real = self.d1.query
+        def down(sql, params=()):
+            if "quorum_runner_profile" in sql and sql.startswith("INSERT"):
                 raise RuntimeError("down")
             return real(sql, params)
-        self.d1.query = flaky
+        self.d1.query = down
         self.r.flush_usage(self.clock())
-        state["fail"] = False
+        self.d1.query = real
         self.r.flush_usage(self.clock())
-        self.r.flush_usage(self.clock())
-        self.assertEqual(rows(self.d1)["data_quality"]["jobs"], 1)
+        self.assertNotIn("data_quality", rows(self.d1))                      # an undercount, documented; never an overcount
+
+    def test_prolonged_unavailability_keeps_memory_and_attempts_bounded(self):
+        from quorum.runner_profile import MAX_PENDING, MAX_FAILED_FLUSHES
+        real = self.d1.query
+        attempts = {"n": 0}
+        def down(sql, params=()):
+            if "quorum_runner_profile" in sql and sql.startswith("INSERT"):
+                attempts["n"] += 1
+                raise RuntimeError("table missing")
+            return real(sql, params)
+        self.d1.query = down
+        p = self.r.profile
+        for day in range(400):                                               # 400 different days, each with every category, no flush succeeding
+            for kind in ("DATA_QUALITY", "ALERT_CHECK", "DISCOVERY_ROUND", "RESEARCH_ROUND"):
+                p.record_job("2027-%03d" % day, kind, (0, 0, 0, 0, 0), (5, 1, 2, 0, 0), 0, 1, True, day)
+            self.assertLessEqual(len(p.pending), MAX_PENDING)
+            if day % 20 == 19:
+                p.flush(self.d1, "2027-%03d" % day, day)
+        for _ in range(50):
+            p.flush(self.d1, "2027-399", 400)
+        self.assertLessEqual(attempts["n"], MAX_FAILED_FLUSHES * 2)          # stops trying after repeated failures (each failed flush stops at its first error)
+        self.assertGreater(p.dropped, 0)
 
     def test_stored_data_contains_only_counts_and_category_names(self):
         self.run_kind("DATA_QUALITY", "x")
@@ -100,6 +137,7 @@ class RunnerProfileTests(unittest.TestCase):
     def test_missing_table_never_stops_the_runner_and_cap_logic_is_unchanged(self):
         self.run_kind("DATA_QUALITY", "x")
         self.d1.query("DROP TABLE quorum_runner_profile")
+        self.run_kind("DATA_QUALITY", "z")
         self.r.flush_usage(self.clock())                                    # must not raise
         self.assertEqual(self.run_kind("DATA_QUALITY", "y"), "DONE")
         self.assertEqual(self.r.queue.daily_budget, 1_000_000)

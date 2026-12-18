@@ -20,3 +20,6 @@ What this suggests, not proves:
 - When the cap is reached, queued checks of one day run first after the reset and delay that day's discovery and research rounds (see docs/RUNNER_BUDGET_INVESTIGATION_2026-12-18.md).
 
 Before any change: the new runner counters (table `quorum_runner_profile`) give rows per job category per day, so the share of data-quality checks, alerts, discovery and research can be read directly instead of estimated. The next complete UTC day with those counters is the comparison base. Nothing here changes scheduling.
+
+## Diagnostic write semantics (at-most-once)
+Runner counters are written with additive upserts. A write whose answer is lost may already have been applied, so a failed or unanswered write is never retried: the tally is dropped and counted in `dropped`. Counters can therefore undercount (a lost write, a restart before a flush, a dropped bucket) and never overcount. Pending tallies are limited to 40 (day, category) keys, and after 3 consecutive failed flushes the runner stops attempting diagnostic writes until it restarts (about every 290 minutes), so a missing table or prolonged D1 outage costs at most a handful of calls.
