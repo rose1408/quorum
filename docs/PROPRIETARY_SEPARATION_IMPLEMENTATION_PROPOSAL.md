@@ -38,3 +38,14 @@ Rollback per step: revert the single merge; redeploy the previous Worker version
 
 ## H. Limits
 Earlier versions stay in public Git history, forks and caches until a history rewrite or privatisation, which are not part of steps 1 to 3 and not approved.
+
+## I. Verification checklist and exact sequence for approval (added 2026-12-18)
+Before step 1 the following must be verified, each with evidence recorded in the ledger:
+1. Actual private Actions allowance on the owner's GitHub billing page (not assumed).
+2. Spending limit zero with "stop usage when the budget is reached" on Actions, and no payment method needed.
+3. Credential isolation: deploy key is read-only, stored only as a secret of a protected environment; no `pull_request_target`; fork and Dependabot runs receive no secrets (test with a throwaway pull request that tries to print the secret name).
+4. Release manifest: a dry run produces the manifest from synthetic fixtures only; a deliberate one-byte change to a module makes the gate fail.
+5. Real-implementation parity: Python and JavaScript ports tested against each other on synthetic fixtures in the private checks.
+6. Fail-closed: with the private package removed, the runner and Worker report PRIVATE_MODULE_MISSING and do no strategy work; a stub is rejected by production registration.
+7. Secure deployment: the production package is built privately, hashes match the manifest, every module the bundle imports is listed, and the previous version ID is recorded for rollback.
+Exact sequence (each is a separate PR needing explicit approval): (a) Pine text and evidence sentence out of `cloud/strategies.mjs` into D1, bundle regenerated, deployed by the connected agent; (b) create the private repository and add stubs plus the fail-closed loader to the public repository; (c) private release workflow and first manifest; (d) switch the runner and Worker to the private package; (e) move `research/`; (f) separate decisions on history rewrite or private visibility. No step is started without approval, and nothing is migrated now.
