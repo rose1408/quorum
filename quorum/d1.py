@@ -164,6 +164,7 @@ class D1Connection:
 
 
 class SqliteD1:
+    calls = 0   # class default so subclasses and test doubles that skip __init__ still count
     def __init__(self, path=":memory:"):
         self.db = sqlite3.connect(path, isolation_level=None)
         self.db.row_factory = sqlite3.Row
@@ -194,6 +195,7 @@ class SqliteD1:
 
 
 class RestD1:
+    calls = 0
     def __init__(self, account_id, database_id, token, opener=urllib.request.urlopen):
         self._url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/d1/database/{database_id}/query"
         self._token = token
