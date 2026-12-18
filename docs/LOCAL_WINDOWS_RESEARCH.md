@@ -2,6 +2,19 @@
 
 Use this for broker history you export yourself, such as Exness files. The tool is part of Quorum (`quorum/local_research.py`). It makes no network connection, sends no telemetry, uses no AI service, places no orders and writes only to the folder you name. Do not copy the data into Git, a chat, or a cloud folder.
 
+## What you need
+- A Windows 10 or 11 computer with about 2 GB free disk space.
+- Python 3.12 (free, python.org). Nothing else: Quorum's local engine uses only Python's standard library, so there is nothing to download after installation and it works with the internet unplugged.
+- Your own MT5 export (File > Export, or Tools > History Center > Export) and, for Pine tests, your own `.pine` file.
+
+## Folder layout (suggested)
+```
+C:\quorum                  the unzipped project (program)
+D:\data\                  your exports and profile files (private; not inside C:\quorum)
+D:\research\xau\          reports and holdout_ledger.sqlite for one market
+```
+Keep one output folder per market and timeframe, so each has its own holdout memory next to its reports.
+
 ## One-time setup (about 10 minutes)
 1. Install Python 3.12 from python.org. Tick **Add python.exe to PATH** on the first screen.
 2. Download this project as a ZIP from GitHub (green Code button, Download ZIP) and unzip it to `C:\quorum`. Git is not needed.
@@ -12,6 +25,12 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m unittest tests.test_local_research
 ```
 You should see `OK`. These tests use made-up data only.
+
+### Self test with made-up data (no internet needed)
+```powershell
+.\.venv\Scripts\python.exe -m quorum.local_research smoke --out D:\research\smoke
+```
+This writes a made-up file, qualifies it, runs a discovery round and a Pine evaluation, and **blocks all network access inside the program** while doing so. If it finishes and prints `Network blocked: True`, the engine works offline. You can also unplug the network or turn off Wi-Fi before running it. The report is `D:\research\smoke\report_smoke.md`.
 
 ## Each time you have a new file
 1. Keep your MT5 export where it is, for example `D:\data\XAUUSDm_M15.csv`.

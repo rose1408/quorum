@@ -836,8 +836,36 @@ function noteStatement(sql,meta){
   e.calls++;e.rows+=Number(meta?.rows_read)||0;PROFILE.sigs.set(sig,e);
   if(PROFILE.sigs.size>200){const keep=[...PROFILE.sigs].sort((a,b)=>b[1].rows-a[1].rows).slice(0,100);PROFILE.sigs=new Map(keep);}
 }
-export function meteredDb(db,tally){
-  const add=(m,sql)=>{tally.reads+=Number(m?.rows_read)||0;tally.writes+=Number(m?.rows_written)||0;noteStatement(sql,m);};
+// Read categories: operation:table:shape only (no parameters, no row contents). At most CATEGORY_MAX distinct keys are kept in memory and
+// CATEGORY_TOP are written per flush, so the counters cost a few dozen writes an hour and never grow with data.
+export const CATEGORY_MAX=60,CATEGORY_TOP=10;
+const CATS={map:new Map(),flushedAt:0};
+export function sqlCategory(sql){
+  const q=String(sql).replace(/\s+/g," ").trim(),op=(q.match(/^\s*(\w+)/)?.[1]||"other").toLowerCase();
+  const table=(q.match(/\b(?:FROM|INTO|UPDATE)\s+([A-Za-z_]\w*)/i)?.[1]||"unknown").toLowerCase();
+  let shape="";
+  if(table==="quorum_candles"&&op==="select"){
+    shape=/MAX\(\s*epoch/i.test(q)?"latest_epoch":/COUNT\(/i.test(q)?"count":/ORDER BY epoch DESC LIMIT/i.test(q)?"newest_window":/epoch>=\?\s+AND epoch<=\?/i.test(q)?"range":/epoch>=\?/i.test(q)?"since":/epoch<=\?/i.test(q)?"before":"other";}
+  return op+":"+table+(shape?":"+shape:"");
+}
+function noteCategory(sql,meta,source){
+  if(!sql)return;const key=source+"|"+sqlCategory(sql),e=CATS.map.get(key)??{calls:0,rows:0};
+  e.calls++;e.rows+=Number(meta?.rows_read)||0;CATS.map.set(key,e);
+  if(CATS.map.size>CATEGORY_MAX)CATS.map=new Map([...CATS.map].sort((a,b)=>b[1].rows-a[1].rows).slice(0,Math.floor(CATEGORY_MAX/2)));
+}
+export async function flushReadCategories(rawDb,now,force=false){
+  if(!force&&now-CATS.flushedAt<3600)return 0;
+  CATS.flushedAt=now;
+  const top=[...CATS.map].sort((a,b)=>b[1].rows-a[1].rows).slice(0,CATEGORY_TOP).filter(([,e])=>e.rows>0);
+  CATS.map=new Map();
+  if(!top.length)return 0;
+  try{
+    await rawDb.batch(top.map(([k,e])=>rawDb.prepare("INSERT INTO quorum_query_profile(day,sig,calls,rows_read,updated_at) VALUES (?,?,?,?,?) ON CONFLICT(day,sig) DO UPDATE SET calls=calls+excluded.calls,rows_read=rows_read+excluded.rows_read,updated_at=excluded.updated_at").bind(budgetDay(now),"CAT|"+k,e.calls,e.rows,now)));
+    return top.length;
+  }catch{return 0;}
+}
+export function meteredDb(db,tally,source="worker"){
+  const add=(m,sql)=>{tally.reads+=Number(m?.rows_read)||0;tally.writes+=Number(m?.rows_written)||0;noteStatement(sql,m);noteCategory(sql,m,source);};
   const wrap=(real,sql)=>new Proxy({},{get(_,k){
     if(k===RAW)return real;
     if(k===SQL)return sql;
@@ -893,7 +921,7 @@ export async function noteHttpUsage(rawDb,t,now=Math.floor(Date.now()/1000)){
 export function withHttpMeter(handler){
   return async (request,env,ctx)=>{
     const t={reads:0,writes:0},raw=env?.RESEARCH_DB;
-    const metered=raw&&typeof raw.prepare==="function"?{...env,RESEARCH_DB:meteredDb(raw,t)}:env;
+    const metered=raw&&typeof raw.prepare==="function"?{...env,RESEARCH_DB:meteredDb(raw,t,"http")}:env;
     try{return await handler(request,metered,ctx);}finally{if(raw&&typeof raw.prepare==="function")await noteHttpUsage(raw,t);}
   };
 }
@@ -988,7 +1016,7 @@ export default {
   }),
   async scheduled(controller,env) {
     const tally={reads:0,writes:0};
-    const db=meteredDb(env.RESEARCH_DB,tally);
+    const db=meteredDb(env.RESEARCH_DB,tally,"scheduled");
     const started=Math.floor(Date.now()/1000);
     const budget=await readBudgetLevel(env.RESEARCH_DB,started);
     try{
@@ -1059,7 +1087,7 @@ export default {
         .bind(Math.floor(Date.now()/1000)).run();
       throw error;
     }
-    }finally{const fin=Math.floor(Date.now()/1000);await recordReads(env.RESEARCH_DB,fin,tally,"worker-scheduled");await flushQueryProfile(env.RESEARCH_DB,fin);}
+    }finally{const fin=Math.floor(Date.now()/1000);await recordReads(env.RESEARCH_DB,fin,tally,"worker-scheduled");await flushQueryProfile(env.RESEARCH_DB,fin);await flushReadCategories(env.RESEARCH_DB,fin);}
   }
 };
 

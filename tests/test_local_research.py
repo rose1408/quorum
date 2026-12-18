@@ -101,8 +101,10 @@ class LocalResearchTests(unittest.TestCase):
 
     def test_the_module_opens_no_network_connection(self):
         src = open(lr.__file__).read()
-        for word in ("socket", "urllib", "requests", "http.client", "smtplib"):
+        for word in ("urllib", "requests", "http.client", "smtplib", "ftplib", "ssl"):
             self.assertNotIn("import " + word, src)
+        rest = src.replace(src[src.index("def block_network"):src.index("def smoke")], "")      # socket is imported only to BLOCK the network
+        self.assertNotIn("socket", rest)
 
 
 def write_candles_mt5(path, cs):
@@ -151,6 +153,17 @@ class HoldoutMemoryTests(unittest.TestCase):
             self.assertEqual(again["discovery"]["status"], "AWAITING_FRESH_HOLDOUT")
         self.assertEqual(self.holdouts(self.ledger), 1)
 
+    def test_overlapping_windows_of_the_same_bars_never_reopen_the_spent_holdout(self):
+        lr.discover(self.cs, self.tf, STEP, self.ledger)
+        n = len(self.cs)
+        for lo, hi in ((600, n), (0, n - 300), (300, n - 300)):                    # later start, earlier end, both trimmed
+            f = os.path.join(self.d, f"w{lo}_{hi}.csv")
+            write_candles_mt5(f, self.cs[lo:hi])
+            c, _, rep = lr.load_mt5_csv(f)
+            out = lr.discover(c, rep["tf_seconds"], STEP, self.ledger)
+            self.assertIn(out["discovery"]["status"], ("AWAITING_FRESH_HOLDOUT", "INSUFFICIENT_DATA"))
+            self.assertEqual(self.holdouts(self.ledger), 1)
+
     def test_relabelling_the_symbol_does_not_reopen_a_spent_holdout(self):
         lr.discover(self.cs, self.tf, STEP, self.ledger)
         out = lr.discover(self.cs, self.tf, dict(STEP, symbol="US30"), self.ledger)
@@ -162,6 +175,21 @@ class HoldoutMemoryTests(unittest.TestCase):
         out = lr.research_pine(self.cs, self.tf, STEP, pine, os.path.join(self.d, "pine.sqlite"))
         self.assertFalse(out["orders_enabled"])
         self.assertIn("status", out["round"])
+
+
+class OfflineAcceptanceTests(unittest.TestCase):
+    def test_smoke_runs_with_the_network_blocked_and_blocking_really_blocks(self):
+        import subprocess, sys
+        out = tempfile.mkdtemp()
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        env = dict(os.environ, PYTHONPATH=root)
+        r = subprocess.run([sys.executable, "-m", "quorum.local_research", "smoke", "--out", out], capture_output=True, text=True, env=env, cwd=root, timeout=600)
+        self.assertEqual(r.returncode, 0, r.stderr[-400:])
+        self.assertTrue(os.path.exists(os.path.join(out, "report_smoke.md")))
+        code = ("import socket\nfrom quorum import local_research as l\nl.block_network()\n"
+                "try:\n    socket.create_connection(('example.com', 80), 1)\n    print('CONNECTED')\nexcept OSError:\n    print('BLOCKED')")
+        probe = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, cwd=root)
+        self.assertEqual(probe.stdout.strip(), "BLOCKED")
 
 
 if __name__ == "__main__":

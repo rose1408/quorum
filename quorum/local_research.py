@@ -235,6 +235,55 @@ def evaluate_pine(candles, tf, profile, pine_path, inputs=None, qty_step=None):
     return {"section": "TRAIN_ONLY", "scenarios": out, "pine_sha256": sha256_file(pine_path)}
 
 
+def block_network():
+    """Makes any attempt to open a network connection in this process raise, so a run can prove it works with the internet unplugged."""
+    import socket
+
+    def refuse(*a, **k):
+        raise OSError("network access is blocked by --block-network")
+    socket.socket = type("BlockedSocket", (), {"__init__": lambda self, *a, **k: refuse()})
+    socket.create_connection = refuse
+    socket.getaddrinfo = refuse
+
+
+def smoke(out_dir, offline=True):
+    """Synthetic-data acceptance run: writes a made-up MT5-style file, then checks, discovers and evaluates a tiny Pine strategy, all locally."""
+    if offline:
+        block_network()
+    from datetime import timedelta
+    import random
+    os.makedirs(out_dir, exist_ok=True)
+    rng, p, t0, rows = random.Random(7), 7300.0, datetime(2001, 3, 5, 0, 0), []
+    prev = 0.0
+    for i in range(4200):
+        o = p
+        d = 0.45 * prev + rng.gauss(0, 2.0)
+        prev = d
+        p = max(100.0, p + d)
+        c = round(p, 1)
+        t = t0 + timedelta(minutes=5 * i)
+        rows.append((t.strftime("%Y.%m.%d"), t.strftime("%H:%M:%S"), round(o, 1), round(max(o, c) + abs(rng.gauss(0, 0.6)), 1), round(min(o, c) - abs(rng.gauss(0, 0.6)), 1), c))
+    csv_path = os.path.join(out_dir, "SYNTHETIC_M5.csv")
+    with open(csv_path, "w", encoding="utf-8") as f:
+        f.write("<DATE>\t<TIME>\t<OPEN>\t<HIGH>\t<LOW>\t<CLOSE>\t<TICKVOL>\t<VOL>\t<SPREAD>\n")
+        for r in rows:
+            f.write("\t".join(map(str, r)) + "\t1\t0\t1\n")
+    profile = {"symbol": "STEP_INDEX", "provider": "SYNTHETIC_SMOKE", "point": 0.1, "spread_points": 1, "server_utc_offset_seconds": 0, "closed_windows": []}
+    pine = os.path.join(out_dir, "tiny.pine")
+    open(pine, "w").write('//@version=5\nstrategy("tiny synthetic", overlay=true, default_qty_type=strategy.fixed, default_qty_value=1)\n'
+                          'fast = ta.ema(close, 8)\nslow = ta.ema(close, 21)\nif ta.crossover(fast, slow)\n    strategy.entry("L", strategy.long)\n'
+                          'if ta.crossunder(fast, slow)\n    strategy.close("L")\n')
+    candles, _, rep = load_mt5_csv(csv_path)
+    tf = rep["tf_seconds"]
+    result = {"network_blocked": bool(offline), "qualification": qualify(candles, tf, profile),
+              "discovery": discover(candles, tf, profile, os.path.join(out_dir, "smoke_ledger.sqlite")),
+              "evaluation": evaluate_pine(candles, tf, profile, pine)}
+    path = os.path.join(out_dir, "report_smoke.md")
+    open(path, "w", encoding="utf-8").write(render(result))
+    print("Smoke test finished. Network blocked:", offline, "- report:", path)
+    return result
+
+
 def render(report):
     lines = ["# Local research report (stays on this computer)", "", f"Generated: {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC. No orders were placed. Nothing was uploaded.", ""]
     lines += ["```json", json.dumps(report, indent=1, sort_keys=True, default=str), "```", ""]
@@ -244,6 +293,9 @@ def render(report):
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="quorum.local_research", description=__doc__)
     sub = ap.add_subparsers(dest="cmd", required=True)
+    sm = sub.add_parser("smoke", help="synthetic-data self test; blocks the network unless --allow-network")
+    sm.add_argument("--out", required=True)
+    sm.add_argument("--allow-network", action="store_true")
     for name in ("check", "discover", "evaluate", "research-pine"):
         p = sub.add_parser(name)
         p.add_argument("--csv", required=True)
@@ -255,6 +307,9 @@ def main(argv=None):
             p.add_argument("--pine", required=True)
             p.add_argument("--qty-step", type=float, default=None)
     a = ap.parse_args(argv)
+    if a.cmd == "smoke":
+        smoke(a.out, offline=not a.allow_network)
+        return 0
     profile = json.load(open(a.profile, encoding="utf-8"))
     candles, spreads, load_rep = load_mt5_csv(a.csv, utc_offset_seconds=int(profile.get("server_utc_offset_seconds", 0)))
     tf = load_rep["tf_seconds"]

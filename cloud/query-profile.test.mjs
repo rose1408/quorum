@@ -33,3 +33,23 @@ test("every rule names its sources, so a scheduled run never scans stored candle
   const db={prepare(sql){seen.push(sql);const st=raw.prepare(sql);let a=[];return {bind(...x){a=x;return this},async first(){return st.get(...a)??null},async all(){return {results:st.all(...a)}},async run(){st.run(...a);return {}}};},async batch(){}};
   await evaluateRules(db,1);
   assert.equal(seen.filter(s=>/DISTINCT\s+provider/i.test(s)).length,0);});
+
+import {sqlCategory,flushReadCategories,CATEGORY_TOP} from "./worker.mjs";
+test("read categories hold operation, table and shape only, never parameters or contents",()=>{
+  assert.equal(sqlCategory("SELECT epoch,open,high,low,close FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? ORDER BY epoch DESC LIMIT ?"),"select:quorum_candles:newest_window");
+  assert.equal(sqlCategory("SELECT MAX(epoch) AS e FROM quorum_candles WHERE symbol=?"),"select:quorum_candles:latest_epoch");
+  assert.equal(sqlCategory("SELECT x FROM quorum_candles WHERE epoch>=? AND epoch<=?"),"select:quorum_candles:range");
+  assert.equal(sqlCategory("INSERT INTO quorum_rule_signals(a) VALUES (?)"),"insert:quorum_rule_signals");
+  assert.ok(!/BTC|XAU|\d{5}/.test(sqlCategory("SELECT a FROM t WHERE s='XAUUSD' AND e=1797000000")));
+});
+test("category counters are bounded, flushed rarely, tagged by source, and never throw",async()=>{
+  const {raw,db}=fake(),tally={reads:0,writes:0},m=meteredDb(db,tally,"scheduled");
+  await flushReadCategories(db,5_000_000,true);
+  for(let i=0;i<30;i++)await m.prepare("SELECT a FROM t WHERE a>?").bind(0).all();
+  assert.equal(await flushReadCategories(db,5_000_010),0,"inside the hourly interval nothing is written");
+  const n=await flushReadCategories(db,5_000_000+4000);assert.ok(n>=1&&n<=CATEGORY_TOP);
+  const row=raw.prepare("SELECT sig,calls,rows_read FROM quorum_query_profile WHERE sig LIKE 'CAT|scheduled|%'").get();
+  assert.equal(row.sig,"CAT|scheduled|select:t");assert.equal(row.calls,30);
+  const bad={prepare(){throw new Error("no table")},batch(){throw new Error("no table")}};
+  await m.prepare("SELECT a FROM t").all();assert.equal(await flushReadCategories(bad,9_000_000,true),0);
+});
