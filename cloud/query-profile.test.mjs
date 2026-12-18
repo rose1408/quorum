@@ -53,3 +53,23 @@ test("category counters are bounded, flushed rarely, tagged by source, and never
   const bad={prepare(){throw new Error("no table")},batch(){throw new Error("no table")}};
   await m.prepare("SELECT a FROM t").all();assert.equal(await flushReadCategories(bad,9_000_000,true),0);
 });
+
+test("HTTP requests flush their own category counters, hourly and bounded", async () => {
+  const mod = await import("./worker.mjs");
+  const rows = [];
+  const raw = {
+    prepare(sql){ const st={bound:null,bind(...a){st.bound=a;return st;},run:async()=>({meta:{rows_read:0}}),all:async()=>({results:[],meta:{rows_read:3}}),first:async()=>null}; st.sql=sql; return st; },
+    async batch(list){ for(const st of list) rows.push(st.bound); return []; },
+  };
+  const t={reads:0,writes:0};
+  const db=mod.meteredDb(raw,t,"http");
+  await db.prepare("SELECT epoch FROM quorum_candles WHERE symbol=? ORDER BY epoch DESC LIMIT ?").bind("SECRET_SYMBOL",5).all();
+  const now=Math.floor(Date.now()/1000)+7200;
+  await mod.noteHttpUsage(raw,t,now);
+  const http=rows.filter(r=>String(r[1]).startsWith("CAT|http|"));
+  assert.ok(http.length>=1 && http.length<=mod.CATEGORY_TOP);
+  assert.ok(!JSON.stringify(rows).includes("SECRET_SYMBOL"));
+  const before=rows.length;
+  await mod.noteHttpUsage(raw,t,now+60);
+  assert.equal(rows.length,before);
+});

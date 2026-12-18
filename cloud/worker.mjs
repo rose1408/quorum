@@ -917,6 +917,7 @@ export async function noteHttpUsage(rawDb,t,now=Math.floor(Date.now()/1000)){
     const out={reads:HTTP_PENDING.reads,writes:HTTP_PENDING.writes};HTTP_PENDING.reads=0;HTTP_PENDING.writes=0;HTTP_PENDING.flushedAt=now;
     await recordReads(rawDb,now,out,"worker-http");
   }
+  await flushReadCategories(rawDb,now);   // hourly-throttled; an HTTP isolate keeps its own counters and would otherwise never write them
 }
 export function withHttpMeter(handler){
   return async (request,env,ctx)=>{
