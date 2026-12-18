@@ -164,13 +164,16 @@ class D1Connection:
 
 
 class SqliteD1:
+    calls = 0   # class default so subclasses and test doubles that skip __init__ still count
     def __init__(self, path=":memory:"):
         self.db = sqlite3.connect(path, isolation_level=None)
         self.db.row_factory = sqlite3.Row
         self.reads = 0
         self.writes = 0
+        self.calls = 0
 
     def query(self, sql, params=()):
+        self.calls += 1
         if not params and sql.count(";") > 0 and len(split_script(sql)) > 1:
             self.db.execute("BEGIN")
             try:
@@ -192,14 +195,17 @@ class SqliteD1:
 
 
 class RestD1:
+    calls = 0
     def __init__(self, account_id, database_id, token, opener=urllib.request.urlopen):
         self._url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/d1/database/{database_id}/query"
         self._token = token
         self._open = opener
         self.reads = 0
         self.writes = 0
+        self.calls = 0
 
     def query(self, sql, params=()):
+        self.calls += 1
         req = urllib.request.Request(
             self._url, data=json.dumps({"sql": sql, "params": list(params)}).encode(),
             headers={"Authorization": "Bearer " + self._token, "Content-Type": "application/json"}, method="POST")
