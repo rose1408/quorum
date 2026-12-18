@@ -140,6 +140,10 @@ def main(argv=None):
     ap.add_argument("--price", required=True)
     ap.add_argument("--confirm", default="")
     a = ap.parse_args(argv)
+    if not os.environ.get("QUORUM_EXNESS_CLOUD_PERMISSION_IN_WRITING"):
+        print("REFUSED: Exness support advised (2026-12-18) that historical data be analysed locally for the owner's own trading, not sent to "
+              "third-party cloud or AI services. Cloud import stays disabled until Exness permits it in writing.", file=sys.stderr)
+        return 4
     for k in ("CF_ACCOUNT_ID", "CF_D1_DATABASE_ID", "CF_API_TOKEN"):
         if not os.environ.get(k):
             print("Missing " + k, file=sys.stderr)

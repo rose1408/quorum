@@ -1,4 +1,5 @@
 name: Exness tick archive import (owner-confirmed, manual only)
+# DISABLED 2026-12-18: Exness support advised local-only analysis. The job below is skipped and the importer itself refuses without written permission.
 # Never scheduled. The owner dispatches it by hand and must type the confirmation phrase; without it nothing is downloaded.
 # One run imports at most 6 consecutive finished months of XAUUSD into one candle dataset (only candles are kept, never raw ticks).
 on:
@@ -15,6 +16,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   import:
+    if: ${{ false }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:

@@ -108,3 +108,24 @@ class RecurringDelivery(unittest.TestCase):
         res = [lab_outbox.acknowledge(d2, o2, "FAILED", T + i, "x") for i in range(lab_outbox.MAX_ATTEMPTS)]
         self.assertEqual(res[-1], "DEAD")
         self.assertEqual(enqueue_if_due(d2, T + 99), "DUPLICATE")             # a dead report is surfaced, not silently re-sent
+
+
+class StaleCollectorPresentationTests(unittest.TestCase):
+    def _facts(self, workers):
+        d = db()
+        f = gather(d, T)
+        f["workers"] = workers
+        return f
+
+    def test_old_failed_collector_is_history_not_an_outage(self):
+        text = render(self._facts([{"id": "lab-runner", "status": "RUNNING", "age": 30}, {"id": "github-news-collector", "status": "ONLINE", "age": 60},
+                                   {"id": "worker-news-collector", "status": "FAILED_HTTP_429", "age": 7 * 86400}]))
+        self.assertIn("old record", text)
+        self.assertIn("not a current outage", text)
+        self.assertNotIn("is not reporting normally", text)
+
+    def test_recent_failure_is_still_flagged_and_varying_working_status_is_not(self):
+        text = render(self._facts([{"id": "lab-runner", "status": "RUNNING", "age": 30}, {"id": "cloud-market-collector", "status": "V12_VARIANT_2_OF_7_PHASE_1", "age": 20},
+                                   {"id": "worker-news-collector", "status": "FAILED_HTTP_429", "age": 3600}]))
+        self.assertIn("worker news collector is not reporting normally", text)
+        self.assertNotIn("cloud market collector is not reporting", text)

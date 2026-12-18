@@ -141,12 +141,40 @@ PAPER_STEP_SECONDS = 4 * 3600   # re-evaluation cadence per watch (each step rea
 PAPER_WINDOW_BARS = 30000
 
 
-def load_candles(d1, symbol, provider, tf, limit=MAX_CANDLES):
-    rows = d1.query(
-        "SELECT epoch,open,high,low,close FROM (SELECT epoch,open,high,low,close FROM quorum_candles "
-        "WHERE symbol=? AND provider=? AND timeframe_seconds=? ORDER BY epoch DESC LIMIT ?) ORDER BY epoch",
-        [symbol, provider, tf, limit])
-    return [SimpleNamespace(ts=r["epoch"], open=r["open"], high=r["high"], low=r["low"], close=r["close"]) for r in rows]
+CANDLE_FULL_RELOAD_SECONDS = 6 * 3600
+CANDLE_TAIL_OVERLAP = 24     # an incremental cache is always rebuilt from scratch at least this often
+
+
+def _read_candles(d1, sql, args):
+    return [SimpleNamespace(ts=r["epoch"], open=r["open"], high=r["high"], low=r["low"], close=r["close"]) for r in d1.query(sql, args)]
+
+
+def load_candles(d1, symbol, provider, tf, limit=MAX_CANDLES, clock=time.time):
+    """Latest `limit` stored bars of a stream, oldest first.
+
+    Stored bars are immutable (INSERT OR IGNORE; nothing updates or deletes them), so once a process has loaded a stream it only needs the bars
+    newer than the last one it holds. The cache lives on the backend object (one runner process), is rebuilt in full every
+    CANDLE_FULL_RELOAD_SECONDS (so a later historical repair is picked up within that bound; until then a repaired gap simply still
+    shows as a gap, never as clean data) and is never shared between backends. The result is identical to a full read at the same moment
+    unless a historical bar was inserted after the cache was built."""
+    cache = d1.__dict__.setdefault("_candle_cache", {})
+    key, now = (symbol, provider, tf, limit), clock()
+    hit = cache.get(key)
+    if hit and hit["rows"] and now - hit["built"] < CANDLE_FULL_RELOAD_SECONDS:
+        # Re-read a small overlap at the tail so a late-arriving or revised recent bar replaces the cached copy (by timestamp, no duplicates).
+        keep = hit["rows"][:-CANDLE_TAIL_OVERLAP] if len(hit["rows"]) > CANDLE_TAIL_OVERLAP else []
+        since = hit["rows"][len(keep)].ts
+        new = _read_candles(d1, "SELECT epoch,open,high,low,close FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? AND epoch>=? "
+                                "ORDER BY epoch LIMIT ?", [symbol, provider, tf, since, limit])
+        merged = {c.ts: c for c in keep}
+        merged.update({c.ts: c for c in new})
+        hit["rows"] = [merged[t] for t in sorted(merged)][-limit:]
+        return list(hit["rows"])
+    rows = _read_candles(
+        d1, "SELECT epoch,open,high,low,close FROM (SELECT epoch,open,high,low,close FROM quorum_candles "
+            "WHERE symbol=? AND provider=? AND timeframe_seconds=? ORDER BY epoch DESC LIMIT ?) ORDER BY epoch", [symbol, provider, tf, limit])
+    cache[key] = {"rows": rows, "built": now}
+    return list(rows)
 
 
 def _quality_context(backend, symbol, provider, tf, now):

@@ -1,0 +1,8 @@
+# Conservative: weekly, grouped, small PR limit. Never auto-merged; the six required checks must pass and the owner approves each merge.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule: {interval: weekly, day: monday}
+    open-pull-requests-limit: 2
+    groups: {actions: {patterns: ["*"]}}
