@@ -1,0 +1,11 @@
+{
+  "notes": "EXAMPLE. Copy to a file on your own computer and edit. Values from owner-verified Exness Standard XAUUSDm evidence (2026-12-18); the spread is a placeholder you must replace with your own observed figure.",
+  "symbol": "XAUUSD",
+  "provider": "LOCAL_EXNESS_MT5_STANDARD",
+  "point": 0.001,
+  "spread_points": 125,
+  "commission_price_per_unit": 0,
+  "qty_step": 0.01,
+  "server_utc_offset_seconds": 0,
+  "closed_windows": [{"from": "Fri 21:58", "to": "Sun 23:01"}]
+}
