@@ -141,7 +141,8 @@ PAPER_STEP_SECONDS = 4 * 3600   # re-evaluation cadence per watch (each step rea
 PAPER_WINDOW_BARS = 30000
 
 
-CANDLE_FULL_RELOAD_SECONDS = 6 * 3600     # an incremental cache is always rebuilt from scratch at least this often
+CANDLE_FULL_RELOAD_SECONDS = 6 * 3600
+CANDLE_TAIL_OVERLAP = 24     # an incremental cache is always rebuilt from scratch at least this often
 
 
 def _read_candles(d1, sql, args):
@@ -160,9 +161,14 @@ def load_candles(d1, symbol, provider, tf, limit=MAX_CANDLES, clock=time.time):
     key, now = (symbol, provider, tf, limit), clock()
     hit = cache.get(key)
     if hit and hit["rows"] and now - hit["built"] < CANDLE_FULL_RELOAD_SECONDS:
-        new = _read_candles(d1, "SELECT epoch,open,high,low,close FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? AND epoch>? "
-                                "ORDER BY epoch LIMIT ?", [symbol, provider, tf, hit["rows"][-1].ts, limit])
-        hit["rows"] = (hit["rows"] + new)[-limit:]
+        # Re-read a small overlap at the tail so a late-arriving or revised recent bar replaces the cached copy (by timestamp, no duplicates).
+        keep = hit["rows"][:-CANDLE_TAIL_OVERLAP] if len(hit["rows"]) > CANDLE_TAIL_OVERLAP else []
+        since = hit["rows"][len(keep)].ts
+        new = _read_candles(d1, "SELECT epoch,open,high,low,close FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? AND epoch>=? "
+                                "ORDER BY epoch LIMIT ?", [symbol, provider, tf, since, limit])
+        merged = {c.ts: c for c in keep}
+        merged.update({c.ts: c for c in new})
+        hit["rows"] = [merged[t] for t in sorted(merged)][-limit:]
         return list(hit["rows"])
     rows = _read_candles(
         d1, "SELECT epoch,open,high,low,close FROM (SELECT epoch,open,high,low,close FROM quorum_candles "

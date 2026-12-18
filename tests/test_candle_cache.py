@@ -31,7 +31,7 @@ class CandleCacheTests(unittest.TestCase):
             got = lr.load_candles(d, "XAUUSD", "P", 300, 2500, clock=clock)
             warm_total += d.reads
             self.assertEqual([c.ts for c in got], full(d, 2500))      # identical to a fresh full read, window slides
-        self.assertEqual(warm_total, 60)                               # only the new bars were read
+        self.assertEqual(warm_total, 5 * (12 + lr.CANDLE_TAIL_OVERLAP))   # only new bars plus the small tail overlap were read
         self.assertEqual(cold, 2500)
         print(f"\nrows read: 6 full reads = {6 * 2500}; cached = {cold + warm_total}")
 
@@ -54,6 +54,38 @@ class CandleCacheTests(unittest.TestCase):
         self.assertEqual(len(lr.load_candles(a, "XAUUSD", "P", 300)), 10)
         self.assertEqual(len(lr.load_candles(b, "XAUUSD", "P", 300)), 20)
         self.assertEqual(lr.load_candles(a, "NOPE", "P", 300), [])
+
+    def test_late_revised_duplicate_and_restart(self):
+        d = SqliteD1()
+        seed(d, 200)
+        t = [0.0]
+        clock = lambda: t[0]
+        lr.load_candles(d, "XAUUSD", "P", 300, 500, clock=clock)
+        # late-arriving bar inside the tail overlap, and a revised recent bar
+        d.query("INSERT INTO quorum_candles(symbol,provider,timeframe_seconds,epoch,open,high,low,close) VALUES ('XAUUSD','P',300,199*300+150,100,101,99,100.5)")
+        d.query("INSERT INTO quorum_candles(symbol,provider,timeframe_seconds,epoch,open,high,low,close) VALUES ('XAUUSD','P',300,200*300,100,101,99,100.5)")
+        d.query("UPDATE quorum_candles SET close=777 WHERE epoch=195*300")
+        t[0] += 600
+        got = lr.load_candles(d, "XAUUSD", "P", 300, 500, clock=clock)
+        ts = [c.ts for c in got]
+        self.assertEqual(ts, sorted(set(ts)))                               # no duplicate timestamps, ordered
+        self.assertEqual(ts, full(d, 500))                                  # equals a full read
+        self.assertEqual([c for c in got if c.ts == 195 * 300][0].close, 777)
+        # restart = new process = empty cache: a cold read equals the warm one
+        d.__dict__.pop("_candle_cache")
+        self.assertEqual([(c.ts, c.close) for c in lr.load_candles(d, "XAUUSD", "P", 300, 500, clock=clock)], [(c.ts, c.close) for c in got])
+
+    def test_providers_and_symbols_do_not_leak(self):
+        d = SqliteD1()
+        seed(d, 50)
+        for i in range(50):
+            d.query("INSERT INTO quorum_candles(symbol,provider,timeframe_seconds,epoch,open,high,low,close) VALUES ('XAUUSD','Q',300,?,1,2,0.5,1.5)", [i * 300 + 7])
+        a = lr.load_candles(d, "XAUUSD", "P", 300, 100)
+        b = lr.load_candles(d, "XAUUSD", "Q", 300, 100)
+        d.query("INSERT INTO quorum_candles(symbol,provider,timeframe_seconds,epoch,open,high,low,close) VALUES ('XAUUSD','Q',300,999999,1,2,0.5,1.5)")
+        a2 = lr.load_candles(d, "XAUUSD", "P", 300, 100)
+        self.assertEqual([c.ts for c in a], [c.ts for c in a2])
+        self.assertTrue(all(c.ts % 300 == 0 for c in a2) and all(c.ts % 300 == 7 for c in b))
 
 
 if __name__ == "__main__":
