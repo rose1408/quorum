@@ -32,7 +32,7 @@ Status: **plan only.** Nothing was moved, deleted, republished or rewritten, rep
 ## 4. Risks to check before step 1 or 2
 Worker bundle (`dist/worker.single.mjs`) is generated from these files and is tracked, so it must be regenerated in the same PR. The collectors and the research runner pull code from `main`; a broken stub would stop them, so the stub must pass the existing parity tests first. D1 holds the owner's real strategy text already; access to it is through `/api/lab/*`, which requires the owner's Cloudflare Access login (code-reviewed; live check not possible from this session because its network allowlist blocks the Worker host).
 
-## 5. Architectural direction (approved in principle 2026-12-18; no migration approved)
+## 5. Architectural direction (approved in principle 2026-12-18; PROPOSED only, nothing implemented, no migration approved)
 Requirements the implementation must meet, each with a test before any file moves:
 1. **Fail closed.** If the private strategy package is missing, unreadable, of the wrong version or fails its checksum, the runner, discovery and Worker refuse to start any strategy work that needs it and record `PRIVATE_MODULE_MISSING`. They never fall back to a stub.
 2. **Stubs cannot become production strategies.** Public stubs carry a fixed marker (`NEUTRAL_STUB`) and produce no trade signals. Registration, the runner, the Worker rule loader and the report writer reject any strategy carrying the marker unless the run is explicitly a test fixture run. A test fails if a stub reaches the production registry.
@@ -51,10 +51,16 @@ Required changes to the sequence in section 3: the public tracked bundle becomes
 - Data: the steps change no database schema and no rows, so D1 needs no rollback; the Time Travel bookmark is still taken before a Worker deployment.
 
 ## 7. Impact on free infrastructure
-- Private repositories are free on GitHub Free. The private repository runs no Actions in this plan, so no Actions minutes are used by it.
-- The public repository's Actions allowance is unchanged while it stays public. Making the main repository private would put its Actions under the private-repository allowance and may affect branch-protection enforcement; that is a separate decision and is not part of this plan.
-- Cloudflare: no new resources, Worker or D1 usage changes; budgets unchanged.
-- New operating burden: one deploy-key secret and one extra release step. No paid service is introduced.
+Status key: PROPOSED = not built; IMPLEMENTED = exists today. Everything in sections 5 to 9 is PROPOSED. Implemented today: the public repository, its six required checks, branch protection, native secret scanning, and manual Worker deployment of a public bundle.
+- A private repository is free on GitHub Free. Correction to the earlier draft: it said the private repository would use no Actions minutes, which contradicts running parity tests there. The proposal is that the private repository does run its checks on GitHub Actions, inside the free monthly private-repository allowance (the owner should confirm the current figure on the GitHub billing page; budget is zero dollars, so spending must be set to zero and the checks must stop, not bill, when the allowance ends). Its test suite is small (rule parity on synthetic fixtures only) and runs on Linux only.
+- If the allowance is exhausted the private checks stop and the release gate below blocks deployment; nothing bills.
+- The public repository's Actions allowance is unchanged while it stays public. Making it private is a separate decision.
+- Cloudflare: no new resources; budgets unchanged. New operating burden: one read-only deploy key and one extra release step. No paid service.
+
+### Zero-cost test environment and enforceable release gate (PROPOSED)
+1. **Environment:** the private repository's own GitHub Actions workflow (Linux, free allowance) checks out the private package together with the public repository at an exact commit, runs the Python and JavaScript parity and behaviour tests on synthetic fixtures, builds the production bundle, and writes a release manifest: public commit, private commit, test counts, bundle SHA-256, timestamp. No restricted data is used or uploaded. The manifest is an artifact of that run, not committed to the public repository.
+2. **Gate:** GitHub Free does not enforce branch protection on private repositories, so the gate is procedural and checked by the person or agent who deploys: a deployment is allowed only if (a) the manifest shows all tests passed, (b) the manifest's public commit has six green required checks, (c) the SHA-256 of the file about to be uploaded equals the manifest's bundle hash, and (d) the hash is recorded in the completion ledger before the upload. The runner enforces the same rule automatically: it installs the private package only at the pinned version and checksum and fails closed otherwise.
+3. **Fallback if Actions is unavailable:** the same release script runs on the owner's computer, writing the same manifest.
 
 ## 8. CI compatibility
 - The six required checks (tests 3.10/3.12 on Ubuntu and Windows, parser-tests, source-history) keep their names and run on stubs and synthetic fixtures, with no secrets.
@@ -66,3 +72,9 @@ Required changes to the sequence in section 3: the public tracked bundle becomes
 - Zero secret-scanning alerts says nothing about strategy logic, because it is not a secret pattern.
 - Only a history rewrite (force-push, affecting branch protection, open pull requests and existing clones) or making the repository private reduces future exposure, and neither fully recalls what was already copied. Neither is approved or proposed now.
 - Any rotation of values that may have been exposed is the owner's call; the plan stores no credentials in the repository.
+
+## 10. Private bundle integrity and secure production deployment (PROPOSED)
+- The private build records the SHA-256 of each module and of the final bundle in the manifest; the deployer recomputes the hash of the file actually uploaded and compares before uploading, and after deployment compares the deployed code with the manifest.
+- The production bundle is never placed in the public repository, a public artifact or a pull request. It is transferred only between the private build and the Cloudflare dashboard, by the owner or by an authorized connected agent.
+- The runner's private-package install uses a read-only deploy key held as a protected secret available only to runs on `main` or a manual trigger.
+- The Worker deployment package must include every module the bundle imports (see the PR #84 deployment: four modules were required); the manifest lists them all and the deployer confirms each one.
