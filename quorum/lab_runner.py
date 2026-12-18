@@ -15,6 +15,7 @@ from types import SimpleNamespace
 
 from .d1 import D1Connection, D1Error, D1QuotaError
 from .data_qualification import assess, qualified_candles, EVIDENCE_SCHEMA
+from .runner_profile import RunnerProfile, CACHE_STATS, SCHEMA as PROFILE_SCHEMA
 from .lab_jobs import JobQueue, FencedConnection, StaleFence, LEASE_SECONDS
 
 MAX_CANDLES = 60000          # bounded read per job (~7 months of M5)
@@ -161,6 +162,7 @@ def load_candles(d1, symbol, provider, tf, limit=MAX_CANDLES, clock=time.time):
     key, now = (symbol, provider, tf, limit), clock()
     hit = cache.get(key)
     if hit and hit["rows"] and now - hit["built"] < CANDLE_FULL_RELOAD_SECONDS:
+        CACHE_STATS["hits"] += 1
         # Re-read a small overlap at the tail so a late-arriving or revised recent bar replaces the cached copy (by timestamp, no duplicates).
         keep = hit["rows"][:-CANDLE_TAIL_OVERLAP] if len(hit["rows"]) > CANDLE_TAIL_OVERLAP else []
         since = hit["rows"][len(keep)].ts
@@ -170,6 +172,7 @@ def load_candles(d1, symbol, provider, tf, limit=MAX_CANDLES, clock=time.time):
         merged.update({c.ts: c for c in new})
         hit["rows"] = [merged[t] for t in sorted(merged)][-limit:]
         return list(hit["rows"])
+    CACHE_STATS["misses"] += 1
     rows = _read_candles(
         d1, "SELECT epoch,open,high,low,close FROM (SELECT epoch,open,high,low,close FROM quorum_candles "
             "WHERE symbol=? AND provider=? AND timeframe_seconds=? ORDER BY epoch DESC LIMIT ?) ORDER BY epoch", [symbol, provider, tf, limit])
@@ -257,10 +260,17 @@ class Runner:
     def __init__(self, backend, owner, clock=time.time, sleep=time.sleep, handlers=None):
         self.backend, self.owner, self.clock, self.sleep = backend, owner, (lambda: int(clock())), sleep
         self.queue = JobQueue(backend)
+        self.profile = RunnerProfile()
         from .step_index_spec import SCHEMA as SPEC_SCHEMA
         for sql in STRATEGY_SCHEMA + shared_schema() + EVIDENCE_SCHEMA + SPEC_SCHEMA + [
                 "CREATE TABLE IF NOT EXISTS lab_watch_window(artifact_id TEXT PRIMARY KEY, window_start INTEGER NOT NULL)"]:
             backend.query(sql)
+        try:
+            backend.query(PROFILE_SCHEMA)       # optional diagnostics table; a refusal never stops the runner
+        except D1QuotaError:
+            raise
+        except Exception:
+            pass
         from .research_ledger import ResearchLedger
         from .pine_paper import SCHEMA as PAPER_SCHEMA
         conn = D1Connection(backend)
@@ -592,6 +602,19 @@ class Runner:
         job = self.queue.claim(self.owner, self.clock())
         if job is None:
             return None
+        before, started = self.profile.snapshot(self.backend), self.clock()
+        out = "FAILED"
+        try:
+            out = self._execute(job)
+            return out
+        finally:       # diagnostics only: counts and time per job category, never anything about the job's content
+            try:
+                now = self.clock()
+                self.profile.record_job(self._day(started), job["kind"], before, self.profile.snapshot(self.backend), started, now, out == "DONE", now)
+            except Exception:
+                pass
+
+    def _execute(self, job):
         started = self.clock()
         conn = FencedConnection(self.backend, job, self.clock)
         try:
@@ -637,6 +660,12 @@ class Runner:
                 [self._day(now), self.SOURCE, dr, dw, now])
             self.queue.baseline += dr + dw
             self._flushed = (self.backend.reads, self.backend.writes)
+        except Exception:
+            pass
+        try:
+            self.profile.flush(self.backend, self._day(now), now)
+        except D1QuotaError:
+            pass
         except Exception:
             pass
 

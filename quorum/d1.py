@@ -169,8 +169,10 @@ class SqliteD1:
         self.db.row_factory = sqlite3.Row
         self.reads = 0
         self.writes = 0
+        self.calls = 0
 
     def query(self, sql, params=()):
+        self.calls += 1
         if not params and sql.count(";") > 0 and len(split_script(sql)) > 1:
             self.db.execute("BEGIN")
             try:
@@ -198,8 +200,10 @@ class RestD1:
         self._open = opener
         self.reads = 0
         self.writes = 0
+        self.calls = 0
 
     def query(self, sql, params=()):
+        self.calls += 1
         req = urllib.request.Request(
             self._url, data=json.dumps({"sql": sql, "params": list(params)}).encode(),
             headers={"Authorization": "Bearer " + self._token, "Content-Type": "application/json"}, method="POST")
