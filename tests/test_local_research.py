@@ -105,5 +105,64 @@ class LocalResearchTests(unittest.TestCase):
             self.assertNotIn("import " + word, src)
 
 
+def write_candles_mt5(path, cs):
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("<DATE>\t<TIME>\t<OPEN>\t<HIGH>\t<LOW>\t<CLOSE>\t<TICKVOL>\t<VOL>\t<SPREAD>\n")
+        for c in cs:
+            dt = datetime.fromtimestamp(c.ts, tz=timezone.utc)
+            f.write("\t".join([dt.strftime("%Y.%m.%d"), dt.strftime("%H:%M:%S"), str(c.open), str(c.high), str(c.low), str(c.close), "1", "0", "1"]) + "\n")
+
+
+STEP = {"symbol": "STEP_INDEX", "provider": "LOCAL_SYNTH_A", "point": 0.1, "spread_points": 1, "server_utc_offset_seconds": 0, "closed_windows": []}
+
+
+class HoldoutMemoryTests(unittest.TestCase):
+    """Synthetic autocorrelated series (positive control) so a round actually reaches and spends its holdout."""
+    def setUp(self):
+        from tests.test_step_discovery import series
+        self.d = tempfile.mkdtemp()
+        self.ledger = os.path.join(self.d, "h.sqlite")
+        self.series = series
+        for seed in range(31, 60):
+            cs = series(seed, phi=0.45)
+            self.csv = os.path.join(self.d, "a.csv")
+            write_candles_mt5(self.csv, cs)
+            c, _, rep = lr.load_mt5_csv(self.csv)
+            out = lr.discover(c, rep["tf_seconds"], STEP, self.ledger + ".try")
+            if self.holdouts(self.ledger + ".try") == 1:
+                self.cs, self.tf = c, rep["tf_seconds"]
+                break
+            os.remove(self.ledger + ".try")
+        else:
+            self.fail("no seed reached the holdout")
+
+    def holdouts(self, path):
+        import sqlite3
+        return sqlite3.connect(path).execute("SELECT COUNT(*) FROM rl_holdouts").fetchone()[0]
+
+    def test_spent_holdout_survives_restart_renaming_and_repeated_import(self):
+        first = lr.discover(self.cs, self.tf, STEP, self.ledger)
+        self.assertEqual(self.holdouts(self.ledger), 1)
+        for label in ("LOCAL_SYNTH_A", "RENAMED_PROVIDER", "another label"):          # new connection each time = restart; renamed label; re-import
+            renamed = os.path.join(self.d, label.replace(" ", "_") + ".csv")
+            write_candles_mt5(renamed, [type("C", (), {"ts": x.ts, "open": x.open, "high": x.high, "low": x.low, "close": x.close}) for x in self.cs])
+            c, _, rep = lr.load_mt5_csv(renamed)
+            again = lr.discover(c, rep["tf_seconds"], dict(STEP, provider=label), self.ledger)
+            self.assertEqual(again["discovery"]["status"], "AWAITING_FRESH_HOLDOUT")
+        self.assertEqual(self.holdouts(self.ledger), 1)
+
+    def test_relabelling_the_symbol_does_not_reopen_a_spent_holdout(self):
+        lr.discover(self.cs, self.tf, STEP, self.ledger)
+        out = lr.discover(self.cs, self.tf, dict(STEP, symbol="US30"), self.ledger)
+        self.assertEqual(out["status"], "HOLDOUT_SPENT_UNDER_ANOTHER_LABEL")
+        self.assertEqual(self.holdouts(self.ledger), 1)
+
+    def test_pine_research_round_runs_locally_and_reports_no_orders(self):
+        pine = os.path.join(os.path.dirname(__file__), "fixtures", "us30_all_day_long.pine")
+        out = lr.research_pine(self.cs, self.tf, STEP, pine, os.path.join(self.d, "pine.sqlite"))
+        self.assertFalse(out["orders_enabled"])
+        self.assertIn("status", out["round"])
+
+
 if __name__ == "__main__":
     unittest.main()

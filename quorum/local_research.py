@@ -139,21 +139,83 @@ def _ledger(db_path, symbol):
     return conn, ResearchLedger(conn), EvolutionStore(conn, baseline_markets=(symbol,))
 
 
-def discover(candles, tf, profile, db_path, now=None):
-    """One discovery round on the qualified tail, via the existing gates: training screen, neighbours, one holdout look per round, nulls, stress."""
-    from .step_discovery import discovery_round
+CANON_PROVIDER = "LOCAL"       # the holdout ledger key never depends on file names, profile labels or how often a file is imported
+
+
+def _fp(c):
+    return hashlib.sha1(f"{c.ts}|{c.close:.6f}".encode()).hexdigest()[:16]
+
+
+def _guard_tables(conn):
+    conn.execute("CREATE TABLE IF NOT EXISTS local_spent_bars(fp TEXT PRIMARY KEY, symbol TEXT NOT NULL, tf INTEGER NOT NULL)")
+
+
+def relabel_conflict(conn, candles, symbol):
+    """The same bars (time and close) that were inside a spent holdout under a different symbol label cannot be used for a fresh look."""
+    _guard_tables(conn)
+    tail = candles[int(len(candles) * 0.5):]
+    for i in range(0, len(tail), 400):
+        chunk = {_fp(c) for c in tail[i:i + 400]}
+        rows = conn.execute("SELECT DISTINCT symbol FROM local_spent_bars WHERE fp IN (%s)" % ",".join("?" * len(chunk)), list(chunk)).fetchall()
+        if any(r[0] != symbol for r in rows):
+            return sorted({r[0] for r in rows})
+    return None
+
+
+def remember_spent(conn, candles, symbol, tf):
+    _guard_tables(conn)
+    row = conn.execute("SELECT MIN(start_ts), MAX(end_ts) FROM rl_holdouts WHERE symbol=? AND provider=? AND timeframe=?", (symbol, CANON_PROVIDER, tf)).fetchone()
+    if row and row[0] is not None:
+        conn.executemany("INSERT OR IGNORE INTO local_spent_bars VALUES (?,?,?)", [(_fp(c), symbol, tf) for c in candles if row[0] <= c.ts <= row[1]])
+    conn.commit()
+
+
+def _prepare_round(candles, tf, profile, db_path):
     from .evolution import MARKETS
     if profile["symbol"] not in MARKETS:
         raise LocalDataError("profile symbol must be one of " + ", ".join(sorted(MARKETS)))
     q = qualify(candles, tf, profile)
     if q["verdict"] == "NOT_QUALIFIED":
-        return {"status": "DATA_NOT_QUALIFIED", "qualification": q}
+        return q, None, None, None, {"status": "DATA_NOT_QUALIFIED", "qualification": q}
     tail = [c for c in candles if c.ts >= q["qualified_from"]]
-    base = cost_scenarios(profile)["base"]
     conn, ledger, store = _ledger(db_path, profile["symbol"])
-    rep = discovery_round(ledger, store, candles=tail, tf=tf, symbol=profile["symbol"], provider=profile["provider"], now=int(now or time.time()),
+    other = relabel_conflict(conn, tail, profile["symbol"])
+    if other:
+        conn.close()
+        return q, None, None, None, {"status": "HOLDOUT_SPENT_UNDER_ANOTHER_LABEL", "labels": other, "qualification": q,
+                                     "explanation": "These bars were inside a holdout that was already looked at under another symbol label. No candidate was tested."}
+    return q, tail, (conn, ledger, store), cost_scenarios(profile)["base"], None
+
+
+def research_pine(candles, tf, profile, pine_path, db_path, now=None, qty_step=None):
+    """The existing bounded Pine round on local data: baseline on the training section, input optimisation, bounded logic mutations,
+    neighbour robustness, one holdout look per strategy lineage, random-entry controls and 2x cost stress. Holdout memory is in db_path."""
+    from .pine_lab import research_round
+    q, tail, parts, base, early = _prepare_round(candles, tf, profile, db_path)
+    if early:
+        return early
+    conn, ledger, store = parts
+    inst = {"mintick": float(profile["point"]), "qty_step": qty_step or float(profile.get("qty_step", 0.01))}
+    rep = research_round(ledger, store, source=open(pine_path, encoding="utf-8").read(), candles=tail, tf=tf, symbol=profile["symbol"], provider=CANON_PROVIDER,
+                         now=int(now or time.time()), spread=base, source_label="local-research", instrument=inst)
+    conn.commit()
+    remember_spent(conn, tail, profile["symbol"], tf)
+    conn.close()
+    return {"qualification": q, "round": rep, "pine_sha256": sha256_file(pine_path), "orders_enabled": False}
+
+
+def discover(candles, tf, profile, db_path, now=None):
+    """One discovery round on the qualified tail, via the existing gates: training screen, neighbours, one holdout look per round, nulls, stress."""
+    from .step_discovery import discovery_round
+    q, tail, parts, base, early = _prepare_round(candles, tf, profile, db_path)
+    if early:
+        return early
+    conn, ledger, store = parts
+    rep = discovery_round(ledger, store, candles=tail, tf=tf, symbol=profile["symbol"], provider=CANON_PROVIDER, now=int(now or time.time()),
                           spread=base, source_label="local-research", floor=0.0, unit=base or float(profile["point"]), execution_verified=False)
     conn.commit()
+    remember_spent(conn, tail, profile["symbol"], tf)
+    conn.close()
     keep = ("status", "reason", "candidates_tested", "rejected_on_training", "screened", "holdout_looks", "classification", "random_entry_p", "alpha_adjusted")
     return {"qualification": q, "discovery": {k: rep[k] for k in keep if k in rep}}
 
@@ -182,14 +244,14 @@ def render(report):
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="quorum.local_research", description=__doc__)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("check", "discover", "evaluate"):
+    for name in ("check", "discover", "evaluate", "research-pine"):
         p = sub.add_parser(name)
         p.add_argument("--csv", required=True)
         p.add_argument("--profile", required=True, help="JSON file: symbol, provider, point, spread_points, closed_windows, server_utc_offset_seconds")
         p.add_argument("--out", required=True, help="folder for the report (created if needed)")
-        if name == "discover":
+        if name in ("discover", "research-pine"):
             p.add_argument("--ledger", default="", help="sqlite file that remembers spent holdouts (default: inside --out)")
-        if name == "evaluate":
+        if name in ("evaluate", "research-pine"):
             p.add_argument("--pine", required=True)
             p.add_argument("--qty-step", type=float, default=None)
     a = ap.parse_args(argv)
@@ -200,6 +262,9 @@ def main(argv=None):
     if a.cmd == "discover":
         os.makedirs(a.out, exist_ok=True)
         report.update(discover(candles, tf, profile, a.ledger or os.path.join(a.out, "holdout_ledger.sqlite")))
+    elif a.cmd == "research-pine":
+        os.makedirs(a.out, exist_ok=True)
+        report.update(research_pine(candles, tf, profile, a.pine, a.ledger or os.path.join(a.out, "holdout_ledger.sqlite"), qty_step=a.qty_step))
     elif a.cmd == "evaluate":
         report["evaluation"] = evaluate_pine(candles, tf, profile, a.pine, qty_step=a.qty_step)
     os.makedirs(a.out, exist_ok=True)

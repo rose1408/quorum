@@ -20,3 +20,9 @@ test("RMA and EMA start the way TradingView does",()=>{
   const r=new RMA(3);assert.ok(Number.isNaN(r.update(3))&&Number.isNaN(r.update(6)));assert.equal(r.update(9),6);assert.equal(r.update(12),8);
   const e=new EMA(3);assert.equal(e.update(10),10);assert.equal(e.update(20),15);
 });
+test("synthetic fixture 2 exercises the volatility-breakout source on both sides, with the wider breakout stop",()=>{
+  const {candles,signals}=load("fusion_real2.json"),sig=fusionSignals(candles);
+  const br=signals.filter(s=>s[2]==="BREAKOUT");assert.ok(br.some(s=>s[1]===1)&&br.some(s=>s[1]===-1)&&br.length>=10);
+  assert.ok(br.every(s=>s[3]===2));
+  for(const s of br.slice(0,6)){const p=fusionPlan(candles,sig,s[0]);assert.ok(p.side===1?p.stop<p.entry&&p.tp1>p.entry:p.stop>p.entry&&p.tp1<p.entry);}
+});

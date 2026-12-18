@@ -32,8 +32,19 @@ The holdout memory file is `holdout_ledger.sqlite` in the output folder. Keep it
 ```
 The report lists `zero_qty_exit_bars`; if it is above 0, partial exits rounded to zero at that quantity step and the result is not meaningful.
 
+7. Run the full bounded Pine round (input optimisation on the training section, bounded logic changes, neighbour robustness, one holdout look per strategy lineage, random-entry control, double-cost stress):
+```powershell
+.\.venv\Scripts\python.exe -m quorum.local_research research-pine --csv D:\data\XAUUSDm_M15.csv --profile D:\data\xau_profile.json --pine D:\data\fusion.pine --qty-step 0.01 --out D:\research\xau
+```
+
+## Holdout memory
+`holdout_ledger.sqlite` remembers every holdout that was looked at. The memory does not depend on the file name, the profile label or how many times you import the same file: the key is the symbol and timeframe, and the bars themselves are fingerprinted, so giving the same bars another symbol label is refused. Back this file up with your data; do not delete it. A new look needs at least 200 new bars after the spent one.
+
+## Offline operation
+The tool imports no network module (a test checks this), and the commands above only read your files and write the report folder. Keep your own firewall rules if you want extra assurance. Windows itself may still send its own telemetry; that is outside Quorum.
+
 ## What the numbers mean
 Results are research only and are not evidence of profit. A strategy is eligible only after the holdout look passes; one round does not make it so. Spreads and swap rates you enter are dated observations. The two stress levels multiply the cost by 2 and 3.
 
 ## Not included on purpose
-Parameter tuning of the Premium Fusion inputs on the local file is not built yet; it will reuse the same training-only evaluation and the same holdout ledger. No second dashboard exists; reports are plain files.
+No second dashboard exists; reports are plain files. Files from Deriv are not to be processed until Deriv confirms permission.
