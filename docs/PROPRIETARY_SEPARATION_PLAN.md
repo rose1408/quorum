@@ -31,3 +31,38 @@ Status: **plan only.** Nothing was moved, deleted, republished or rewritten, rep
 
 ## 4. Risks to check before step 1 or 2
 Worker bundle (`dist/worker.single.mjs`) is generated from these files and is tracked, so it must be regenerated in the same PR. The collectors and the research runner pull code from `main`; a broken stub would stop them, so the stub must pass the existing parity tests first. D1 holds the owner's real strategy text already; access to it is through `/api/lab/*`, which requires the owner's Cloudflare Access login (code-reviewed; live check not possible from this session because its network allowlist blocks the Worker host).
+
+## 5. Architectural direction (approved in principle 2026-12-18; no migration approved)
+Requirements the implementation must meet, each with a test before any file moves:
+1. **Fail closed.** If the private strategy package is missing, unreadable, of the wrong version or fails its checksum, the runner, discovery and Worker refuse to start any strategy work that needs it and record `PRIVATE_MODULE_MISSING`. They never fall back to a stub.
+2. **Stubs cannot become production strategies.** Public stubs carry a fixed marker (`NEUTRAL_STUB`) and produce no trade signals. Registration, the runner, the Worker rule loader and the report writer reject any strategy carrying the marker unless the run is explicitly a test fixture run. A test fails if a stub reaches the production registry.
+3. **Equivalent tests for the real implementations.** The private repository holds parity tests (Python against JavaScript) and the existing behaviour tests, run on synthetic fixtures in the private repository's own checks. The public repository's six checks keep testing interfaces and gates against stubs. A release step must show both suites green on the same commit pair.
+4. **Credentials unreachable from untrusted pull requests.** The deploy key lives only as a secret scoped to a protected environment of workflows that run on `main` or on the owner's manual trigger. Workflows triggered by pull requests (including forks and Dependabot) get no secret and run on stubs only. No `pull_request_target` checkout of pull request code with secrets.
+5. **Private Worker bundles never enter the public repository.** The public repository's tracked `cloud/dist/worker.single.mjs` is built from stubs only and is not deployed to production. The production bundle is built privately, never committed publicly, and its SHA-256 is recorded in the ledger.
+6. **No transfer of restricted data.** Restricted historical data and results derived from it stay on the owner's computer. The private repository holds code only, not data and not derived result files, unless the owner gives written permission for that content and that service.
+
+Required changes to the sequence in section 3: the public tracked bundle becomes stub-only in step 2 (this alters the current manual deployment path, so the owner must agree to the new deploy procedure before step 2).
+
+## 6. Rollback procedure
+- Each step is a single squash-merge, reverted with one revert PR.
+- Worker: redeploy the previous Worker version from the dashboard (Workers, quorum-ai, Deployments, select the earlier version, Rollback). The previous bundle hash is recorded before each deployment.
+- Runner: the runner pins the private package by version; rolling back means pinning the previous version.
+- The private repository copy is kept until the step has run healthy for a full UTC day.
+- Data: the steps change no database schema and no rows, so D1 needs no rollback; the Time Travel bookmark is still taken before a Worker deployment.
+
+## 7. Impact on free infrastructure
+- Private repositories are free on GitHub Free. The private repository runs no Actions in this plan, so no Actions minutes are used by it.
+- The public repository's Actions allowance is unchanged while it stays public. Making the main repository private would put its Actions under the private-repository allowance and may affect branch-protection enforcement; that is a separate decision and is not part of this plan.
+- Cloudflare: no new resources, Worker or D1 usage changes; budgets unchanged.
+- New operating burden: one deploy-key secret and one extra release step. No paid service is introduced.
+
+## 8. CI compatibility
+- The six required checks (tests 3.10/3.12 on Ubuntu and Windows, parser-tests, source-history) keep their names and run on stubs and synthetic fixtures, with no secrets.
+- The parity tests between the Python and JavaScript ports move with the real implementations and must be satisfied by a stub-compatible interface test in the public repository.
+- Before step 2 merges, the six checks must pass on a branch containing the stubs, and a second run with the private package present must pass in the private checks.
+
+## 9. Historical exposure limitations
+- Moving files does not remove earlier versions: they remain in Git history, forks, clones, caches and pull request diffs of the public repository.
+- Zero secret-scanning alerts says nothing about strategy logic, because it is not a secret pattern.
+- Only a history rewrite (force-push, affecting branch protection, open pull requests and existing clones) or making the repository private reduces future exposure, and neither fully recalls what was already copied. Neither is approved or proposed now.
+- Any rotation of values that may have been exposed is the owner's call; the plan stores no credentials in the repository.
