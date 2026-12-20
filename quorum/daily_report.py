@@ -114,12 +114,34 @@ def gather(b, now, targets=None):
 STANDBY_OF = {"worker-news-collector": "github-news-collector"}
 
 
+PRIMARY_HEALTHY = ("ONLINE", "PARTIAL_")      # the same states the Worker itself treats as a working news collector (newsCycle)
+
+
 def standby_covered(w, collectors):
+    """A failing standby is covered only when its primary EXPLICITLY reports a working state and a fresh heartbeat. An unknown, missing,
+    stale, failed, stopped or any other status is not healthy, so the alert stays."""
     primary_id = STANDBY_OF.get(w["id"])
     if not primary_id:
         return False
     p = [c for c in collectors if c["id"] == primary_id]
-    return bool(p) and p[0]["age"] <= STALE_HEARTBEAT and not str(p[0]["status"]).startswith(("FAILED", "STOPPED"))
+    if not p or p[0]["age"] > STALE_HEARTBEAT:
+        return False
+    st = str(p[0]["status"])
+    return st == "ONLINE" or st.startswith("PARTIAL_")
+
+
+def market_note(s, as_of):
+    """What to tell the reader about a feed that has been quiet for a while. Returns "stalled", "closed", "reopened" or None.
+    closed: a calendar feed whose market is shut right now. reopened: the market is open again but the first expected bar is inside the grace
+    period, so it is not yet a stall. Feeds without an evidence-backed calendar are never described as closed."""
+    last = s["last_candle"]
+    if last is None or as_of - last <= STALE_CANDLE:
+        return None
+    if is_stale(s, as_of):
+        return "stalled"
+    if market_calendar.assignment_for(s["symbol"], s["provider"]) is None:
+        return "stalled"
+    return "reopened" if market_calendar.is_open(as_of) else "closed"
 
 
 def is_stale(s, as_of):
@@ -195,15 +217,15 @@ def _stream_lines(f):
             out.append(f"- {name}: status unavailable right now.")
             continue
         fresh = _ago(f["as_of"], s["last_candle"])
-        stale = is_stale(s, f["as_of"])
-        closed = not stale and s["last_candle"] is not None and f["as_of"] - s["last_candle"] > STALE_CANDLE
+        mn = market_note(s, f["as_of"])
         if s["qualified"] >= MIN_BARS:
             ready += 1
             state = f"Enough clean price history ({s['qualified']:,} bars)."
         else:
             waiting += 1
             state = f"Still building clean history: {s['qualified']:,} of {MIN_BARS:,} bars needed ({min(100, s['qualified'] * 100 // MIN_BARS)}%)."
-        note = f" Latest price {fresh}." + (" This looks stalled." if stale else " The market is closed, so no new bars are expected yet." if closed else "")
+        note = f" Latest price {fresh}." + {"stalled": " This looks stalled.", "closed": " The market is closed, so no new bars are expected yet.",
+                                                                      "reopened": " The market has reopened; the first new bar is not overdue yet."}.get(mn, "")
         gaps = s["unresolved"]
         extra = f" {gaps} unexplained gap{'s' if gaps != 1 else ''} in the data." if gaps else ""
         out.append(f"- {name}: {state}{note}{extra}")

@@ -2,7 +2,7 @@ import json, unittest
 from quorum.d1 import SqliteD1
 from quorum import lab_outbox
 from quorum.lab_runner import Runner, shared_schema
-from quorum.daily_report import is_stale, gather, render, blockers, enqueue_if_due, report_day, KIND
+from quorum.daily_report import is_stale, market_note, gather, render, blockers, enqueue_if_due, report_day, KIND
 from quorum.notify_email import compose, deliver, config
 
 T = 1_800_000_000 - (1_800_000_000 % 86400) + 3600     # 01:00 UTC = 09:00 PHT
@@ -42,6 +42,91 @@ class WeekendAwareStaleTests(unittest.TestCase):
 
     def test_no_candle_is_not_reported_as_stale(self):
         self.assertFalse(is_stale(dict(self.GOLD, last_candle=None), _utc(2026, 12, 20, 7, 23)))
+
+
+def _feed(sym, tf, last, prov="BIQUOTE_AGGREGATE"):
+    return {"symbol": sym, "provider": prov, "tf": tf, "last_candle": last}
+
+
+class SessionBoundaryTests(unittest.TestCase):
+    """is_stale / market_note around closes, reopenings, grace and DST for the calendar feeds (gold and US30, M5 and M15)."""
+    CASES = (("XAUUSD", 300), ("XAUUSD", 900), ("US30", 300))
+
+    def last_bar(self, close_utc, tf):
+        return close_utc - tf                      # the last bar that fits before the close
+
+    def test_weekend_closed_then_reopened_then_stalled_winter(self):
+        close = _utc(2026, 12, 18, 22, 0)         # Friday 17:00 New York (EST)
+        for sym, tf in self.CASES:
+            f = lambda t: (market_note(_feed(sym, tf, self.last_bar(close, tf)), t), is_stale(_feed(sym, tf, self.last_bar(close, tf)), t))
+            self.assertEqual(f(_utc(2026, 12, 20, 7, 0)), ("closed", False), (sym, tf))
+            self.assertEqual(f(_utc(2026, 12, 20, 22, 55)), ("closed", False), (sym, tf))          # five minutes before the reopen: still closed
+            self.assertEqual(f(_utc(2026, 12, 20, 23, 10)), ("reopened", False), (sym, tf))        # reopened at 23:00, bar not overdue
+            self.assertEqual(f(_utc(2026, 12, 21, 2, 10)), ("stalled", True), (sym, tf))           # more than the 3 h grace after the reopen
+
+    def test_daily_break_is_never_reported_as_a_stall_or_a_closure_after_it_ends(self):
+        for sym, tf in self.CASES:
+            s = _feed(sym, tf, _utc(2026, 12, 16, 22, 0) - tf)        # Wednesday, last bar before the 17:00-18:00 break
+            self.assertFalse(is_stale(s, _utc(2026, 12, 16, 22, 59)))
+            self.assertIsNone(market_note(s, _utc(2026, 12, 16, 23, 10)))        # under 3 h of silence: no note at all
+            self.assertEqual(market_note(s, _utc(2026, 12, 17, 2, 30)), "stalled")   # reopened 23:00, nothing for 3.5 h
+
+    def test_missing_final_session_candles_are_a_real_stall_not_a_closure(self):
+        for sym, tf in self.CASES:
+            s = _feed(sym, tf, _utc(2026, 12, 18, 22, 0) - 3 * tf)    # the last two bars before the close never arrived
+            self.assertEqual(market_note(s, _utc(2026, 12, 19, 12, 0)), "stalled", (sym, tf))
+            self.assertTrue(is_stale(s, _utc(2026, 12, 19, 12, 0)))
+
+    def test_dst_autumn_close_and_reopen_use_the_summer_to_winter_offsets(self):
+        close = _utc(2026, 10, 30, 21, 0)          # Friday 17:00 New York is 21:00 UTC while daylight time is still on
+        for sym, tf in self.CASES:
+            s = _feed(sym, tf, self.last_bar(close, tf))
+            self.assertEqual(market_note(s, _utc(2026, 11, 1, 7, 0)), "closed")
+            self.assertEqual(market_note(s, _utc(2026, 11, 1, 22, 50)), "closed")            # 18:00 New York is 23:00 UTC after the change
+            self.assertEqual(market_note(s, _utc(2026, 11, 1, 23, 10)), "reopened")
+            self.assertEqual(market_note(s, _utc(2026, 11, 2, 2, 30)), "stalled")
+
+    def test_dst_spring_close_and_reopen(self):
+        close = _utc(2026, 3, 6, 22, 0)            # Friday, still winter time
+        for sym, tf in self.CASES:
+            s = _feed(sym, tf, self.last_bar(close, tf))
+            self.assertEqual(market_note(s, _utc(2026, 3, 8, 21, 55)), "closed")             # reopens 18:00 EDT = 22:00 UTC
+            self.assertEqual(market_note(s, _utc(2026, 3, 8, 22, 10)), "reopened")
+            self.assertEqual(market_note(s, _utc(2026, 3, 9, 1, 30)), "stalled")
+
+    def test_feeds_without_a_calendar_are_never_called_closed(self):
+        for sym, prov in (("BTCUSD", "BIQUOTE_AGGREGATE"), ("STEP_INDEX", "DERIV_PUBLIC")):
+            s = _feed(sym, 300, _utc(2026, 12, 18, 21, 55), prov)
+            self.assertEqual(market_note(s, _utc(2026, 12, 20, 7, 0)), "stalled")
+
+
+class StandbyBoundaryTests(unittest.TestCase):
+    def facts(self, workers):
+        d = db()
+        f = gather(d, T)
+        f["workers"] = workers
+        return f
+
+    RUN = {"id": "lab-runner", "status": "RUNNING", "age": 30}
+
+    def test_primary_must_be_explicitly_healthy_and_fresh(self):
+        fb = {"id": "worker-news-collector", "status": "FAILED_HTTP_429", "age": 3600}
+        for status, age, covered in (("ONLINE", 60, True), ("PARTIAL_FEED", 60, True), ("ONLINE", 5000, False), ("UNKNOWN", 60, False),
+                                     ("RUNNING", 60, False), ("DEGRADED", 60, False), ("", 60, False), ("FAILED_HTTP_500", 60, False), ("STOPPED", 60, False)):
+            text = render(self.facts([self.RUN, {"id": "github-news-collector", "status": status, "age": age}, fb]))
+            self.assertEqual("worker news collector is not reporting normally" not in text, covered, (status, age))
+
+    def test_missing_primary_does_not_cover_the_fallback(self):
+        text = render(self.facts([self.RUN, {"id": "worker-news-collector", "status": "FAILED_HTTP_429", "age": 3600}]))
+        self.assertIn("worker news collector is not reporting normally", text)
+
+    def test_unhealthy_primary_and_a_fallback_failure_older_than_the_old_record_limit(self):
+        from quorum.daily_report import OLD_RECORD_SECONDS
+        text = render(self.facts([self.RUN, {"id": "github-news-collector", "status": "FAILED_HTTP_500", "age": 60},
+                                  {"id": "worker-news-collector", "status": "FAILED_HTTP_429", "age": OLD_RECORD_SECONDS + 10}]))
+        self.assertIn("github news collector is not reporting normally", text)       # the primary problem is reported
+        self.assertIn("worker news collector has not reported for more than 2 days", text)    # the old fallback is history only
+        self.assertNotIn("worker news collector is not reporting normally", text)
 
 
 class DailyReportTests(unittest.TestCase):
