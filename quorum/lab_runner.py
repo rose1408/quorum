@@ -333,6 +333,11 @@ class Runner:
                 if sym in _SMC_SYMBOLS:
                     self.queue.enqueue("DISCOVERY_ROUND", f"smc:{sym}:{prov}:300:{now // 86400}", {"symbol": sym, "provider": prov, "tf": 300, "day": now // 86400, "family": _SMC_FAMILY}, now)
                     n += 1
+            for sym, prov in DISCOVERY_MARKETS:       # separate Step Index regime family (new logic, own ledger family); never reopens step-discovery-v1
+                from .step_regime_discovery import SYMBOLS as _SR_SYMBOLS, FAMILY as _SR_FAMILY
+                if sym in _SR_SYMBOLS:
+                    self.queue.enqueue("DISCOVERY_ROUND", f"sr:{sym}:{prov}:300:{now // 86400}", {"symbol": sym, "provider": prov, "tf": 300, "day": now // 86400, "family": _SR_FAMILY}, now)
+                    n += 1
             # a static owner-imported native snapshot is evaluated ONCE per dataset id (never daily): it cannot supply fresh validation bars
             try:
                 for ds in self.backend.query("SELECT dataset_id, symbol, provider, timeframe_seconds FROM lab_datasets WHERE provider=?", [NATIVE_PROVIDER]):
@@ -437,6 +442,10 @@ class Runner:
         fam = None
         if p.get("family") == "smc-sr-v1":
             from . import smc_discovery as fam
+            if p["symbol"] not in fam.SYMBOLS:
+                return {"status": "FAMILY_NOT_APPLICABLE", "symbol": p["symbol"]}
+        if p.get("family") == "step-regime-v1":
+            from . import step_regime_discovery as fam
             if p["symbol"] not in fam.SYMBOLS:
                 return {"status": "FAMILY_NOT_APPLICABLE", "symbol": p["symbol"]}
         rep = discovery_round(ResearchLedger(conn), EvolutionStore(conn, baseline_markets=BASELINE_MARKETS), candles=candles, tf=p["tf"], symbol=p["symbol"],
