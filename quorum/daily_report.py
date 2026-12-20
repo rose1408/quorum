@@ -37,6 +37,30 @@ def _ts(t):
     return "n/a" if not t else datetime.datetime.fromtimestamp(int(t), datetime.timezone.utc).strftime("%Y-%m-%d %H:%MZ")
 
 
+REGIME_TOTAL = 30      # size of the step-regime-v1 candidate pool
+
+
+def _step_regime(rows):
+    """Newest status and cumulative candidates tested for the Step Index regime family, from its own daily jobs. None when it has not run."""
+    if not rows:
+        return None
+    latest, tested = None, 0
+    for r in rows:
+        try:
+            j = json.loads(r["result_json"]) or {}
+        except Exception:
+            continue
+        if latest is None:
+            latest = j
+        tested += int(j.get("candidates_tested") or 0)
+    if latest is None:
+        return None
+    status = latest.get("status") or "UNKNOWN"
+    if status == "FAMILY_EXHAUSTED":
+        tested = REGIME_TOTAL              # exhausted means every candidate has a ledger state, whatever the retained job history shows
+    return {"status": status, "tested": min(tested, REGIME_TOTAL), "fresh": latest.get("fresh_bars"), "reason": latest.get("reason")}
+
+
 def gather(b, now, targets=None):
     if targets is None:
         from .lab_runner import TARGETS as targets
@@ -55,7 +79,8 @@ def gather(b, now, targets=None):
         rep = json.loads(qr[0]["report_json"]) if qr else None
         f["streams"].append({"symbol": sym, "provider": prov, "tf": tf, "last_candle": (last[0]["m"] if last else None),
                              "bars": rep and rep.get("bars"), "qualified": rep and rep.get("qualified_bars"), "verdict": rep and rep.get("verdict"),
-                             "reason": rep and rep.get("reason"), "gaps": rep and rep.get("gap_total"), "unresolved": rep and rep.get("unresolved_total")})
+                             "reason": rep and rep.get("reason"), "gaps": rep and rep.get("gap_total"), "unresolved": rep and rep.get("unresolved_total"),
+                             "classes": (rep or {}).get("classes") or {}})
     agg = need("aggregation", _q(b, "SELECT dataset_key,report_json FROM lab_quality_reports WHERE dataset_key LIKE '%:M5_AGG_CHECK' ORDER BY created_at DESC LIMIT 6"))
     f["aggregation"] = []
     for r in agg or []:
@@ -69,6 +94,8 @@ def gather(b, now, targets=None):
     disc = need("discovery", _q(b, "SELECT COUNT(*) AS n FROM rl_experiments WHERE kind='discovery_train'"))
     looks = need("discovery_looks", _q(b, "SELECT COUNT(*) AS n FROM rl_experiments WHERE kind='discovery_holdout'"))
     f["discovery"] = {"candidates_tested": disc[0]["n"] if disc else None, "holdout_looks": looks[0]["n"] if looks else None}
+    sr = need("step_regime", _q(b, "SELECT result_json FROM lab_jobs WHERE idem_key LIKE 'sr:%' AND status='DONE' ORDER BY updated_at DESC LIMIT 60"))
+    f["step_regime"] = _step_regime(sr)
     jobs = need("jobs", _q(b, "SELECT kind,status,COUNT(*) AS n FROM lab_jobs WHERE updated_at>=? GROUP BY kind,status", (since,)))
     f["jobs"] = {f"{r['kind']}:{r['status']}": r["n"] for r in (jobs or [])}
     rounds = need("rounds", _q(b, "SELECT result_json FROM lab_jobs WHERE kind='RESEARCH_ROUND' AND updated_at>=? AND status='DONE' LIMIT 50", (since,)))
@@ -226,8 +253,15 @@ def _stream_lines(f):
             state = f"Still building clean history: {s['qualified']:,} of {MIN_BARS:,} bars needed ({min(100, s['qualified'] * 100 // MIN_BARS)}%)."
         note = f" Latest price {fresh}." + {"stalled": " This looks stalled.", "closed": " The market is closed, so no new bars are expected yet.",
                                                                       "reopened": " The market has reopened; the first new bar is not overdue yet."}.get(mn, "")
-        gaps = s["unresolved"]
-        extra = f" {gaps} unexplained gap{'s' if gaps != 1 else ''} in the data." if gaps else ""
+        cl = s.get("classes") or {}
+        nodata, unexpl = cl.get("PROVIDER_HAS_NO_DATA", 0), cl.get("UNEXPLAINED_MISSING", 0)
+        extra = ""
+        if nodata:
+            extra += f" {nodata} gap{'s' if nodata != 1 else ''} where the feed itself had no prices (cannot be recovered from that feed)."
+        if unexpl:
+            extra += f" {unexpl} gap{'s' if unexpl != 1 else ''} we cannot explain."
+        if not cl and s["unresolved"]:
+            extra = f" {s['unresolved']} gap{'s' if s['unresolved'] != 1 else ''} still unresolved."
         out.append(f"- {name}: {state}{note}{extra}")
     return out, ready, waiting
 
@@ -274,6 +308,15 @@ def render(f):
     rej = f["rejections_24h"]
     if rej:
         L.append(f"- Ideas rejected: {sum(r['n'] for r in rej)}, mostly because {REASONS.get(rej[0]['reason'], rej[0]['reason'].replace('_', ' ').lower())}.")
+    sr = f.get("step_regime")
+    if sr:
+        st = sr["status"]
+        what = ("waiting for enough new price data after the last final test (" + (f"{sr['fresh']} of 200 new bars so far" if sr.get("fresh") is not None else "not enough yet") + ")") if st == "AWAITING_FRESH_HOLDOUT" \
+            else "all candidates tested" if st == "FAMILY_EXHAUSTED" else "no candidate passed the checks" if st in ("REJECTED", "NO_CANDIDATE") \
+            else "needs clean data first" if st in ("DATA_NOT_QUALIFIED", "INSUFFICIENT_DATA") else st.replace("_", " ").lower()
+        L.append(f"- Step Index new-logic family (trend, range, breakout, exhaustion, regime switch): {sr['tested']} of {REGIME_TOTAL} candidate ideas tested; latest run: {what}.")
+    elif f.get("step_regime") is None and "step_regime" not in f["unavailable"]:
+        L.append("- Step Index new-logic family: has not run yet (it runs once a day, as soon as the research runner has picked up the update).")
     d = f["discovery"]
     L.append(f"- All time: {f['rejections_total']} ideas rejected, {f['strategies']} strategies on file, {d['holdout_looks']} final tests on held-back data used.")
     L += ["", "PAPER TESTING", "- " + ("No paper trades yet; nothing has qualified to be watched." if not f["paper_trades"] and not f["paper_watches"] else
@@ -284,23 +327,31 @@ def render(f):
     n = f["outbox_24h"]
     L.append("- Alerts sent in the last 24 hours: " + (", ".join(f"{o['kind'].replace('_', ' ').lower()} ({o['n']})" for o in n) if n else "none."))
     L += ["", "WHAT NEEDS ATTENTION"]
-    if bl:
-        for x in bl:
-            m = re.match(r"(\w+): (\d+) qualified bars", x)
-            if m:
-                L.append(f"- {MARKET_NAMES.get(m.group(1), m.group(1))}: more clean price history is needed before research can start ({int(m.group(2)):,} of {MIN_BARS:,}). It usually grows as data keeps arriving, but a new gap in the data can set it back.")
-            elif "newest collector candle" in x:
-                L.append(f"- {MARKET_NAMES.get(x.split(':')[0], x.split(':')[0])}: price updates look stalled.")
-            elif x.startswith("report data unavailable"):
-                L.append("- Some report figures could not be read this time: " + x.split(": ", 1)[1] + ".")
-            else:
-                L.append(f"- {x}")
-    elif not bad:
+    notes = {}                                   # market -> [short notes], so each market appears once
+    for st_ in f["streams"]:
+        name = MARKET_NAMES.get(st_["symbol"], st_["symbol"])
+        tfn = f"{st_['tf'] // 60}-minute"
+        if st_["qualified"] is not None and st_["qualified"] < MIN_BARS:
+            notes.setdefault(name, []).append(f"{tfn} chart needs more clean history ({st_['qualified']:,} of {MIN_BARS:,})")
+        if is_stale(st_, now):
+            notes.setdefault(name, []).append(f"{tfn} price updates look stalled")
+    for name, ns in notes.items():
+        L.append(f"- {name}: " + "; ".join(ns) + ".")
+    if notes:
+        L.append("  History usually grows as data keeps arriving, but a new gap can set it back. Gaps where the feed had no prices cannot be filled in.")
+    for x in bl:
+        if x.startswith("report data unavailable"):
+            L.append("- Some report figures could not be read this time: " + x.split(": ", 1)[1] + ".")
+        elif not re.match(r"\w+: \d+ qualified bars", x) and "newest collector candle" not in x:
+            L.append(f"- {x}")
+    if not bl and not bad:
         L.append("- Nothing. No action needed from you.")
     if old_records:
         L.append("- For the record: " + ", ".join(w["id"].replace("-", " ") for w in old_records) + " has not reported for more than 2 days (an old record, kept as history; not a current outage).")
     if bad:
         L.append("- Data collection: " + ", ".join(w["id"].replace("-", " ") for w in bad) + " is not reporting normally.")
+    needs_you = bool(bad) or not runner_ok or any(x.startswith("report data unavailable") or x.startswith("research runner") for x in bl)
+    L += ["", "WHAT YOU NEED TO DO", "- " + ("Please look at the items marked as needing a look above." if needs_you else "Nothing today. The waiting items above are the system building history; they do not need you.")]
     L += ["", "Technical figures (database usage, gap counts, worker details) are on the dashboard if you want them."]
     return "\n".join(L)
 

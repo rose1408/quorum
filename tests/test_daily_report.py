@@ -127,6 +127,62 @@ class StandbyBoundaryTests(unittest.TestCase):
         self.assertIn("github news collector is not reporting normally", text)       # the primary problem is reported
         self.assertIn("worker news collector has not reported for more than 2 days", text)    # the old fallback is history only
         self.assertNotIn("worker news collector is not reporting normally", text)
+class EmailRedesignTests(unittest.TestCase):
+    SUN = _utc(2026, 12, 20, 0, 38)
+
+    def facts(self, streams, **kw):
+        d = db()
+        f = gather(d, self.SUN)
+        f["streams"] = streams
+        f["workers"] = [{"id": "lab-runner", "status": "RUNNING", "age": 30}, {"id": "github-news-collector", "status": "ONLINE", "age": 60}]
+        f["collection_errors_24h"] = 0
+        f["unavailable"] = []
+        f.update(kw)
+        return f
+
+    def gold(self, tf, q, classes):
+        return {"symbol": "XAUUSD", "provider": "BIQUOTE_AGGREGATE", "tf": tf, "last_candle": _utc(2026, 12, 18, 21, 55), "qualified": q, "bars": q,
+                "verdict": "NOT_QUALIFIED", "reason": "x", "gaps": 3, "unresolved": sum(classes.values()), "classes": classes}
+
+    def test_market_appears_once_and_weekend_is_not_called_stalled(self):
+        text = render(self.facts([self.gold(300, 404, {"PROVIDER_HAS_NO_DATA": 3, "UNEXPLAINED_MISSING": 1}), self.gold(900, 919, {"UNEXPLAINED_MISSING": 2})]))
+        att = text.split("WHAT NEEDS ATTENTION")[1].split("WHAT YOU NEED TO DO")[0]
+        self.assertEqual(att.count("Gold (XAUUSD)"), 1)
+        self.assertNotIn("stalled", text)
+        self.assertIn("market is closed", text)
+        self.assertIn("3 gaps where the feed itself had no prices", text)
+        self.assertIn("1 gap we cannot explain", text)
+        self.assertNotIn("4 unexplained gaps", text)
+
+    def test_stalled_midweek_is_still_reported(self):
+        g = self.gold(300, 404, {})
+        g["last_candle"] = _utc(2026, 12, 16, 10, 0)
+        text = render(self.facts([g]))
+        self.assertIn("price updates look stalled", text)
+
+    def test_step_regime_line_states(self):
+        base = [self.gold(300, 1200, {})]
+        self.assertIn("has not run yet", render(self.facts(base, step_regime=None)))
+        t = render(self.facts(base, step_regime={"status": "AWAITING_FRESH_HOLDOUT", "tested": 0, "fresh": 80, "reason": None}))
+        self.assertIn("0 of 30 candidate ideas tested", t)
+        self.assertIn("80 of 200 new bars", t)
+        self.assertIn("20 of 30", render(self.facts(base, step_regime={"status": "REJECTED", "tested": 20, "fresh": None, "reason": "NEIGHBOUR_FRAGILE"})))
+
+    def test_you_need_to_do_line(self):
+        ok = render(self.facts([self.gold(300, 1200, {})]))
+        self.assertIn("WHAT YOU NEED TO DO\n- Nothing today", ok)
+        bad = self.facts([self.gold(300, 1200, {})])
+        bad["workers"] = []
+        self.assertIn("look at the items", render(bad))
+
+    def test_step_regime_summary_from_jobs(self):
+        from quorum.daily_report import _step_regime
+        rows = [{"result_json": json.dumps({"status": "REJECTED", "candidates_tested": 20})}, {"result_json": json.dumps({"status": "REJECTED", "candidates_tested": 20})}]
+        r = _step_regime(rows)
+        self.assertEqual((r["status"], r["tested"]), ("REJECTED", 30))     # capped at the pool size
+        self.assertIsNone(_step_regime([]))
+        ex = _step_regime([{"result_json": json.dumps({"status": "FAMILY_EXHAUSTED", "total_candidates": 30})}])
+        self.assertEqual((ex["status"], ex["tested"]), ("FAMILY_EXHAUSTED", 30))
 
 
 class DailyReportTests(unittest.TestCase):
