@@ -2,7 +2,7 @@ import json, unittest
 from quorum.d1 import SqliteD1
 from quorum import lab_outbox
 from quorum.lab_runner import Runner, shared_schema
-from quorum.daily_report import gather, render, blockers, enqueue_if_due, report_day, KIND
+from quorum.daily_report import is_stale, gather, render, blockers, enqueue_if_due, report_day, KIND
 from quorum.notify_email import compose, deliver, config
 
 T = 1_800_000_000 - (1_800_000_000 % 86400) + 3600     # 01:00 UTC = 09:00 PHT
@@ -14,6 +14,34 @@ def db():
     for s in shared_schema():
         d.query(s)
     return d
+
+
+def _utc(y, m, d, h, mi=0):
+    import datetime
+    return int(datetime.datetime(y, m, d, h, mi, tzinfo=datetime.timezone.utc).timestamp())
+
+
+class WeekendAwareStaleTests(unittest.TestCase):
+    GOLD = {"symbol": "XAUUSD", "provider": "BIQUOTE_AGGREGATE", "tf": 300, "last_candle": _utc(2026, 12, 18, 21, 55)}   # last bar before the Friday close
+
+    def test_weekend_closure_is_not_stale_on_a_calendar_feed(self):
+        self.assertFalse(is_stale(self.GOLD, _utc(2026, 12, 20, 7, 23)))      # Sunday morning, market closed
+        self.assertFalse(is_stale(self.GOLD, _utc(2026, 12, 20, 23, 30)))     # 30 minutes after the Sunday reopen: still within grace
+
+    def test_missing_bars_after_the_reopen_are_stale(self):
+        self.assertTrue(is_stale(self.GOLD, _utc(2026, 12, 21, 3, 0)))        # reopened Sunday 23:00 UTC, nothing for 4 hours
+
+    def test_midweek_silence_is_stale(self):
+        g = dict(self.GOLD, last_candle=_utc(2026, 12, 16, 10, 0))
+        self.assertTrue(is_stale(g, _utc(2026, 12, 16, 15, 0)))
+
+    def test_feeds_without_a_calendar_keep_the_strict_rule(self):
+        for sym, prov in (("BTCUSD", "BIQUOTE_AGGREGATE"), ("STEP_INDEX", "DERIV_PUBLIC"), ("XAUUSD", "DERIV_PUBLIC")):
+            s = {"symbol": sym, "provider": prov, "tf": 300, "last_candle": _utc(2026, 12, 18, 21, 55)}
+            self.assertTrue(is_stale(s, _utc(2026, 12, 20, 7, 23)), sym)
+
+    def test_no_candle_is_not_reported_as_stale(self):
+        self.assertFalse(is_stale(dict(self.GOLD, last_candle=None), _utc(2026, 12, 20, 7, 23)))
 
 
 class DailyReportTests(unittest.TestCase):
@@ -123,6 +151,19 @@ class StaleCollectorPresentationTests(unittest.TestCase):
         self.assertIn("old record", text)
         self.assertIn("not a current outage", text)
         self.assertNotIn("is not reporting normally", text)
+
+    def test_standby_news_fallback_429_is_not_an_outage_while_the_primary_is_healthy(self):
+        ok = [{"id": "lab-runner", "status": "RUNNING", "age": 30}, {"id": "github-news-collector", "status": "ONLINE", "age": 60}]
+        text = render(self._facts(ok + [{"id": "worker-news-collector", "status": "FAILED_HTTP_429", "age": 3600}]))
+        self.assertNotIn("worker news collector is not reporting normally", text)
+
+    def test_the_alert_stays_when_the_primary_is_also_down(self):
+        down = [{"id": "lab-runner", "status": "RUNNING", "age": 30}, {"id": "github-news-collector", "status": "FAILED_HTTP_500", "age": 60}]
+        text = render(self._facts(down + [{"id": "worker-news-collector", "status": "FAILED_HTTP_429", "age": 3600}]))
+        self.assertIn("worker news collector is not reporting normally", text)
+        silent = [{"id": "lab-runner", "status": "RUNNING", "age": 30}, {"id": "github-news-collector", "status": "ONLINE", "age": 5000},
+                  {"id": "worker-news-collector", "status": "FAILED_HTTP_429", "age": 3600}]
+        self.assertIn("worker news collector is not reporting normally", render(self._facts(silent)))
 
     def test_recent_failure_is_still_flagged_and_varying_working_status_is_not(self):
         text = render(self._facts([{"id": "lab-runner", "status": "RUNNING", "age": 30}, {"id": "cloud-market-collector", "status": "V12_VARIANT_2_OF_7_PHASE_1", "age": 20},

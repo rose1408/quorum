@@ -11,7 +11,7 @@ or after 00:00 UTC of D. The dedupe key is the date, so a restart, a second runn
 from __future__ import annotations
 import datetime, json, re
 
-from . import lab_outbox
+from . import lab_outbox, market_calendar
 
 KIND = "DAILY_RESEARCH_REPORT"
 PHT = datetime.timezone(datetime.timedelta(hours=8))
@@ -109,6 +109,35 @@ def gather(b, now, targets=None):
     return f
 
 
+# A standby collector (the Worker's own fallback) failing, for example the news feed answering HTTP 429, is not an outage while its primary is
+# fresh and healthy. If the primary is also failing, stopped or silent, nothing is covered and the alert stays.
+STANDBY_OF = {"worker-news-collector": "github-news-collector"}
+
+
+def standby_covered(w, collectors):
+    primary_id = STANDBY_OF.get(w["id"])
+    if not primary_id:
+        return False
+    p = [c for c in collectors if c["id"] == primary_id]
+    return bool(p) and p[0]["age"] <= STALE_HEARTBEAT and not str(p[0]["status"]).startswith(("FAILED", "STOPPED"))
+
+
+def is_stale(s, as_of):
+    """Stale means a bar SHOULD have arrived and did not. On a feed with an evidence-backed session calendar (see market_calendar.ASSIGNMENTS)
+    a closed session is not staleness: the next bar is expected at the first open instant after the last bar, and staleness is measured from
+    there. Feeds without such an assignment keep the strict rule (any silence longer than STALE_CANDLE is reported). Holidays and early closes
+    are not in the calendar, so those still surface as stale, which is the intended fail-closed behaviour."""
+    last = s["last_candle"]
+    if last is None:
+        return False
+    if as_of - last <= STALE_CANDLE:
+        return False
+    if market_calendar.assignment_for(s["symbol"], s["provider"]) is None:
+        return True
+    expected = market_calendar.open_at_or_after(last + s["tf"])
+    return as_of - expected > STALE_CANDLE
+
+
 def blockers(f):
     """Outstanding blockers derived strictly from the gathered facts. Nothing is assumed when a fact is unavailable."""
     out = []
@@ -118,7 +147,7 @@ def blockers(f):
             out.append(f"{name}: qualification status unavailable")
         elif s["qualified"] < MIN_BARS:
             out.append(f"{name}: {s['qualified']} qualified bars, research needs at least {MIN_BARS} (a minimum, not proof of reliability)")
-        if s["last_candle"] is not None and f["as_of"] - s["last_candle"] > STALE_CANDLE:
+        if is_stale(s, f["as_of"]):
             out.append(f"{name}: newest collector candle is {_ts(s['last_candle'])}, which is stale")
     runner = [w for w in f["workers"] if w["id"] == "lab-runner"]
     if not runner:
@@ -166,14 +195,15 @@ def _stream_lines(f):
             out.append(f"- {name}: status unavailable right now.")
             continue
         fresh = _ago(f["as_of"], s["last_candle"])
-        stale = s["last_candle"] is not None and f["as_of"] - s["last_candle"] > STALE_CANDLE
+        stale = is_stale(s, f["as_of"])
+        closed = not stale and s["last_candle"] is not None and f["as_of"] - s["last_candle"] > STALE_CANDLE
         if s["qualified"] >= MIN_BARS:
             ready += 1
             state = f"Enough clean price history ({s['qualified']:,} bars)."
         else:
             waiting += 1
             state = f"Still building clean history: {s['qualified']:,} of {MIN_BARS:,} bars needed ({min(100, s['qualified'] * 100 // MIN_BARS)}%)."
-        note = f" Latest price {fresh}." + (" This looks stalled." if stale else "")
+        note = f" Latest price {fresh}." + (" This looks stalled." if stale else " The market is closed, so no new bars are expected yet." if closed else "")
         gaps = s["unresolved"]
         extra = f" {gaps} unexplained gap{'s' if gaps != 1 else ''} in the data." if gaps else ""
         out.append(f"- {name}: {state}{note}{extra}")
@@ -191,6 +221,7 @@ def render(f):
     recent = [w for w in collectors if w["age"] <= OLD_RECORD_SECONDS]
     old_records = [w for w in collectors if w["age"] > OLD_RECORD_SECONDS and str(w["status"]).startswith(("FAILED", "STOPPED"))]
     bad = [w for w in recent if str(w["status"]).startswith(("FAILED", "STOPPED")) or w["age"] > STALE_HEARTBEAT]
+    bad = [w for w in bad if not standby_covered(w, collectors)]
     collectors = recent
     runner = [w for w in f["workers"] if w["id"] == "lab-runner"]
     runner_ok = bool(runner) and runner[0]["status"] != "STOPPED" and runner[0]["age"] <= STALE_HEARTBEAT
