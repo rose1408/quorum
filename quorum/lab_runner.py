@@ -623,23 +623,44 @@ class Runner:
             except Exception:
                 pass
 
+    def _cost(self, before, t0):
+        """Bounded per-job cost from counters the runner already keeps: no extra query and no extra write. The figures cover the handler only, so
+        the job's own final result write is not in them. The runner executes one job at a time, which is what makes the counter difference this
+        job's own; if a counter is missing or went backwards the measurement is reported as unavailable instead of guessed."""
+        try:
+            after = self.profile.snapshot(self.backend)
+            if not all(hasattr(self.backend, a) for a in ("reads", "writes", "calls")):
+                return {"available": False, "why": "NO_COUNTERS"}
+            d = [a - b for a, b in zip(after, before)]
+            if any(x < 0 for x in d):
+                return {"available": False, "why": "COUNTER_RESET"}
+            return {"available": True, "rows_read": d[0], "rows_written": d[1], "db_calls": d[2], "cache_hits": d[3], "cache_misses": d[4],
+                    "ms": max(0, int(round((self.clock() - t0) * 1000))), "scope": "HANDLER_ONLY"}
+        except Exception:
+            return {"available": False, "why": "ERROR"}
+
     def _execute(self, job):
         started = self.clock()
+        before = self.profile.snapshot(self.backend)
         conn = FencedConnection(self.backend, job, self.clock)
         try:
             fn = self.handlers[job["kind"]]
             result = fn(job, conn)
             if self.clock() - started > JOB_TIME_LIMIT:
                 raise TimeoutError("JOB_TIME_LIMIT")
+            if isinstance(result, dict) and "cost_diag" not in result:         # rides on the result write that happens anyway
+                result = dict(result, cost_diag=self._cost(before, started))
             self.queue.complete(job, result, self.clock())
             return "DONE"
         except StaleFence:
-            return "STALE"  # a newer worker owns this job; write nothing
+            return "STALE"  # a newer worker owns this job; write nothing (so no measurement is stored)
         except D1QuotaError:
             raise
         except Exception as e:  # bounded retry, then dead-letter
             conn.rollback()
-            self.queue.fail(job, f"{type(e).__name__}: {e}", self.clock())
+            c = self._cost(before, started)
+            tag = f"|cost r={c['rows_read']} w={c['rows_written']} q={c['db_calls']} ms={c['ms']}" if c.get("available") else "|cost n/a"
+            self.queue.fail(job, f"{type(e).__name__}: {e}"[:150] + tag, self.clock())
             return "FAILED"
 
     SOURCE = "github-lab-runner"
