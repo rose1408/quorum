@@ -447,7 +447,7 @@ export async function v12JobStep(db,key,now){
  const cal=streamCal(key,now-tf);
  if(rows.length!==V12.SPAN||!V12.validSample(rows,tf,cal))return "V12_AWAITING_CONTIGUOUS_HISTORY";
  const cutoff=rows.at(-1).epoch;
- if(now-cutoff-tf>Math.max(900,3*tf))return "V12_STALE_HISTORY";
+ if(v12Stale(cal,cutoff,now,tf))return "V12_STALE_HISTORY";
  if(prior&&cutoff<Math.max(barAdd(cal,prior.cutoff,V12.FORWARD,tf),prior.forward_start==null?(prior.forward_start??0)+(V12.FORWARD-1)*tf:barAdd(cal,prior.forward_start,V12.FORWARD-1,tf)))return "V12_AWAITING_NEW_WINDOW";
  // Prevent repeated attempts of same immutable hypothesis/cutoff; all variants
  // evaluated even when prior failures alter ordering. No holdout-based tuning.
@@ -809,6 +809,14 @@ export async function feedWatchdog(db,now){
   return raised;
 }
 
+// Stale means a bar SHOULD have arrived and did not. With an evidence-backed session calendar the next expected bar is the first one after the
+// last bar that the calendar says is open, so a weekend or daily break is not staleness; without a calendar the strict rule is kept.
+// Holidays and early closes are not modelled, so those still surface as stale (fail closed).
+export function v12Stale(cal,cutoff,now,tf){
+ const grace=Math.max(900,3*tf);
+ const due=cal&&typeof cal.next==="function"?cal.next(cutoff,tf):cutoff+tf;
+ return now-due>grace;
+}
 // Economic calendar fallback: one slot every 15 minutes, only while the GitHub Actions news collector has gone quiet.
 export async function newsCycle(db,now,runner=runNews){
   if(now%900>=60)return "NOT_DUE";
