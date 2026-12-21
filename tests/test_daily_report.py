@@ -188,21 +188,34 @@ class EmailRedesignTests(unittest.TestCase):
 
     def test_progress_counts_unique_ledger_candidates_not_repeated_records(self):
         d = db()
-        d.query("CREATE TABLE lab_strategies(artifact_id TEXT PRIMARY KEY, root_id TEXT NOT NULL, parent_id TEXT, filename TEXT NOT NULL, language TEXT NOT NULL, source_sha256 TEXT NOT NULL, "
-                "source_text TEXT NOT NULL, symbol TEXT NOT NULL, provider TEXT NOT NULL, timeframe_seconds INTEGER NOT NULL, uploaded_at INTEGER NOT NULL, uploaded_by TEXT NOT NULL)")
         d.query("CREATE TABLE rl_experiments(seq INTEGER PRIMARY KEY AUTOINCREMENT, artifact_id TEXT NOT NULL, kind TEXT NOT NULL, outcome TEXT NOT NULL, dataset_id TEXT, at INTEGER NOT NULL, detail TEXT NOT NULL)")
         from quorum.lab_jobs import SCHEMA as _JOBS
         for ddl in _JOBS:
             d.query(ddl)
-        for i in range(3):
-            d.query("INSERT INTO lab_strategies(artifact_id,root_id,filename,language,source_sha256,source_text,symbol,provider,timeframe_seconds,uploaded_at,uploaded_by) VALUES(?,?,?,?,?,?,?,?,?,?,?)", (f"a{i}", f"a{i}", "f", "pine", "x", "// candidate (step-regime-v1)", "STEP_INDEX", "DERIV_PUBLIC", 300, 1, "t"))
-        d.query("INSERT INTO lab_strategies(artifact_id,root_id,filename,language,source_sha256,source_text,symbol,provider,timeframe_seconds,uploaded_at,uploaded_by) VALUES('old','old','f','pine','x','// candidate (step-discovery-v1)','STEP_INDEX','DERIV_PUBLIC',300,1,'t')")
-        for art in ("a0", "a0", "a0", "a1", "old"):                           # a0 recorded three times; the old family's record never counts
-            d.query("INSERT INTO rl_experiments(artifact_id,kind,outcome,at,detail) VALUES(?,?,?,?,?)", (art, "discovery_train", "RECORDED", 1, "{}"))
+        rows = [("a0", "discovery_train", "range_fade[20, 0.3, 2.0] stop=2.0ATR rr=1.0"), ("a0", "discovery_train", "range_fade[20, 0.3, 2.0] stop=2.0ATR rr=1.0"),
+                ("a0", "discovery_train", "range_fade[20, 0.3, 2.0] stop=2.0ATR rr=1.0"), ("a1", "discovery_train", "exhaustion[6, 2.5, 75] stop=2.0ATR rr=1.0"),
+                ("old", "discovery_train", "ema_cross[9, 21] stop=2ATR rr=1"), ("a2", "neighbour", "regime_switch[20, 0.35] stop=2.0ATR rr=1.0")]
+        for art, kind, label in rows:
+            d.query("INSERT INTO rl_experiments(artifact_id,kind,outcome,at,detail) VALUES(?,?,?,?,?)", (art, kind, "RECORDED", 1, json.dumps({"label": label})))
         d.query("INSERT INTO lab_jobs(job_id,kind,idem_key,params_json,status,attempts,fence,created_at,updated_at,result_json) VALUES('j','DISCOVERY_ROUND','sr:x','{}','DONE',1,1,1,1,?)",
-                  (json.dumps({"status": "REJECTED", "candidates_tested": 20}),))
+                (json.dumps({"status": "REJECTED", "candidates_tested": 20}),))
         f = gather(d, self.SUN)
-        self.assertEqual(f["step_regime"]["tested"], 2)
+        self.assertEqual(f["step_regime"]["tested"], 2)                    # a0 once, a1 once; the other family and non-training records never count
+
+    def test_ledger_unavailable_means_progress_unavailable_not_zero(self):
+        d = db()
+        from quorum.lab_jobs import SCHEMA as _JOBS
+        for ddl in _JOBS:
+            d.query(ddl)
+        d.query("INSERT INTO lab_jobs(job_id,kind,idem_key,params_json,status,attempts,fence,created_at,updated_at,result_json) VALUES('j','DISCOVERY_ROUND','sr:x','{}','DONE',1,1,1,1,?)",
+                (json.dumps({"status": "REJECTED"}),))
+        f = gather(d, self.SUN)                                              # no rl_experiments table at all
+        self.assertIsNone(f["step_regime"]["tested"])
+
+    def test_family_templates_are_disjoint_from_the_original_family(self):
+        from quorum.step_regime_discovery import PARAMS as new
+        from quorum.step_discovery import PARAMS as old
+        self.assertFalse(set(new) & set(old))
 
     def test_every_unresolved_class_and_revision_conflicts_stay_visible(self):
         g = self.gold(300, 404, {"PROVIDER_HAS_NO_DATA": 1, "UNEXPLAINED_MISSING": 1, "REVISION_MISMATCH": 2, "DAILY_BREAK": 12})
@@ -216,20 +229,50 @@ class EmailRedesignTests(unittest.TestCase):
         self.assertIn("revision conflict (two versions of the same bars are kept)", att.split("Blocked by the data source")[1].split("Needs a look")[0])
 
     def test_owner_section_separates_growth_external_blockers_and_failures(self):
+        grow = self.gold(300, 404, {})
+        t = render(self.facts([grow]))
+        self.assertIn("Building up on its own", t)
+        self.assertNotIn("Blocked by the data source", t)
+        self.assertIn("Nothing today", t)
         g = self.gold(300, 404, {"PROVIDER_HAS_NO_DATA": 2})
         g["kinds"] = {"PROVIDER_HAS_NO_DATA": 2}
-        t = render(self.facts([g]))
-        self.assertIn("Building up on its own", t)
-        self.assertIn("Blocked by the data source", t)
-        self.assertNotIn("Needs a look (something", t)
-        self.assertIn("Nothing urgent. Some history cannot grow", t)
+        tb = render(self.facts([g]))
+        self.assertIn("Blocked by the data source", tb)
+        self.assertNotIn("Building up on its own", tb)                       # a data-source-blocked feed is never listed as recovering by itself
+        self.assertNotIn("Still building clean history", tb)
+        self.assertIn("Held back by the data source", tb)
+        self.assertIn("Nothing urgent. Some history cannot grow", tb)
         broken = self.facts([g])
         broken["workers"] = []
-        tb = render(broken)
-        self.assertIn("Needs a look (something is not working", tb)
-        self.assertIn('Please look at the items under "Needs a look"', tb)
-        only_growth = self.gold(300, 404, {})
-        self.assertIn("Nothing today", render(self.facts([only_growth])))
+        tf = render(broken)
+        self.assertIn("Needs a look (something is not working", tf)
+        self.assertIn('Please look at the items under "Needs a look"', tf)
+
+    def test_existing_blocker_messages_are_preserved_including_qualification_unavailable(self):
+        g = self.gold(300, None, {})
+        g["qualified"] = None
+        text = render(self.facts([g]))
+        self.assertIn("qualification status unavailable", text)
+        self.assertIn("Needs a look", text)
+        self.assertIn('Please look at the items under "Needs a look"', text)
+        f = self.facts([g], unavailable=["quality:XAUUSD"])
+        self.assertIn("report figures could not be read", render(f))
+        self.assertTrue(any("qualification status unavailable" in x for x in blockers(f)))
+
+    def test_collector_status_unavailable_is_not_shown_as_healthy(self):
+        for status, expect in (("UNAVAILABLE", "could not be read"), ("NONE", "No collector status is recorded"),
+                               ("STALE_OR_MARKET_CLOSED_UNVERIFIED", "stale or market closed unverified")):
+            g = self.gold(300, 1200, {})
+            g["collector"] = status
+            self.assertIn(expect, render(self.facts([g])), status)
+        ok = self.gold(300, 1200, {})
+        ok["collector"] = "ONLINE"
+        t = render(self.facts([ok]))
+        self.assertNotIn("collector reports", t)
+        self.assertNotIn("could not be read", t)
+        bad = self.gold(300, 1200, {})
+        bad["collector"] = "UNAVAILABLE"
+        self.assertIn("Needs a look", render(self.facts([bad])))             # unknown health is something to look at, not a pass
 
 
 class DailyReportTests(unittest.TestCase):

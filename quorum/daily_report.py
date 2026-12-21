@@ -40,6 +40,13 @@ def _ts(t):
 REGIME_TOTAL = 30      # size of the step-regime-v1 candidate pool
 
 
+def _collector_status(rows):
+    """The collector's own status string; "UNAVAILABLE" when it could not be read (never treated as healthy); "NONE" when no record exists."""
+    if rows is None:
+        return "UNAVAILABLE"
+    return (rows[0].get("status") if rows else None) or "NONE"
+
+
 def _kinds(rep):
     """Counts of UNRESOLVED defects by classification, from the quality report; falls back to the report's class counts."""
     if not rep:
@@ -91,7 +98,7 @@ def gather(b, now, targets=None):
                              "bars": rep and rep.get("bars"), "qualified": rep and rep.get("qualified_bars"), "verdict": rep and rep.get("verdict"),
                              "reason": rep and rep.get("reason"), "gaps": rep and rep.get("gap_total"), "unresolved": rep and rep.get("unresolved_total"),
                              "classes": (rep or {}).get("classes") or {},
-                             "kinds": _kinds(rep), "collector": ((_q(b, "SELECT status FROM quorum_collectors WHERE symbol=? AND provider=? AND timeframe_seconds=?", (sym, prov, tf)) or [{}])[0]).get("status")})
+                             "kinds": _kinds(rep), "collector": _collector_status(_q(b, "SELECT status FROM quorum_collectors WHERE symbol=? AND provider=? AND timeframe_seconds=?", (sym, prov, tf)))})
     agg = need("aggregation", _q(b, "SELECT dataset_key,report_json FROM lab_quality_reports WHERE dataset_key LIKE '%:M5_AGG_CHECK' ORDER BY created_at DESC LIMIT 6"))
     f["aggregation"] = []
     for r in agg or []:
@@ -106,8 +113,12 @@ def gather(b, now, targets=None):
     looks = need("discovery_looks", _q(b, "SELECT COUNT(*) AS n FROM rl_experiments WHERE kind='discovery_holdout'"))
     f["discovery"] = {"candidates_tested": disc[0]["n"] if disc else None, "holdout_looks": looks[0]["n"] if looks else None}
     sr = need("step_regime", _q(b, "SELECT result_json FROM lab_jobs WHERE idem_key LIKE 'sr:%' AND status='DONE' ORDER BY updated_at DESC LIMIT 60"))
-    uniq = _q(b, "SELECT COUNT(DISTINCT s.artifact_id) AS n FROM lab_strategies s JOIN rl_experiments e ON e.artifact_id=s.artifact_id AND e.kind='discovery_train' "
-                 "WHERE s.symbol='STEP_INDEX' AND s.source_text LIKE '%(step-regime-v1)%'")
+    # Authoritative candidate progress: unique artifacts with a training record whose label starts with one of this family's own template names
+    # (disjoint from the original family's templates, which a test enforces). Verified against the production ledger: 30 of 254 training artifacts.
+    from .step_regime_discovery import PARAMS as _REGIME_TEMPLATES
+    marks = [f"{t}[%" for t in sorted(_REGIME_TEMPLATES)]
+    uniq = _q(b, "SELECT COUNT(DISTINCT artifact_id) AS n FROM rl_experiments WHERE kind='discovery_train' AND (" +
+              " OR ".join("json_extract(detail,'$.label') LIKE ?" for _ in marks) + ")", marks)
     f["step_regime"] = _step_regime(sr, int(uniq[0]["n"]) if uniq else None)
     jobs = need("jobs", _q(b, "SELECT kind,status,COUNT(*) AS n FROM lab_jobs WHERE updated_at>=? GROUP BY kind,status", (since,)))
     f["jobs"] = {f"{r['kind']}:{r['status']}": r["n"] for r in (jobs or [])}
@@ -253,6 +264,15 @@ GAP_TEXT = {"PROVIDER_HAS_NO_DATA": "where the feed itself had no prices (cannot
 REVISION_TEXT = " The collector found two different versions of the same bars (a revision conflict); both are kept for review and neither is overwritten."
 
 
+def _blocked(s):
+    """True when the stream has a defect that waiting cannot fix: a feed gap with no prices, any other unresolved class except the ones we
+    cannot explain, or a collector revision conflict."""
+    ks = s.get("kinds")
+    if ks is None:
+        ks = {k: v for k, v in (s.get("classes") or {}).items() if k not in RESOLVED_KINDS}
+    return any(k != "UNEXPLAINED_MISSING" for k in ks) or s.get("collector") == "DATA_REVISION_CONFLICT"
+
+
 def _defect_text(s):
     """Every unresolved defect classification is shown, known ones in plain words and any other one by its own name, plus a revision conflict
     reported by the collector."""
@@ -265,8 +285,15 @@ def _defect_text(s):
         out += f" {n} gap{'s' if n != 1 else ''} " + GAP_TEXT.get(k, f"classified {k.lower().replace('_', ' ')}") + "."
     if not kinds and s.get("unresolved"):
         out += f" {s['unresolved']} gap{'s' if s['unresolved'] != 1 else ''} still unresolved."
-    if s.get("collector") == "DATA_REVISION_CONFLICT":
+    c = s.get("collector")
+    if c == "DATA_REVISION_CONFLICT":
         out += REVISION_TEXT
+    elif c == "UNAVAILABLE":
+        out += " The collector's own status could not be read, so its health is unknown."
+    elif c == "NONE":
+        out += " No collector status is recorded for this feed."
+    elif c and c != "ONLINE":
+        out += f" The collector reports: {c.lower().replace('_', ' ')}."
     return out
 
 
@@ -284,7 +311,12 @@ def _stream_lines(f):
             state = f"Enough clean price history ({s['qualified']:,} bars)."
         else:
             waiting += 1
-            state = f"Still building clean history: {s['qualified']:,} of {MIN_BARS:,} bars needed ({min(100, s['qualified'] * 100 // MIN_BARS)}%)."
+            pct = min(100, s['qualified'] * 100 // MIN_BARS)
+            if _blocked(s):
+                state = (f"Held back by the data source: {s['qualified']:,} of {MIN_BARS:,} clean bars needed ({pct}%). "
+                         "The clean stretch grows only while the feed has no new gaps; the existing gaps cannot be filled.")
+            else:
+                state = f"Still building clean history: {s['qualified']:,} of {MIN_BARS:,} bars needed ({pct}%)."
         note = f" Latest price {fresh}." + {"stalled": " This looks stalled.", "closed": " The market is closed, so no new bars are expected yet.",
                                                                       "reopened": " The market has reopened; the first new bar is not overdue yet."}.get(mn, "")
         extra = _defect_text(s)
@@ -314,7 +346,7 @@ def render(f):
         L.append(f"- {len(passed)} idea(s) cleared the research checks in the last 24 hours. That is still exploratory, not a recommendation to trade.")
     else:
         L.append("- No strategy is ready to use today. That is normal: most days nothing passes, and that means the safety filters are doing their job.")
-    L.append(f"- Price data: {ready} of {ready + waiting} feeds have enough clean history to research; the rest are still collecting." if lines else "- Price data: status unavailable.")
+    L.append(f"- Price data: {ready} of {ready + waiting} feeds have enough clean history to research; the rest are still building history or are held back by gaps in the data source." if lines else "- Price data: status unavailable.")
     L.append("- The research system is running." if runner_ok else "- The research system needs a look: no recent sign of life from the research runner.")
     L.append("- Problems with data collection: " + ("none reported in the last 24 hours." if f["collection_errors_24h"] == 0 else f"{f['collection_errors_24h']} reported in the last 24 hours." if f["collection_errors_24h"] else "could not be checked."))
     L += ["", "YOUR MARKETS"] + (lines or ["- Market status unavailable."])
@@ -360,8 +392,14 @@ def render(f):
         tfn = f"{st_['tf'] // 60}-minute"
         ks = st_.get("kinds")
         ks = {k: v for k, v in (st_.get("classes") or {}).items() if k not in RESOLVED_KINDS} if ks is None else ks
-        if st_["qualified"] is not None and st_["qualified"] < MIN_BARS:
+        if st_["qualified"] is None:
+            broken.append(f"{name} {tfn} chart: qualification status unavailable")
+        elif st_["qualified"] < MIN_BARS and not _blocked(st_):
             grow.setdefault(name, []).append(f"{tfn} chart: {st_['qualified']:,} of {MIN_BARS:,} clean bars")
+        elif st_["qualified"] < MIN_BARS:
+            blocked.setdefault(name, []).append(f"{tfn} chart: {st_['qualified']:,} of {MIN_BARS:,} clean bars (grows only while the feed has no new gaps)")
+        if st_.get("collector") == "UNAVAILABLE":
+            broken.append(f"{name} {tfn} chart: the collector's status could not be read")
         if ks.get("PROVIDER_HAS_NO_DATA"):
             blocked.setdefault(name, []).append(f"{tfn} chart: {ks['PROVIDER_HAS_NO_DATA']} gap{'s' if ks['PROVIDER_HAS_NO_DATA'] != 1 else ''} where the feed had no prices")
         if st_.get("collector") == "DATA_REVISION_CONFLICT":
@@ -374,7 +412,7 @@ def render(f):
         if is_stale(st_, now):
             broken.append(f"{name} {tfn} chart: price updates look stalled")
     if grow:
-        L.append("Building up on its own (no action needed; a new gap can set it back):")
+        L.append("Building up on its own (no action needed; a new gap can set it back; these feeds have no unfixable gaps):")
         L += [f"- {n}: " + "; ".join(v) + "." for n, v in grow.items()]
     if blocked:
         L.append("Blocked by the data source (waiting will not fix this; it needs an authorized second data source or a decision):")
