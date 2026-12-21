@@ -127,6 +127,152 @@ class StandbyBoundaryTests(unittest.TestCase):
         self.assertIn("github news collector is not reporting normally", text)       # the primary problem is reported
         self.assertIn("worker news collector has not reported for more than 2 days", text)    # the old fallback is history only
         self.assertNotIn("worker news collector is not reporting normally", text)
+class EmailRedesignTests(unittest.TestCase):
+    SUN = _utc(2026, 12, 20, 0, 38)
+
+    def facts(self, streams, **kw):
+        d = db()
+        f = gather(d, self.SUN)
+        f["streams"] = streams
+        f["workers"] = [{"id": "lab-runner", "status": "RUNNING", "age": 30}, {"id": "github-news-collector", "status": "ONLINE", "age": 60}]
+        f["collection_errors_24h"] = 0
+        f["unavailable"] = []
+        f.update(kw)
+        return f
+
+    def gold(self, tf, q, classes):
+        return {"symbol": "XAUUSD", "provider": "BIQUOTE_AGGREGATE", "tf": tf, "last_candle": _utc(2026, 12, 18, 21, 55), "qualified": q, "bars": q,
+                "verdict": "NOT_QUALIFIED", "reason": "x", "gaps": 3, "unresolved": sum(classes.values()), "classes": classes}
+
+    def test_each_group_lists_a_market_once_and_weekend_is_not_called_stalled(self):
+        text = render(self.facts([self.gold(300, 404, {"PROVIDER_HAS_NO_DATA": 3, "UNEXPLAINED_MISSING": 1}), self.gold(900, 919, {"UNEXPLAINED_MISSING": 2})]))
+        att = text.split("WHAT NEEDS ATTENTION")[1].split("WHAT YOU NEED TO DO")[0]
+        grow = att.split("Building up on its own")[1].split("Blocked by")[0]
+        self.assertEqual(grow.count("Gold (XAUUSD)"), 1)
+        self.assertNotIn("stalled", text)
+        self.assertIn("market is closed", text)
+        self.assertIn("3 gaps where the feed itself had no prices", text)
+        self.assertIn("1 gap we cannot explain", text)
+        self.assertNotIn("4 unexplained gaps", text)
+
+    def test_stalled_midweek_is_still_reported(self):
+        g = self.gold(300, 404, {})
+        g["last_candle"] = _utc(2026, 12, 16, 10, 0)
+        text = render(self.facts([g]))
+        self.assertIn("price updates look stalled", text)
+
+    def test_step_regime_line_states(self):
+        base = [self.gold(300, 1200, {})]
+        self.assertIn("has not run yet", render(self.facts(base, step_regime=None)))
+        t = render(self.facts(base, step_regime={"status": "AWAITING_FRESH_HOLDOUT", "tested": 0, "fresh": 80, "reason": None}))
+        self.assertIn("0 of 30 candidate ideas tested", t)
+        self.assertIn("80 of 200 new bars", t)
+        self.assertIn("20 of 30", render(self.facts(base, step_regime={"status": "REJECTED", "tested": 20, "fresh": None, "reason": "NEIGHBOUR_FRAGILE"})))
+        self.assertIn("progress unavailable", render(self.facts(base, step_regime={"status": "REJECTED", "tested": None, "fresh": None, "reason": None})))
+
+    def test_you_need_to_do_line(self):
+        ok = render(self.facts([self.gold(300, 1200, {})]))
+        self.assertIn("WHAT YOU NEED TO DO\n- Nothing today", ok)
+        bad = self.facts([self.gold(300, 1200, {})])
+        bad["workers"] = []
+        self.assertIn("look at the items", render(bad))
+
+    def test_step_regime_status_comes_from_the_newest_job_and_progress_from_the_ledger(self):
+        from quorum.daily_report import _step_regime
+        rows = [{"result_json": json.dumps({"status": "FAMILY_EXHAUSTED"})}, {"result_json": json.dumps({"status": "REJECTED", "candidates_tested": 20})},
+                {"result_json": json.dumps({"status": "REJECTED", "candidates_tested": 20})}]
+        r = _step_regime(rows, 30)
+        self.assertEqual((r["status"], r["tested"]), ("FAMILY_EXHAUSTED", 30))
+        self.assertIsNone(_step_regime([], 5))
+        self.assertIsNone(_step_regime(rows, None)["tested"])               # ledger unavailable: progress is not guessed from job counts
+
+    def test_progress_counts_unique_ledger_candidates_not_repeated_records(self):
+        d = db()
+        d.query("CREATE TABLE rl_experiments(seq INTEGER PRIMARY KEY AUTOINCREMENT, artifact_id TEXT NOT NULL, kind TEXT NOT NULL, outcome TEXT NOT NULL, dataset_id TEXT, at INTEGER NOT NULL, detail TEXT NOT NULL)")
+        from quorum.lab_jobs import SCHEMA as _JOBS
+        for ddl in _JOBS:
+            d.query(ddl)
+        rows = [("a0", "discovery_train", "range_fade[20, 0.3, 2.0] stop=2.0ATR rr=1.0"), ("a0", "discovery_train", "range_fade[20, 0.3, 2.0] stop=2.0ATR rr=1.0"),
+                ("a0", "discovery_train", "range_fade[20, 0.3, 2.0] stop=2.0ATR rr=1.0"), ("a1", "discovery_train", "exhaustion[6, 2.5, 75] stop=2.0ATR rr=1.0"),
+                ("old", "discovery_train", "ema_cross[9, 21] stop=2ATR rr=1"), ("a2", "neighbour", "regime_switch[20, 0.35] stop=2.0ATR rr=1.0")]
+        for art, kind, label in rows:
+            d.query("INSERT INTO rl_experiments(artifact_id,kind,outcome,at,detail) VALUES(?,?,?,?,?)", (art, kind, "RECORDED", 1, json.dumps({"label": label})))
+        d.query("INSERT INTO lab_jobs(job_id,kind,idem_key,params_json,status,attempts,fence,created_at,updated_at,result_json) VALUES('j','DISCOVERY_ROUND','sr:x','{}','DONE',1,1,1,1,?)",
+                (json.dumps({"status": "REJECTED", "candidates_tested": 20}),))
+        f = gather(d, self.SUN)
+        self.assertEqual(f["step_regime"]["tested"], 2)                    # a0 once, a1 once; the other family and non-training records never count
+
+    def test_ledger_unavailable_means_progress_unavailable_not_zero(self):
+        d = db()
+        from quorum.lab_jobs import SCHEMA as _JOBS
+        for ddl in _JOBS:
+            d.query(ddl)
+        d.query("INSERT INTO lab_jobs(job_id,kind,idem_key,params_json,status,attempts,fence,created_at,updated_at,result_json) VALUES('j','DISCOVERY_ROUND','sr:x','{}','DONE',1,1,1,1,?)",
+                (json.dumps({"status": "REJECTED"}),))
+        f = gather(d, self.SUN)                                              # no rl_experiments table at all
+        self.assertIsNone(f["step_regime"]["tested"])
+
+    def test_family_templates_are_disjoint_from_the_original_family(self):
+        from quorum.step_regime_discovery import PARAMS as new
+        from quorum.step_discovery import PARAMS as old
+        self.assertFalse(set(new) & set(old))
+
+    def test_every_unresolved_class_and_revision_conflicts_stay_visible(self):
+        g = self.gold(300, 404, {"PROVIDER_HAS_NO_DATA": 1, "UNEXPLAINED_MISSING": 1, "REVISION_MISMATCH": 2, "DAILY_BREAK": 12})
+        g["kinds"] = {"PROVIDER_HAS_NO_DATA": 1, "UNEXPLAINED_MISSING": 1, "REVISION_MISMATCH": 2}
+        g["collector"] = "DATA_REVISION_CONFLICT"
+        text = render(self.facts([g]))
+        self.assertIn("2 gaps classified revision mismatch", text)
+        self.assertIn("revision conflict", text.lower())
+        self.assertNotIn("daily break", text.lower())                          # explained classes are not defects
+        att = text.split("WHAT NEEDS ATTENTION")[1]
+        self.assertIn("revision conflict (two versions of the same bars are kept)", att.split("Blocked by the data source")[1].split("Needs a look")[0])
+
+    def test_owner_section_separates_growth_external_blockers_and_failures(self):
+        grow = self.gold(300, 404, {})
+        t = render(self.facts([grow]))
+        self.assertIn("Building up on its own", t)
+        self.assertNotIn("Blocked by the data source", t)
+        self.assertIn("Nothing today", t)
+        g = self.gold(300, 404, {"PROVIDER_HAS_NO_DATA": 2})
+        g["kinds"] = {"PROVIDER_HAS_NO_DATA": 2}
+        tb = render(self.facts([g]))
+        self.assertIn("Blocked by the data source", tb)
+        self.assertNotIn("Building up on its own", tb)                       # a data-source-blocked feed is never listed as recovering by itself
+        self.assertNotIn("Still building clean history", tb)
+        self.assertIn("Held back by the data source", tb)
+        self.assertIn("Nothing urgent. Some history cannot grow", tb)
+        broken = self.facts([g])
+        broken["workers"] = []
+        tf = render(broken)
+        self.assertIn("Needs a look (something is not working", tf)
+        self.assertIn('Please look at the items under "Needs a look"', tf)
+
+    def test_existing_blocker_messages_are_preserved_including_qualification_unavailable(self):
+        g = self.gold(300, None, {})
+        g["qualified"] = None
+        text = render(self.facts([g]))
+        self.assertIn("qualification status unavailable", text)
+        self.assertIn("Needs a look", text)
+        self.assertIn('Please look at the items under "Needs a look"', text)
+        f = self.facts([g], unavailable=["quality:XAUUSD"])
+        self.assertIn("report figures could not be read", render(f))
+        self.assertTrue(any("qualification status unavailable" in x for x in blockers(f)))
+
+    def test_collector_status_unavailable_is_not_shown_as_healthy(self):
+        for status, expect in (("UNAVAILABLE", "could not be read"), ("NONE", "No collector status is recorded"),
+                               ("STALE_OR_MARKET_CLOSED_UNVERIFIED", "stale or market closed unverified")):
+            g = self.gold(300, 1200, {})
+            g["collector"] = status
+            self.assertIn(expect, render(self.facts([g])), status)
+        ok = self.gold(300, 1200, {})
+        ok["collector"] = "ONLINE"
+        t = render(self.facts([ok]))
+        self.assertNotIn("collector reports", t)
+        self.assertNotIn("could not be read", t)
+        bad = self.gold(300, 1200, {})
+        bad["collector"] = "UNAVAILABLE"
+        self.assertIn("Needs a look", render(self.facts([bad])))             # unknown health is something to look at, not a pass
 
 
 class DailyReportTests(unittest.TestCase):
