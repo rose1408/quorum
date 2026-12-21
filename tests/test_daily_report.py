@@ -144,10 +144,11 @@ class EmailRedesignTests(unittest.TestCase):
         return {"symbol": "XAUUSD", "provider": "BIQUOTE_AGGREGATE", "tf": tf, "last_candle": _utc(2026, 12, 18, 21, 55), "qualified": q, "bars": q,
                 "verdict": "NOT_QUALIFIED", "reason": "x", "gaps": 3, "unresolved": sum(classes.values()), "classes": classes}
 
-    def test_market_appears_once_and_weekend_is_not_called_stalled(self):
+    def test_each_group_lists_a_market_once_and_weekend_is_not_called_stalled(self):
         text = render(self.facts([self.gold(300, 404, {"PROVIDER_HAS_NO_DATA": 3, "UNEXPLAINED_MISSING": 1}), self.gold(900, 919, {"UNEXPLAINED_MISSING": 2})]))
         att = text.split("WHAT NEEDS ATTENTION")[1].split("WHAT YOU NEED TO DO")[0]
-        self.assertEqual(att.count("Gold (XAUUSD)"), 1)
+        grow = att.split("Building up on its own")[1].split("Blocked by")[0]
+        self.assertEqual(grow.count("Gold (XAUUSD)"), 1)
         self.assertNotIn("stalled", text)
         self.assertIn("market is closed", text)
         self.assertIn("3 gaps where the feed itself had no prices", text)
@@ -167,6 +168,7 @@ class EmailRedesignTests(unittest.TestCase):
         self.assertIn("0 of 30 candidate ideas tested", t)
         self.assertIn("80 of 200 new bars", t)
         self.assertIn("20 of 30", render(self.facts(base, step_regime={"status": "REJECTED", "tested": 20, "fresh": None, "reason": "NEIGHBOUR_FRAGILE"})))
+        self.assertIn("progress unavailable", render(self.facts(base, step_regime={"status": "REJECTED", "tested": None, "fresh": None, "reason": None})))
 
     def test_you_need_to_do_line(self):
         ok = render(self.facts([self.gold(300, 1200, {})]))
@@ -175,14 +177,59 @@ class EmailRedesignTests(unittest.TestCase):
         bad["workers"] = []
         self.assertIn("look at the items", render(bad))
 
-    def test_step_regime_summary_from_jobs(self):
+    def test_step_regime_status_comes_from_the_newest_job_and_progress_from_the_ledger(self):
         from quorum.daily_report import _step_regime
-        rows = [{"result_json": json.dumps({"status": "REJECTED", "candidates_tested": 20})}, {"result_json": json.dumps({"status": "REJECTED", "candidates_tested": 20})}]
-        r = _step_regime(rows)
-        self.assertEqual((r["status"], r["tested"]), ("REJECTED", 30))     # capped at the pool size
-        self.assertIsNone(_step_regime([]))
-        ex = _step_regime([{"result_json": json.dumps({"status": "FAMILY_EXHAUSTED", "total_candidates": 30})}])
-        self.assertEqual((ex["status"], ex["tested"]), ("FAMILY_EXHAUSTED", 30))
+        rows = [{"result_json": json.dumps({"status": "FAMILY_EXHAUSTED"})}, {"result_json": json.dumps({"status": "REJECTED", "candidates_tested": 20})},
+                {"result_json": json.dumps({"status": "REJECTED", "candidates_tested": 20})}]
+        r = _step_regime(rows, 30)
+        self.assertEqual((r["status"], r["tested"]), ("FAMILY_EXHAUSTED", 30))
+        self.assertIsNone(_step_regime([], 5))
+        self.assertIsNone(_step_regime(rows, None)["tested"])               # ledger unavailable: progress is not guessed from job counts
+
+    def test_progress_counts_unique_ledger_candidates_not_repeated_records(self):
+        d = db()
+        d.query("CREATE TABLE lab_strategies(artifact_id TEXT PRIMARY KEY, root_id TEXT NOT NULL, parent_id TEXT, filename TEXT NOT NULL, language TEXT NOT NULL, source_sha256 TEXT NOT NULL, "
+                "source_text TEXT NOT NULL, symbol TEXT NOT NULL, provider TEXT NOT NULL, timeframe_seconds INTEGER NOT NULL, uploaded_at INTEGER NOT NULL, uploaded_by TEXT NOT NULL)")
+        d.query("CREATE TABLE rl_experiments(seq INTEGER PRIMARY KEY AUTOINCREMENT, artifact_id TEXT NOT NULL, kind TEXT NOT NULL, outcome TEXT NOT NULL, dataset_id TEXT, at INTEGER NOT NULL, detail TEXT NOT NULL)")
+        from quorum.lab_jobs import SCHEMA as _JOBS
+        for ddl in _JOBS:
+            d.query(ddl)
+        for i in range(3):
+            d.query("INSERT INTO lab_strategies(artifact_id,root_id,filename,language,source_sha256,source_text,symbol,provider,timeframe_seconds,uploaded_at,uploaded_by) VALUES(?,?,?,?,?,?,?,?,?,?,?)", (f"a{i}", f"a{i}", "f", "pine", "x", "// candidate (step-regime-v1)", "STEP_INDEX", "DERIV_PUBLIC", 300, 1, "t"))
+        d.query("INSERT INTO lab_strategies(artifact_id,root_id,filename,language,source_sha256,source_text,symbol,provider,timeframe_seconds,uploaded_at,uploaded_by) VALUES('old','old','f','pine','x','// candidate (step-discovery-v1)','STEP_INDEX','DERIV_PUBLIC',300,1,'t')")
+        for art in ("a0", "a0", "a0", "a1", "old"):                           # a0 recorded three times; the old family's record never counts
+            d.query("INSERT INTO rl_experiments(artifact_id,kind,outcome,at,detail) VALUES(?,?,?,?,?)", (art, "discovery_train", "RECORDED", 1, "{}"))
+        d.query("INSERT INTO lab_jobs(job_id,kind,idem_key,params_json,status,attempts,fence,created_at,updated_at,result_json) VALUES('j','DISCOVERY_ROUND','sr:x','{}','DONE',1,1,1,1,?)",
+                  (json.dumps({"status": "REJECTED", "candidates_tested": 20}),))
+        f = gather(d, self.SUN)
+        self.assertEqual(f["step_regime"]["tested"], 2)
+
+    def test_every_unresolved_class_and_revision_conflicts_stay_visible(self):
+        g = self.gold(300, 404, {"PROVIDER_HAS_NO_DATA": 1, "UNEXPLAINED_MISSING": 1, "REVISION_MISMATCH": 2, "DAILY_BREAK": 12})
+        g["kinds"] = {"PROVIDER_HAS_NO_DATA": 1, "UNEXPLAINED_MISSING": 1, "REVISION_MISMATCH": 2}
+        g["collector"] = "DATA_REVISION_CONFLICT"
+        text = render(self.facts([g]))
+        self.assertIn("2 gaps classified revision mismatch", text)
+        self.assertIn("revision conflict", text.lower())
+        self.assertNotIn("daily break", text.lower())                          # explained classes are not defects
+        att = text.split("WHAT NEEDS ATTENTION")[1]
+        self.assertIn("revision conflict (two versions of the same bars are kept)", att.split("Blocked by the data source")[1].split("Needs a look")[0])
+
+    def test_owner_section_separates_growth_external_blockers_and_failures(self):
+        g = self.gold(300, 404, {"PROVIDER_HAS_NO_DATA": 2})
+        g["kinds"] = {"PROVIDER_HAS_NO_DATA": 2}
+        t = render(self.facts([g]))
+        self.assertIn("Building up on its own", t)
+        self.assertIn("Blocked by the data source", t)
+        self.assertNotIn("Needs a look (something", t)
+        self.assertIn("Nothing urgent. Some history cannot grow", t)
+        broken = self.facts([g])
+        broken["workers"] = []
+        tb = render(broken)
+        self.assertIn("Needs a look (something is not working", tb)
+        self.assertIn('Please look at the items under "Needs a look"', tb)
+        only_growth = self.gold(300, 404, {})
+        self.assertIn("Nothing today", render(self.facts([only_growth])))
 
 
 class DailyReportTests(unittest.TestCase):
