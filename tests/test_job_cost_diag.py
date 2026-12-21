@@ -82,6 +82,55 @@ class JobCostDiagTests(unittest.TestCase):
         self.r.backend = saved
         self.assertEqual(self.r._cost((10**9, 10**9, 10**9, 10**9, 10**9), self.clock()), {"available": False, "why": "COUNTER_RESET"})
 
+    def test_snapshot_failure_never_blocks_running_completing_or_failing_a_job(self):
+        orig = self.r.profile.snapshot
+        self.r.profile.snapshot = lambda backend: (_ for _ in ()).throw(RuntimeError("snapshot broke"))
+        self.assertEqual(self.run_job(lambda job, conn: {"ok": True}, key="s1"), "DONE")
+        res = json.loads(self.row("s1")["result_json"])
+        self.assertEqual(res["ok"], True)
+        self.assertEqual(res["cost_diag"], {"available": False, "why": "NO_SNAPSHOT"})
+        def bad(job, conn):
+            raise ValueError("handler failed")
+        self.assertEqual(self.run_job(bad, key="s2"), "FAILED")
+        e = self.row("s2")
+        self.assertTrue(e["error"].startswith("ValueError: handler failed"))
+        self.assertEqual(e["status"], "PENDING")                                       # same retry path as before
+        self.r.profile.snapshot = orig
+
+    def test_error_classification_and_retry_are_unchanged(self):
+        def bad(job, conn):
+            raise KeyError("missing")
+        self.r.handlers = {"DISCOVERY_ROUND": bad}
+        self.r.queue.enqueue("DISCOVERY_ROUND", "retry", {}, self.clock())
+        seen = []
+        for _ in range(lr.MAX_ATTEMPTS + 1 if hasattr(lr, "MAX_ATTEMPTS") else 6):
+            out = self.r.run_one()
+            seen.append(out)
+            if out is None:
+                break
+        row = self.row("retry")
+        self.assertIn(row["status"], ("PENDING", "DEAD"))
+        self.assertTrue(row["error"].startswith("KeyError: "))
+        self.assertTrue(all(o in ("FAILED", None) for o in seen))
+
+    def test_rollback_makes_no_database_call_so_failed_job_cost_is_exact(self):
+        calls = []
+        orig = self.d1.query
+        def h(job, conn):
+            self.d1.query("SELECT 1")
+            conn.execute("INSERT INTO lab_fence_guard(token) VALUES (1)")                    # buffered, never sent
+            raise RuntimeError("fails with statements pending")
+        self.r.handlers = {"DISCOVERY_ROUND": h}
+        self.r.queue.enqueue("DISCOVERY_ROUND", "rb", {}, self.clock())
+        self.d1.query = lambda sql, params=(): (calls.append(1), orig(sql, params))[1]
+        before_calls = self.d1.calls
+        self.assertEqual(self.r.run_one(), "FAILED")
+        self.d1.query = orig
+        e = self.row("rb")["error"]
+        q = int(e.split(" q=")[1].split()[0])
+        self.assertEqual(q, 1)                                                           # only the handler's own SELECT; rollback added none
+        self.assertIn("w=0", e)
+
     def test_a_handler_result_that_is_not_a_dict_or_already_has_the_key_is_left_alone(self):
         self.assertEqual(self.run_job(lambda job, conn: {"cost_diag": "mine", "x": 1}, key="own"), "DONE")
         self.assertEqual(json.loads(self.row("own")["result_json"]), {"cost_diag": "mine", "x": 1})

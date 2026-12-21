@@ -611,13 +611,19 @@ class Runner:
         job = self.queue.claim(self.owner, self.clock())
         if job is None:
             return None
-        before, started = self.profile.snapshot(self.backend), self.clock()
+        started = self.clock()
+        try:
+            before = self.profile.snapshot(self.backend)
+        except Exception:
+            before = None            # diagnostics must never stop a claimed job from running
         out = "FAILED"
         try:
             out = self._execute(job)
             return out
         finally:       # diagnostics only: counts and time per job category, never anything about the job's content
             try:
+                if before is None:
+                    raise ValueError("no initial snapshot")
                 now = self.clock()
                 self.profile.record_job(self._day(started), job["kind"], before, self.profile.snapshot(self.backend), started, now, out == "DONE", now)
             except Exception:
@@ -628,6 +634,8 @@ class Runner:
         the job's own final result write is not in them. The runner executes one job at a time, which is what makes the counter difference this
         job's own; if a counter is missing or went backwards the measurement is reported as unavailable instead of guessed."""
         try:
+            if before is None:
+                return {"available": False, "why": "NO_SNAPSHOT"}
             after = self.profile.snapshot(self.backend)
             if not all(hasattr(self.backend, a) for a in ("reads", "writes", "calls")):
                 return {"available": False, "why": "NO_COUNTERS"}
@@ -641,15 +649,21 @@ class Runner:
 
     def _execute(self, job):
         started = self.clock()
-        before = self.profile.snapshot(self.backend)
+        try:
+            before = self.profile.snapshot(self.backend)
+        except Exception:
+            before = None            # a diagnostic failure never changes how the job runs, completes or fails
         conn = FencedConnection(self.backend, job, self.clock)
         try:
             fn = self.handlers[job["kind"]]
             result = fn(job, conn)
             if self.clock() - started > JOB_TIME_LIMIT:
                 raise TimeoutError("JOB_TIME_LIMIT")
-            if isinstance(result, dict) and "cost_diag" not in result:         # rides on the result write that happens anyway
-                result = dict(result, cost_diag=self._cost(before, started))
+            try:
+                if isinstance(result, dict) and "cost_diag" not in result:     # rides on the result write that happens anyway
+                    result = dict(result, cost_diag=self._cost(before, started))
+            except Exception:
+                pass
             self.queue.complete(job, result, self.clock())
             return "DONE"
         except StaleFence:
@@ -658,8 +672,13 @@ class Runner:
             raise
         except Exception as e:  # bounded retry, then dead-letter
             conn.rollback()
-            c = self._cost(before, started)
-            tag = f"|cost r={c['rows_read']} w={c['rows_written']} q={c['db_calls']} ms={c['ms']}" if c.get("available") else "|cost n/a"
+            # Scope of a failed job's figure: everything from the handler start to this point, including a result write that itself failed.
+            # conn.rollback() only clears statements not yet sent, so it makes no database call and adds nothing to the figure.
+            try:
+                c = self._cost(before, started)
+                tag = f"|cost r={c['rows_read']} w={c['rows_written']} q={c['db_calls']} ms={c['ms']}" if c.get("available") else "|cost n/a"
+            except Exception:
+                tag = "|cost n/a"
             self.queue.fail(job, f"{type(e).__name__}: {e}"[:150] + tag, self.clock())
             return "FAILED"
 
