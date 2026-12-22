@@ -311,6 +311,14 @@ function appMain(){
     if(!ru.available){out.append(note("Real-rule tables are not installed.","warn"));return;}
     out.append(note("Observational signals only. They come from fixed rules whatever the data quality; they are not data-qualified, not paper tests, and cannot become a champion. A signal is not evidence of profitability.","warn"));
     out.append(details("Rule state",(ru.state||[]).length?table(["Stream","Rule","Bars","Gaps","Status","Last candle","Last signal"],ru.state.map(x=>[clean(x.symbol)+" M"+x.timeframe_seconds/60+" · "+prov(x.provider),clean(x.rule),String(x.bars),String(x.gap_count),clean(x.status),when(x.last_epoch),when(x.last_signal_epoch)])):note("Not evaluated yet."),true));
+    if(Array.isArray(ru.vta)){
+      const usd=v=>(v>=0?"+$":"-$")+fmt(Math.abs(v)),tot=x=>x.trades?String(x.trades)+" · "+x.wins+" wins · "+(x.netR>=0?"+":"")+fmt(x.netR)+"R · "+usd(x.netUsd):"none yet";
+      out.append(details("VTA paper tests · XAUUSD (from the MTF Scalper research)",el("div",null,
+        note("Paper only: entries at the signal candle's close, stop before target, $0.25 cost, 0.01 lot ($1 per $1). Compare with the backtest line; judge after 15-30 trades.","muted"),
+        table(["Test","Within $9 cap","All trades","Open trade","Backtest"],ru.vta.map(x=>[x.label+" M"+x.timeframe/60,tot(x.withinCap),tot(x.all),
+          x.open?(x.open.side>0?"Buy ":"Sell ")+fmt(x.open.entry)+" · SL "+fmt(x.open.stop)+" · TP "+fmt(x.open.target)+" · $"+fmt(x.open.risk_usd):"—",x.backtest])),
+        ru.vta.some(x=>x.recent.length)?table(["Test","Entry","Side","Exit","Result"],ru.vta.flatMap(x=>x.recent.map(t=>[x.label,when(t.entry_epoch),t.side>0?"Buy":"Sell",clean(t.status)+" · "+when(t.exit_epoch),(t.r>=0?"+":"")+fmt(t.r)+"R · "+usd(t.pnl_usd)+(t.fits_cap?"":" (over cap)")]))):note("No closed paper trade yet.")),true));
+    }
     out.append(details("Recent signals",(ru.signals||[]).length?table(["Candle","Stream","Side","Rule","Entry","Stop","First target","Timed exit"],ru.signals.map(x=>[when(x.epoch),clean(x.symbol)+" M"+x.timeframe_seconds/60,x.side>0?"Buy":"Sell",clean(x.rule),fmt(x.entry),fmt(x.stop),x.tp1>0?fmt(x.tp1):"—",x.exit_epoch?when(x.exit_epoch):"—"])):note("No signal recorded yet.")));
   }
 

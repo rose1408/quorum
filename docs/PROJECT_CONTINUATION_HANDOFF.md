@@ -167,3 +167,6 @@ See docs/COMPLETION_LEDGER.md (last section): Premium Fusion M5 round died on a 
 
 ## Dec 13 update
 Unified dashboard accepted by the owner and frozen; it is the default at `/dashboard` (Worker variable `QUORUM_DEFAULT_DASHBOARD=app`). Legacy pages stay at `/dashboard/home`, `/dashboard/classic`, `/advisory`, `/lab`. Native cTrader stream is now an independent quality target and is NOT qualified (see docs/PROJECT_STATUS.md, 2026-12-13). Scheduled follow-ups: D1 cost and separation check (Dec 13 12:15Z), Premium Fusion diagnostics (Dec 14 00:45Z), weekend reopening (Dec 15 00:30Z), consolidated audit (Dec 15 03:00Z). Next owner decisions: deeper XAUUSD/US30/BTCUSD history, a second discovery family, GitHub secret scanning, repository license. Do not mark pending requirements complete without evidence.
+
+## Dec 22 update
+VTA paper tests added (see docs/PROJECT_STATUS.md, 2026-12-22). Owner steps: apply `cloud/vta-schema.sql`, redeploy the Worker. Then check the owner research page "VTA paper tests" section after a few sessions; compare with the backtest line only after 15-30 closed trades per test. Do not change the rules mid-test.

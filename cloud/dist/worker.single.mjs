@@ -1118,6 +1118,32 @@ const STRATEGIES=[
    verdict:"Your ZoneBreak rule on gold: about +0.02% per trade at the base cost, negative at the stress cost (3,382 trades). The same rule on silver loses clearly. No edge found.",
    rules:{entry:"Zone 09:05 to 12:05 Manila time; buy stop at the top and sell stop at the bottom placed at 12:05.",stop:"1% of price.",exit:"Close at 00:55 Manila time the next morning.",size:"0.01 lot (1 ounce).",clock:"Zone 01:05 to 04:05 UTC; close 16:55 UTC."},
    evidence:["gold_zone"],pine:null,demo:["Nothing new to run: your own ZoneBreak bot is the same rule."],caveats:["Costs are assumptions."]},
+  // VTA academy (Vanguard/Top Gun Trading Academy) setups, researched in the owner's MTF Scalper on Exness XAUUSDm 2023-2026
+  // (0.01 lot, cost >= 0.25 USD per ounce, shorts on the ask). The three WATCH entries run as Quorum paper tests (cloud/vta.mjs).
+  {id:"vta_asia_breakout",market:"XAUUSD",name:"Asia breakout with a $9 stop limit (VTA)",ruleId:null,status:"WATCH",
+   verdict:"Paper test running. +19.4R over 333 trades in 2023-2026 (PF 1.10, max drawdown 21R), but almost all of it in 2025-26 (+17.8R; 2023-24 +1.6R). Thin edge that depends on the H1 trend filter.",
+   rules:{entry:"Asia range = 08:00-15:00 Manila high/low. The first M15 close outside it between 15:00 and 19:00 Manila decides the day; trade it only in the direction of the last closed H1 EMA 50 vs EMA 200.",
+     stop:"Middle of the Asia range, but never more than $9 from the entry (0.01 lot).",exit:"Target 1.5x the stop; close at 00:00 Manila (16:00 UTC) if neither is hit.",size:"0.01 lot.",clock:"Signal window 07:00-11:00 UTC."},
+   evidence:[],pine:null,
+   demo:["Quorum books this as a paper trade automatically; the Strategy page shows each trade.","In TradingView the owner's PF VTA setups script (Asia breakout, Stop limit 9) draws the same signal on M15."],
+   caveats:["Most of the profit came in 2025-26; earlier years were flat.","A $9 stop is 1.5% of a $600 account: the maximum risk per trade.","Quorum's gold candles are an aggregate feed, not Exness prices."]},
+  {id:"vta_momentum_stall",market:"XAUUSD",name:"Momentum stall (VTA)",ruleId:null,status:"WATCH",
+   verdict:"Paper test running. +42.7R over 139 trades (PF 1.46, max drawdown 9.8R), positive in both halves (2023-24 +21.7R, 2025-26 +20.9R). The strongest VTA result, but only about 0.7 trades a week.",
+   rules:{entry:"M5: three strong candles (body at least 0.6 ATR), then 1-3 small candles (body under 0.3 ATR), then a candle the other way that closes beyond the small ones. Trade against the stalled move, only in the H1 EMA 50/200 direction. Not in the London or New York opening half-hour.",
+     stop:"0.1 ATR beyond the extreme of the stalled move.",exit:"Target 3x the stop; close after 8 hours.",size:"0.01 lot.",clock:"Any gold trading hour except 07:00-07:30 and 14:30-15:00 UTC."},
+   evidence:[],pine:null,demo:["Quorum books this as a paper trade automatically.","TradingView: PF VTA setups script, setup C, on M5."],
+   caveats:["Picked from 6 variants: some of the result may be selection.","About one trade every week and a half: judge it only after 15-30 trades."]},
+  {id:"vta_hypershot",market:"XAUUSD",name:"HYP3RSHOT EMA 5/20 at a key level (VTA)",ruleId:null,status:"WATCH",
+   verdict:"Paper test running. +28.4R over 345 trades (PF 1.13, max drawdown 22R), mostly in 2025-26 (+26.4R; 2023-24 +2.0R). Borderline.",
+   rules:{entry:"M5, 15:00-18:00 and 20:00-00:00 Manila: EMA 5 crosses EMA 20 with price and EMA 20 on the same side of EMA 200, in the H1 trend, at a key level (previous-day or Asia high/low, recent swing) and closing beyond the last 5 candles.",
+     stop:"Beyond the last 10 candles' extreme +0.1 ATR (0.5-3 ATR, else 1.5 ATR).",exit:"Target 3x the stop; close after 4 hours.",size:"0.01 lot.",clock:"07:00-10:00 and 12:00-16:00 UTC."},
+   evidence:[],pine:null,demo:["Quorum books this as a paper trade automatically.","TradingView: PF VTA setups script, setup O, on M5."],
+   caveats:["Picked from 12 variants.","Thin edge: a small cost increase removes it."]},
+  {id:"vta_other_setups",market:"XAUUSD",name:"Other VTA academy setups",ruleId:null,status:"NO_EDGE",
+   verdict:"Tested on Exness gold 2023-2026 and rejected: Bollinger/RSI/Stochastic reversal (A), SNRC1 base-rally (B), Fibonacci golden zone (D), 14:14 Manila gold box (G), US30 New York open (H), Hyper Striker look-alike (S), Wyckoff spring of the Asia range (K, -21R), inducement sweep + structure shift (P, -73R; no edge even without costs) and the S/R + candle + EMA 9/21 cross checklist (Q, small raw edge that costs remove).",
+   rules:{entry:"See the MTF Scalper research notes for each setup.",stop:"Per setup.",exit:"Per setup.",size:"0.01 lot.",clock:"M5 and M15."},
+   evidence:[],pine:null,demo:["Nothing to run: these lost after costs. Their analysis ideas (sessions, levels, confirmation) stay in the VTA playbook."],
+   caveats:["Rejected on one broker's history; a different cost model could change borderline cases."]},
   {id:"step_q",market:"STEP_INDEX",name:"PF STEP Q (your rule)",ruleId:"step_q",status:"NO_EDGE",
    verdict:"Step Index is a synthetic random walk, so by construction no directional rule can be expected to beat its costs. 14 pre-registered ideas found nothing, and your Step Q rule shows no edge either. Quorum does not suggest trading it for profit. It runs your rule live for evidence only.",
    rules:{entry:"As in your PF STEP Q script, ported to Quorum.",stop:"As defined in the rule.",exit:"As defined in the rule.",size:"Smallest allowed.",clock:"Evaluated on every closed M5 candle."},
@@ -1185,7 +1211,7 @@ function pageMain(){
     const s=el("section",undefined,"panel");s.append(el("h2","Has Quorum researched a strategy for this pair?"));
     const t=el("table"),hd=el("tr");["Pair","Strategies researched","Result","Ready to test on a demo?",""].forEach(h=>hd.append(el("th",h)));t.append(hd);
     DATA.markets.forEach(m=>{const r=el("tr");
-      const res=m.candidates?m.candidates+" candidate"+(m.candidates>1?"s":"")+(m.watch?", "+m.watch+" to watch":"")+", "+m.noEdge+" with no edge":m.watch?"No proven edge. "+m.watch+" idea to watch, "+m.noEdge+" with no edge":m.researched?"None found: all "+m.noEdge+" tested show no edge":"Nothing researched yet";
+      const res=m.candidates?m.candidates+" candidate"+(m.candidates>1?"s":"")+(m.watch?", "+m.watch+" to watch":"")+", "+m.noEdge+" with no edge":m.watch?"No proven edge. "+m.watch+" idea"+(m.watch>1?"s":"")+" to watch, "+m.noEdge+" with no edge":m.researched?"None found: all "+m.noEdge+" tested show no edge":"Nothing researched yet";
       const strategies=DATA.strategies.filter(x=>x.market===m.symbol),ready=strategies.filter(x=>x.pine&&x.status==="CANDIDATE").length;
       const demo=ready?"Yes: script and steps on the card":strategies.some(x=>x.status==="WATCH")?"Manual forward test only: steps on the card":strategies.some(x=>x.pine)?"Only for curiosity (no edge)":"Nothing to run: no rule worth testing";
       const go=el("button","Open "+m.label,"link");go.addEventListener("click",()=>show(m.symbol));
@@ -1199,7 +1225,7 @@ function pageMain(){
       const l=m.live;
       c.append(el("div",l?clean(l.regime)+" volatility · "+(l.range_ratio_24h==null?"—":l.range_ratio_24h+"x normal")+" · 24h "+(l.change_24h_pct==null?"—":l.change_24h_pct+"%"):"Live conditions not computed yet","muted"));
       c.append(el("div",(m.fresh?"Data live":"Data stale")+" · "+m.bars+" bars stored"+(m.last_epoch?" · last "+when(m.last_epoch):""),m.fresh?"good":"warn"));
-      const b=el("button",m.candidates?m.candidates+" candidate strategy":m.watch?m.watch+" idea to watch":"No strategy with an edge","link");b.addEventListener("click",()=>show(m.symbol));c.append(b);w.append(c)});
+      const b=el("button",m.candidates?m.candidates+" candidate strategy":m.watch?m.watch+" idea"+(m.watch>1?"s":"")+" to watch":"No strategy with an edge","link");b.addEventListener("click",()=>show(m.symbol));c.append(b);w.append(c)});
     return w;}
   function strategyCard(s){
     const d=el("details",undefined,"strat"),sm=el("summary");
@@ -1226,7 +1252,7 @@ function pageMain(){
     cur=sym;const tabs=$("tabs");tabs.replaceChildren();
     DATA.markets.forEach(m=>{const b=el("button",m.label);b.setAttribute("aria-current",String(m.symbol===sym));b.addEventListener("click",()=>show(m.symbol));tabs.append(b)});
     const m=DATA.markets.find(x=>x.symbol===sym),v=$("view");v.replaceChildren();
-    const ban=el("div",undefined,"banner "+(m.candidates||m.watch?"cand":"none"));ban.append(el("strong",m.label+" · "+(m.candidates?"one researched candidate":m.watch?"no proven edge, one idea to watch":"no strategy with an edge found")),el("div",m.headline||""));v.append(ban);
+    const ban=el("div",undefined,"banner "+(m.candidates||m.watch?"cand":"none"));ban.append(el("strong",m.label+" · "+(m.candidates?"one researched candidate":m.watch?"no proven edge, "+(m.watch>1?m.watch+" ideas":"one idea")+" to watch":"no strategy with an edge found")),el("div",m.headline||""));v.append(ban);
     const p=el("section",undefined,"panel");p.append(el("h2","Strategies Quorum has researched for "+m.label),el("p","Open a strategy to see its rules, how to test it on a demo account, and what Quorum is seeing now.","muted"));
     const list=DATA.strategies.filter(x=>x.market===sym);
     if(!list.length)p.append(el("p","Nothing researched yet.","muted"));
@@ -1955,6 +1981,14 @@ function appMain(){
     if(!ru.available){out.append(note("Real-rule tables are not installed.","warn"));return;}
     out.append(note("Observational signals only. They come from fixed rules whatever the data quality; they are not data-qualified, not paper tests, and cannot become a champion. A signal is not evidence of profitability.","warn"));
     out.append(details("Rule state",(ru.state||[]).length?table(["Stream","Rule","Bars","Gaps","Status","Last candle","Last signal"],ru.state.map(x=>[clean(x.symbol)+" M"+x.timeframe_seconds/60+" · "+prov(x.provider),clean(x.rule),String(x.bars),String(x.gap_count),clean(x.status),when(x.last_epoch),when(x.last_signal_epoch)])):note("Not evaluated yet."),true));
+    if(Array.isArray(ru.vta)){
+      const usd=v=>(v>=0?"+$":"-$")+fmt(Math.abs(v)),tot=x=>x.trades?String(x.trades)+" · "+x.wins+" wins · "+(x.netR>=0?"+":"")+fmt(x.netR)+"R · "+usd(x.netUsd):"none yet";
+      out.append(details("VTA paper tests · XAUUSD (from the MTF Scalper research)",el("div",null,
+        note("Paper only: entries at the signal candle's close, stop before target, $0.25 cost, 0.01 lot ($1 per $1). Compare with the backtest line; judge after 15-30 trades.","muted"),
+        table(["Test","Within $9 cap","All trades","Open trade","Backtest"],ru.vta.map(x=>[x.label+" M"+x.timeframe/60,tot(x.withinCap),tot(x.all),
+          x.open?(x.open.side>0?"Buy ":"Sell ")+fmt(x.open.entry)+" · SL "+fmt(x.open.stop)+" · TP "+fmt(x.open.target)+" · $"+fmt(x.open.risk_usd):"—",x.backtest])),
+        ru.vta.some(x=>x.recent.length)?table(["Test","Entry","Side","Exit","Result"],ru.vta.flatMap(x=>x.recent.map(t=>[x.label,when(t.entry_epoch),t.side>0?"Buy":"Sell",clean(t.status)+" · "+when(t.exit_epoch),(t.r>=0?"+":"")+fmt(t.r)+"R · "+usd(t.pnl_usd)+(t.fits_cap?"":" (over cap)")]))):note("No closed paper trade yet.")),true));
+    }
     out.append(details("Recent signals",(ru.signals||[]).length?table(["Candle","Stream","Side","Rule","Entry","Stop","First target","Timed exit"],ru.signals.map(x=>[when(x.epoch),clean(x.symbol)+" M"+x.timeframe_seconds/60,x.side>0?"Buy":"Sell",clean(x.rule),fmt(x.entry),fmt(x.stop),x.tp1>0?fmt(x.tp1):"—",x.exit_epoch?when(x.exit_epoch):"—"])):note("No signal recorded yet.")));
   }
 
@@ -2291,6 +2325,331 @@ const APP_PAGE='<!doctype html><html lang="en" data-theme="dark"><head><meta cha
 return {appRoute,APP_PAGE};
 })();
 const {appRoute,APP_PAGE}=AppCore;
+// ---- inlined from vta.mjs and vta-runner.mjs ----
+const VtaCore=(()=>{
+// VTA academy paper tests for the cloud worker (XAUUSD): Asia-range breakout with a stop limit, momentum stall, HYP3RSHOT.
+// Line-by-line port of the MTF Scalper research code (backtest/families.py: asia_break_signals, momentum_stall_signals,
+// hypershot_signals, h1_trend) and of its paper simulator (one trade at a time, stop before target, time exit first).
+// Parity with the Python study is enforced by vta.test.mjs on fixtures written from the Exness XAUUSDm history.
+// Advisory paper research only. Nothing here places an order.
+
+const VTA_TESTS = Object.freeze({
+  vta_asia_breakout:{label:"Asia breakout",tf:900,targetR:1.5,stopCapPrice:9,flatHourUtc:16,
+    backtest:"Exness XAUUSDm M15 2023-2026, H1 EMA 50/200 trend filter, stop limit $9 at 0.01 lot: +19.4R over 333 trades (PF 1.10, max drawdown 21R; 2023-24 +1.6R, 2025-26 +17.8R); ~1-2 a week"},
+  vta_momentum_stall:{label:"Momentum stall",tf:300,targetR:3,maxBars:96,
+    backtest:"Exness XAUUSDm M5 2023-2026, H1 filter, 3R, close after 8 h: +42.7R over 139 trades (PF 1.46, max drawdown 9.8R; 2023-24 +21.7R, 2025-26 +20.9R); ~0.7 a week"},
+  vta_hypershot:{label:"HYP3RSHOT",tf:300,targetR:3,maxBars:48,
+    backtest:"Exness XAUUSDm M5 2023-2026, EMA 5x20 + EMA 200 + H1 filter + key level + break of structure, 3R, close after 4 h: +28.4R over 345 trades (PF 1.13, max drawdown 22R); ~1.7 a week; borderline"},
+});
+const VTA_COST = 0.25;          // gold round-trip cost in price units (the study's spread floor); shorts trigger on bid + cost
+const VTA_RISK_CAP_USD = 9;     // 1.5% of $600: what the owner's account can take at 0.01 lot
+const VTA_USD_PER_PRICE = 1;    // XAUUSD at 0.01 lot: $1 per $1 move
+const VTA_DAILY_LOSS_STOP = 2;  // no new trade for a test after 2 losses in a UTC day (the study's rule)
+
+// ---------------------------------------------------------------- indicators (same seeds as backtest/candidates.py)
+function ema(x,n){const out=new Array(x.length);const k=2/(n+1);if(!x.length)return out;out[0]=x[0];for(let i=1;i<x.length;i++)out[i]=out[i-1]+k*(x[i]-out[i-1]);return out;}
+function rma(x,n){const out=new Array(x.length).fill(NaN);if(x.length<n)return out;let s=0,m=0;for(let i=0;i<n;i++)if(x[i]===x[i]){s+=x[i];m++;}out[n-1]=m?s/m:NaN;const a=1/n;for(let i=n;i<x.length;i++)out[i]=out[i-1]+a*(x[i]-out[i-1]);return out;}
+function trueRange(h,l,c){const tr=new Array(c.length);for(let i=0;i<c.length;i++){if(i===0){tr[0]=h[0]-l[0];continue;}const pc=c[i-1];tr[i]=Math.max(h[i]-l[i],Math.abs(h[i]-pc),Math.abs(l[i]-pc));}return tr;}
+const cols=c=>({t:c.map(x=>x.ts),o:c.map(x=>x.open),h:c.map(x=>x.high),l:c.map(x=>x.low),c:c.map(x=>x.close)});
+const nan=x=>x!==x;
+
+// ---------------------------------------------------------------- H1 trend (EMA 50 vs 200 of closed H1 bars)
+// H1 bars from lower-timeframe candles (UTC hours). Only hours known to be finished are returned: a later candle exists.
+function h1Bars(candles){
+  const out=[];let cur=null;
+  for(const x of candles){const hOpen=Math.floor(x.ts/3600)*3600;
+    if(!cur||cur.ts!==hOpen){if(cur)out.push(cur);cur={ts:hOpen,close:x.close};}else cur.close=x.close;}
+  return out; // the hour still in progress (cur) is left out
+}
+// Returns {close:[close time], dir:[+1/-1/0]}: 0 for the first 200 bars, as in h1_trend.
+function h1Trend(h1,fast=50,slow=200){
+  const c=h1.map(x=>x.close),ef=ema(c,fast),es=ema(c,slow);
+  return {close:h1.map(x=>x.ts+3600),dir:c.map((_,i)=>i<slow?0:Math.sign(ef[i]-es[i]))};
+}
+// Incremental version for the worker: state {n, ef, es, lastOpen, recent:[[closeTime,dir],...]} updated with new closed H1 bars.
+function h1TrendStep(state,bar,fast=50,slow=200,keep=96){
+  const s=state&&state.n>0?{...state,recent:state.recent.slice()}:{n:0,ef:NaN,es:NaN,lastOpen:null,recent:[]};
+  if(s.lastOpen!=null&&bar.ts<=s.lastOpen)return s;
+  if(s.n===0){s.ef=bar.close;s.es=bar.close;}
+  else{s.ef+=2/(fast+1)*(bar.close-s.ef);s.es+=2/(slow+1)*(bar.close-s.es);}
+  const dir=s.n<slow?0:Math.sign(s.ef-s.es);
+  s.n++;s.lastOpen=bar.ts;s.recent.push([bar.ts+3600,dir]);if(s.recent.length>keep)s.recent.splice(0,s.recent.length-keep);
+  return s;
+}
+// Direction of the last H1 bar closed at or before time t (searchsorted right - 1). 0 when unknown.
+function trendAt(trend,t){
+  const cl=trend.close??trend.recent.map(r=>r[0]),dir=trend.dir??trend.recent.map(r=>r[1]);
+  let lo=0,hi=cl.length;while(lo<hi){const m=(lo+hi)>>1;if(cl[m]<=t)lo=m+1;else hi=m;}
+  return lo-1>=0?dir[lo-1]:0;
+}
+
+// ---------------------------------------------------------------- setups
+// Asia range = 00:00-07:00 UTC high/low; the FIRST close outside it between 07:00 and 11:00 UTC decides the day.
+// Traded only in the direction of the last H1 bar closed by the signal bar's close. Stop at the range middle, but never
+// further than stopCapPrice from the entry. Returns [{i, side, stop, risk, capped}].
+function asiaSignals(candles,trend,{tf=900,stopCapPrice=VTA_TESTS.vta_asia_breakout.stopCapPrice}={}){
+  const {t,h,l,c}=cols(candles),out=[];let cur=null,hi=-Infinity,lo=Infinity,traded=false;
+  for(let i=0;i<c.length;i++){
+    const day=Math.floor(t[i]/86400),hour=Math.floor((t[i]%86400)/3600);
+    if(day!==cur){cur=day;hi=-Infinity;lo=Infinity;traded=false;}
+    if(hour<7){hi=Math.max(hi,h[i]);lo=Math.min(lo,l[i]);continue;}
+    if(traded||!(hour>=7&&hour<11)||!Number.isFinite(hi))continue;
+    const mid=(hi+lo)/2,side=c[i]>hi?1:c[i]<lo?-1:0;
+    if(!side)continue;
+    traded=true;
+    if(trend&&trendAt(trend,t[i]+tf)!==side)continue;
+    const full=side>0?c[i]-mid:mid-c[i];
+    const risk=stopCapPrice>0?Math.min(full,stopCapPrice):full;
+    out.push({i,side,stop:c[i]-side*risk,risk,capped:risk<full,fullRisk:full});
+  }
+  return out;
+}
+
+// VTA momentum strategy: 3 strong candles (body >= 0.6 ATR), 1-3 small ones (body < 0.3 ATR), then a candle the other way
+// closing beyond the small ones: trade against the stalled leg, stop 0.1 ATR beyond the leg. H1 trend at the bar's open.
+// Skips 07:00-07:30 and 14:30-15:00 UTC.
+function stallSignals(candles,trend){
+  const {t,o,h,l,c}=cols(candles),n=c.length,atr=rma(trueRange(h,l,c),14),out=[];
+  const body=c.map((x,i)=>Math.abs(x-o[i]));
+  const su=i=>c[i]>o[i]&&body[i]>=0.6*atr[i],sd=i=>c[i]<o[i]&&body[i]>=0.6*atr[i],small=i=>body[i]<0.3*atr[i];
+  const inOpen=i=>{const m=Math.floor((t[i]%86400)/60);return (m>=420&&m<450)||(m>=870&&m<900);};
+  let leg=0,stall=0,hi=NaN,lo=NaN,ext=NaN;
+  for(let i=2;i<n;i++){
+    if(nan(atr[i]))continue;
+    if(su(i)&&su(i-1)&&su(i-2)){leg=1;stall=0;hi=NaN;lo=NaN;ext=Math.max(h[i],h[i-1],h[i-2]);}
+    else if(sd(i)&&sd(i-1)&&sd(i-2)){leg=-1;stall=0;hi=NaN;lo=NaN;ext=Math.min(l[i],l[i-1],l[i-2]);}
+    else if(leg!==0){
+      if(small(i)){stall++;hi=nan(hi)?h[i]:Math.max(hi,h[i]);lo=nan(lo)?l[i]:Math.min(lo,l[i]);ext=leg===1?Math.max(ext,h[i]):Math.min(ext,l[i]);if(stall>3)leg=0;}
+      else if(stall>=1&&leg===1&&c[i]<o[i]&&c[i]<lo){const stop=ext+0.1*atr[i];if(!inOpen(i)&&(!trend||trendAt(trend,t[i])===-1)&&stop-c[i]>0)out.push({i,side:-1,stop,risk:stop-c[i]});leg=0;}
+      else if(stall>=1&&leg===-1&&c[i]>o[i]&&c[i]>hi){const stop=ext-0.1*atr[i];if(!inOpen(i)&&(!trend||trendAt(trend,t[i])===1)&&c[i]-stop>0)out.push({i,side:1,stop,risk:c[i]-stop});leg=0;}
+      else if(stall===0&&((leg===1&&su(i))||(leg===-1&&sd(i))))ext=leg===1?Math.max(ext,h[i]):Math.min(ext,l[i]);
+      else leg=0;
+    }
+  }
+  return out;
+}
+
+// HYP3RSHOT (VTA Beginner Module 3): EMA 5 crosses EMA 20 with price and EMA 20 on the same side of EMA 200, only
+// 07:00-10:00 and 12:00-16:00 UTC; at a key level (previous-day high/low, today's Asia high/low after 07:00, last 5 swing
+// highs/lows 10/10) and closing beyond the previous 5 candles. Stop beyond the last 10 candles +0.1 ATR (0.5-3 ATR, else 1.5 ATR).
+function hypershotSignals(candles,trend,{fast=5,slow=20}={}){
+  const {t,h,l,c}=cols(candles),n=c.length,atr=rma(trueRange(h,l,c),14),ef=ema(c,fast),es=ema(c,slow),e200=ema(c,200),out=[];
+  const mins=t.map(x=>Math.floor((x%86400)/60)),day=t.map(x=>Math.floor(x/86400));
+  const inWin=i=>(mins[i]>=420&&mins[i]<600)||(mins[i]>=720&&mins[i]<960);
+  const roll=(x,k,fn,i)=>i>=k-1?fn(...x.slice(i-k+1,i+1)):NaN;
+  const pdh=new Array(n).fill(NaN),pdl=new Array(n).fill(NaN),ash=new Array(n).fill(NaN),asl=new Array(n).fill(NaN);
+  let cur=null,dh=-Infinity,dl=Infinity,ph=NaN,pl=NaN,ah=-Infinity,al=Infinity;
+  for(let i=0;i<n;i++){
+    if(day[i]!==cur){if(cur!==null){ph=dh;pl=dl;}cur=day[i];dh=-Infinity;dl=Infinity;ah=-Infinity;al=Infinity;}
+    pdh[i]=ph;pdl[i]=pl;
+    if(mins[i]>=420&&Number.isFinite(ah)){ash[i]=ah;asl[i]=al;}
+    dh=Math.max(dh,h[i]);dl=Math.min(dl,l[i]);
+    if(mins[i]<420){ah=Math.max(ah,h[i]);al=Math.min(al,l[i]);}
+  }
+  const sr=10;let swH=[],swL=[];const shAt=new Array(n),slAt=new Array(n);
+  for(let i=0;i<n;i++){
+    if(i>=2*sr){const j=i-sr;let mx=-Infinity,mn=Infinity;for(let k=j-sr;k<=i;k++){if(h[k]>mx)mx=h[k];if(l[k]<mn)mn=l[k];}
+      if(h[j]===mx)swH=swH.concat([h[j]]).slice(-5);if(l[j]===mn)swL=swL.concat([l[j]]).slice(-5);}
+    shAt[i]=swH;slAt[i]=swL;
+  }
+  const atLevel=(i,d)=>{const a=atr[i];for(const lv of [pdh[i],pdl[i],ash[i],asl[i],...shAt[i],...slAt[i]]){if(nan(lv))continue;
+    if(d===1&&lv<=c[i]&&lv-0.5*a<=l[i]&&l[i]<=lv+0.5*a)return true;if(d===-1&&lv>=c[i]&&lv-0.5*a<=h[i]&&h[i]<=lv+0.5*a)return true;}return false;};
+  for(let i=201;i<n;i++){
+    if(!inWin(i)||nan(atr[i]))continue;
+    const up=ef[i]>es[i]&&ef[i-1]<=es[i-1]&&c[i]>e200[i]&&es[i]>e200[i];
+    const dn=ef[i]<es[i]&&ef[i-1]>=es[i-1]&&c[i]<e200[i]&&es[i]<e200[i];
+    if(!(up||dn))continue;
+    const d=up?1:-1;
+    if(trend&&trendAt(trend,t[i])!==d)continue;
+    const prevHi=i>=5?roll(h,5,Math.max,i-1):NaN,prevLo=i>=5?roll(l,5,Math.min,i-1):NaN;
+    if(!(d===1?c[i]>prevHi:c[i]<prevLo))continue;
+    if(!atLevel(i,d))continue;
+    const stop=d===1?roll(l,10,Math.min,i)-0.1*atr[i]:roll(h,10,Math.max,i)+0.1*atr[i];
+    let dd=Math.abs(c[i]-stop);if(!(0.5*atr[i]<=dd&&dd<=3*atr[i]))dd=1.5*atr[i];
+    out.push({i,side:d,stop:c[i]-d*dd,risk:dd});
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- paper trades
+// A trade opened at the signal candle's close. step() walks later candles: time exit first (at that candle's open), then the
+// stop, then the target (stop first when both are inside one candle). Shorts trigger on bid + cost; longs pay the cost at exit.
+function openTrade(rule,candle,sig,{cost=VTA_COST}={}){
+  const cfg=VTA_TESTS[rule];
+  return {rule,entry_epoch:candle.ts,side:sig.side,entry:candle.close,stop:sig.stop,target:candle.close+sig.side*cfg.targetR*sig.risk,
+    risk:sig.risk,cost,bars:0,risk_usd:sig.risk*VTA_USD_PER_PRICE,fits_cap:sig.risk*VTA_USD_PER_PRICE<=VTA_RISK_CAP_USD+1e-9,
+    capped_from:sig.capped?sig.fullRisk:null,status:"OPEN"};
+}
+function timeExitDue(rule,trade,candle){
+  const cfg=VTA_TESTS[rule];
+  if(cfg.maxBars)return trade.bars>=cfg.maxBars;
+  const d0=Math.floor(trade.entry_epoch/86400),d1=Math.floor(candle.ts/86400),hr=Math.floor((candle.ts%86400)/3600);
+  return d1!==d0||hr>=cfg.flatHourUtc;
+}
+function stepTrade(trade,candle){
+  if(trade.status!=="OPEN"||candle.ts<=trade.entry_epoch)return trade;
+  const t={...trade,bars:trade.bars+1},d=t.side,adj=d===-1?t.cost:0;
+  const flat=timeExitDue(t.rule,t,candle);
+  const hitSL=d===1?candle.low<=t.stop:candle.high+adj>=t.stop;
+  const hitTP=d===1?candle.high>=t.target:candle.low+adj<=t.target;
+  const why=flat?"TIME":hitSL?"SL":hitTP?"TP":"";
+  if(!why)return t;
+  const px=why==="TIME"?candle.open+adj:why==="SL"?t.stop:t.target;
+  const r=d*(px-t.entry)/t.risk-(adj?0:t.cost)/t.risk;
+  return {...t,status:why,exit_epoch:candle.ts,exit_price:px,r,pnl_usd:r*t.risk_usd};
+}
+
+// Replays a whole candle series for one test exactly like the study's simulator: one trade at a time, a trade is managed from
+// the candle after its signal, a new signal is taken only when flat, not after VTA_DAILY_LOSS_STOP losses that UTC day (M5 tests)
+// and not on Saturday/Sunday. Returns the closed trades (and the open one, if any).
+function runPaper(rule,candles,signals,{cost=VTA_COST}={}){
+  const cfg=VTA_TESTS[rule],bySig=new Map(signals.map(s=>[s.i,s])),trades=[];
+  let pos=null,day=null,losses=0;
+  for(let i=0;i<candles.length;i++){
+    const c=candles[i],d=Math.floor(c.ts/86400);
+    if(d!==day){day=d;losses=0;}
+    if(pos){pos=stepTrade(pos,c);if(pos.status!=="OPEN"){trades.push(pos);if(pos.r<0)losses++;pos=null;}}
+    const s=bySig.get(i);
+    if(!s||pos)continue;
+    const wd=new Date(c.ts*1000).getUTCDay();
+    if(wd===0||wd===6)continue;
+    if(cfg.maxBars&&losses>=VTA_DAILY_LOSS_STOP)continue;
+    if(!(s.risk>0))continue;
+    pos=openTrade(rule,c,s,{cost});
+  }
+  return {trades,open:pos};
+}
+
+// Runs the VTA paper tests (vta.mjs) on the XAUUSD candles the worker has already stored. Reads candles; writes only its own
+// tables: quorum_vta_signals, quorum_vta_trades and quorum_vta_state (kept apart from the observational rule-signal tables).
+// Read-budget design: the H1 trend is kept as EMA state and advanced only with new M15 candles; the two M5 tests share one
+// window read per new M5 candle (300 rows, 1,000 while HYP3RSHOT's sessions are open: both proven identical to the full
+// history on 2023-2026 Exness data); the Asia test reads only today's M15 candles, and only in its window or while a trade is open.
+// Advisory paper research only. Nothing here places an order.
+
+const VTA_SYMBOL="XAUUSD",VTA_PROVIDER="BIQUOTE_AGGREGATE";
+const M5=300,M15=900,FRESH=2*3600,PENDING=600;
+const STATE_GET="SELECT json FROM quorum_vta_state WHERE key=?";
+const STATE_PUT="INSERT INTO quorum_vta_state(key,json,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET json=excluded.json,updated_at=excluded.updated_at";
+const SIGNAL="INSERT OR IGNORE INTO quorum_vta_signals(rule,epoch,timeframe_seconds,side,entry,stop,target,risk,capped_from,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)";
+// Per-test status for the dashboard, stored in quorum_vta_state under "status:<rule>".
+const ruleStatus=(db,rule,bars,last,status,lastSignal,now)=>putState(db,"status:"+rule,{bars,last,status,lastSignal},now);
+const TRADE_COLS="rule,entry_epoch,side,entry,stop,target,risk,cost,risk_usd,fits_cap,capped_from,bars,status,exit_epoch,exit_price,r,pnl_usd,checked_epoch,created_at,updated_at";
+const TRADE_PUT=`INSERT INTO quorum_vta_trades(${TRADE_COLS}) VALUES (${TRADE_COLS.split(",").map(()=>"?").join(",")}) ON CONFLICT(rule,entry_epoch) DO UPDATE SET bars=excluded.bars,status=excluded.status,exit_epoch=excluded.exit_epoch,exit_price=excluded.exit_price,r=excluded.r,pnl_usd=excluded.pnl_usd,checked_epoch=excluded.checked_epoch,updated_at=excluded.updated_at`;
+
+const rowsToCandles=rows=>rows.map(x=>({ts:x.epoch,open:x.open,high:x.high,low:x.low,close:x.close}));
+const utcDay=t=>Math.floor(t/86400);
+const inHyperWindow=t=>{const m=Math.floor((t%86400)/60);return (m>=420&&m<600)||(m>=720&&m<960);};
+async function getState(db,key){const r=await db.prepare(STATE_GET).bind(key).first();try{return r?JSON.parse(r.json):null;}catch{return null;}}
+const putState=(db,key,v,now)=>db.prepare(STATE_PUT).bind(key,JSON.stringify(v),now);
+const candles=(db,tf,sql,...args)=>db.prepare(`SELECT epoch,open,high,low,close FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? ${sql}`).bind(VTA_SYMBOL,VTA_PROVIDER,tf,...args).all().then(r=>rowsToCandles(r.results??[]));
+const latestEpoch=(db,tf)=>db.prepare("SELECT MAX(epoch) AS e FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=?").bind(VTA_SYMBOL,VTA_PROVIDER,tf).first().then(r=>r?.e??null);
+
+// H1 bars from M15 candles. An hour counts as closed when its last quarter (:45) is stored or a later hour has started.
+function closedHours(m15){
+  const groups=new Map();for(const c of m15){const h=Math.floor(c.ts/3600)*3600;const g=groups.get(h)||{ts:h,close:c.close,last:c.ts};if(c.ts>=g.last){g.close=c.close;g.last=c.ts;}groups.set(h,g);}
+  const hours=[...groups.values()].sort((a,b)=>a.ts-b.ts);
+  return hours.filter((g,k)=>g.last>=g.ts+2700||k<hours.length-1).map(g=>({ts:g.ts,close:g.close}));
+}
+
+async function updateTrend(db,now){
+  const st=await getState(db,"trend");
+  const rows=st?.n>0?await candles(db,M15,"AND epoch>=? ORDER BY epoch LIMIT 400",st.lastOpen+3600)
+    :(await candles(db,M15,"ORDER BY epoch DESC LIMIT 2400")).reverse();   // cold start: up to 600 hours of history
+  let s=st;for(const h of closedHours(rows))s=h1TrendStep(s,h);
+  if(s&&s!==st)await putState(db,"trend",s,now).run();
+  return s;
+}
+
+const tradeRow=(t,now)=>[t.rule,t.entry_epoch,t.side,t.entry,t.stop,t.target,t.risk,t.cost,t.risk_usd,t.fits_cap?1:0,t.capped_from,t.bars,t.status,t.exit_epoch??null,t.exit_price??null,t.r??null,t.pnl_usd??null,t.checked_epoch??t.entry_epoch,t.created_at??now,now];
+async function openTradeOf(db,rule){const r=await db.prepare(`SELECT ${TRADE_COLS} FROM quorum_vta_trades WHERE rule=? AND status='OPEN' ORDER BY entry_epoch DESC LIMIT 1`).bind(rule).first();return r?{...r,fits_cap:!!r.fits_cap}:null;}
+async function lossesOn(db,rule,day){const r=await db.prepare("SELECT COUNT(*) AS n FROM quorum_vta_trades WHERE rule=? AND status!='OPEN' AND r<0 AND exit_epoch>=? AND exit_epoch<?").bind(rule,day*86400,(day+1)*86400).first();return r?.n??0;}
+
+// Walks one test through new candles in time order: manage the open trade first, then take a signal on the same candle when flat.
+// Same decisions as runPaper (vta.mjs), split across scheduled runs: losses per UTC day come from the stored closed trades.
+async function advance(db,now,rule,tf,feed,signalsByTs,out){
+  let pos=await openTradeOf(db,rule);
+  if(pos&&feed.length&&pos.checked_epoch<feed[0].ts-tf){ // a long outage: replay the stored candles the trade has not seen
+    const gap=await candles(db,tf,"AND epoch>? AND epoch<? ORDER BY epoch LIMIT 3000",pos.checked_epoch,feed[0].ts);
+    feed=gap.concat(feed);
+  }
+  let day=null,losses=0;
+  for(const c of feed){
+    if(utcDay(c.ts)!==day){day=utcDay(c.ts);losses=await lossesOn(db,rule,day);}
+    if(pos&&c.ts>pos.checked_epoch){pos={...stepTrade(pos,c),checked_epoch:c.ts};out.push(db.prepare(TRADE_PUT).bind(...tradeRow(pos,now)));
+      if(pos.status!=="OPEN"){if(pos.r<0)losses++;pos=null;}}
+    const s=signalsByTs.get(c.ts);
+    if(!s||pos)continue;
+    const wd=new Date(c.ts*1000).getUTCDay();
+    if(wd===0||wd===6||(VTA_TESTS[rule].maxBars&&losses>=VTA_DAILY_LOSS_STOP)||!(s.risk>0))continue;
+    pos={...openTrade(rule,c,s),checked_epoch:c.ts,created_at:now};out.push(db.prepare(TRADE_PUT).bind(...tradeRow(pos,now)));
+  }
+}
+const signalStmt=(db,rule,tf,c,s,now)=>db.prepare(SIGNAL).bind(rule,c.ts,tf,s.side,c.close,s.stop,c.close+s.side*VTA_TESTS[rule].targetR*s.risk,s.risk,s.capped?s.fullRisk:null,now);
+
+async function evaluateM5(db,now,trend){
+  const latest=await latestEpoch(db,M5);if(!latest)return "NO_DATA";
+  const st=(await getState(db,"m5"))||{last:0};
+  if(latest<=st.last)return "UNCHANGED";
+  const from=Math.max(st.last,latest-FRESH);
+  const W=inHyperWindow(latest)||inHyperWindow(from+M5)?1000:300;
+  const rows=(await candles(db,M5,"ORDER BY epoch DESC LIMIT ?",W)).reverse();
+  const warming=!trend||trend.n<200||rows.length<300;
+  // H1 trend for a candle opened at t is the hour that closed at floor(t)-0; while that hour's M15 is still due, wait (max 10 min).
+  let upto=latest;
+  for(const c of rows){if(c.ts<=from)continue;const need=Math.floor(c.ts/3600)*3600;
+    if(trend&&trend.lastOpen+3600<need&&now-(c.ts+M5)<PENDING){upto=c.ts-M5;break;}}
+  const out=[],feed=rows.filter(c=>c.ts>st.last&&c.ts<=upto);
+  for(const [rule,fn] of [["vta_momentum_stall",stallSignals],["vta_hypershot",hypershotSignals]]){
+    const sigs=warming?[]:fn(rows,trend).filter(s=>rows[s.i].ts>from&&rows[s.i].ts<=upto);
+    const by=new Map(sigs.map(s=>[rows[s.i].ts,s]));
+    for(const s of sigs)out.push(signalStmt(db,rule,M5,rows[s.i],s,now));
+    if(!warming)await advance(db,now,rule,M5,feed,by,out);
+    out.push(ruleStatus(db,rule,rows.length,upto,warming?"WARMING_UP":"EVALUATED",sigs.length?rows[sigs[sigs.length-1].i].ts:null,now));
+  }
+  if(upto>st.last)out.push(putState(db,"m5",{last:upto},now));
+  await db.batch(out);return warming?"WARMING_UP":"EVALUATED";
+}
+
+async function evaluateAsia(db,now,trend){
+  const rule="vta_asia_breakout",latest=await latestEpoch(db,M15);if(!latest)return "NO_DATA";
+  const st=(await getState(db,"asia"))||{last:0};
+  if(latest<=st.last)return "UNCHANGED";
+  const hour=Math.floor((latest%86400)/3600),open=await openTradeOf(db,rule);
+  if(!open&&!(hour>=7&&hour<17)){await db.batch([putState(db,"asia",{last:latest},now),ruleStatus(db,rule,0,latest,"OUT_OF_WINDOW",null,now)]);return "OUT_OF_WINDOW";}
+  const day0=utcDay(latest)*86400,rows=await candles(db,M15,"AND epoch>=? ORDER BY epoch",day0);
+  const warming=!trend||trend.n<200;
+  const sigs=warming?[]:asiaSignals(rows,trend).filter(s=>rows[s.i].ts>st.last);
+  const out=[];for(const s of sigs)out.push(signalStmt(db,rule,M15,rows[s.i],s,now));
+  if(!warming)await advance(db,now,rule,M15,rows.filter(c=>c.ts>st.last),new Map(sigs.map(s=>[rows[s.i].ts,s])),out);
+  out.push(ruleStatus(db,rule,rows.length,latest,warming?"WARMING_UP":"EVALUATED",sigs.length?rows[sigs[sigs.length-1].i].ts:null,now));
+  out.push(putState(db,"asia",{last:latest},now));
+  await db.batch(out);return warming?"WARMING_UP":"EVALUATED";
+}
+
+// One scheduled pass. A failure in one part never stops the others or the worker.
+async function evaluateVta(db,now){
+  const done=[];let trend=null;
+  try{trend=await updateTrend(db,now);done.push(["trend",trend?.n??0]);}catch(e){done.push(["trend","ERROR"]);console.warn("Quorum VTA trend failed: "+String(e?.message??e).slice(0,200));}
+  for(const [name,fn] of [["m5",evaluateM5],["asia",evaluateAsia]]){
+    try{done.push([name,await fn(db,now,trend)]);}catch(e){done.push([name,"ERROR"]);console.warn("Quorum VTA "+name+" failed: "+String(e?.message??e).slice(0,200));}
+  }
+  return done;
+}
+
+// Dashboard summary: per test, closed trades split by whether the $9 cap could take them, the open trade and the study's figures.
+async function vtaSummary(db){
+  const rows=(await db.prepare(`SELECT ${TRADE_COLS} FROM quorum_vta_trades ORDER BY entry_epoch DESC LIMIT 600`).all()).results??[];
+  const status=Object.fromEntries(((await db.prepare("SELECT key,json FROM quorum_vta_state WHERE key LIKE 'status:%'").all()).results??[]).map(r=>{try{return [r.key.slice(7),JSON.parse(r.json)];}catch{return [r.key.slice(7),null];}}));
+  const tot=ts=>({trades:ts.length,wins:ts.filter(t=>t.r>0).length,netR:ts.reduce((a,t)=>a+t.r,0),netUsd:ts.reduce((a,t)=>a+t.pnl_usd,0)});
+  return Object.entries(VTA_TESTS).map(([rule,cfg])=>{const mine=rows.filter(t=>t.rule===rule),closed=mine.filter(t=>t.status!=="OPEN");
+    return {rule,label:cfg.label,timeframe:cfg.tf,status:status[rule]??null,all:tot(closed),withinCap:tot(closed.filter(t=>t.fits_cap)),open:mine.find(t=>t.status==="OPEN")??null,
+      recent:closed.slice(0,5),backtest:cfg.backtest};});
+}
+
+return {evaluateVta,vtaSummary};
+})();
+const {evaluateVta,vtaSummary}=VtaCore;
 
 // Quorum cloud V5: bounded research, frozen forward trials, private dashboard.
 const PAIRS = Object.freeze({
@@ -3317,6 +3676,7 @@ export default {
     if(budget.level!=="CRITICAL"){try{await feedWatchdog(db,started);}catch{console.warn("Quorum feed watchdog deferred");}}
     if(budget.level==="NORMAL"){try{await refreshLive(db,started);}catch{console.warn("Quorum live conditions deferred");}}
     try{await evaluateRules(db,started);}catch{console.warn("Quorum rule evaluation deferred: schema or data not ready");}
+    try{await evaluateVta(db,started);}catch{console.warn("Quorum VTA paper tests deferred: schema or data not ready");}
     await db.prepare(`INSERT INTO quorum_workers(worker_id,worker_type,status,heartbeat_at)
       VALUES ('cloud-market-collector','MARKET_COLLECTOR','RUNNING',?)
       ON CONFLICT(worker_id) DO UPDATE SET status='RUNNING',heartbeat_at=excluded.heartbeat_at`).bind(started).run();
@@ -4019,6 +4379,7 @@ async function dashboardData(db,url){
       db.prepare("SELECT symbol,provider,timeframe_seconds,rule,epoch,side,source,entry,stop,tp1,tp1_share,trail_mult,exit_epoch FROM quorum_rule_signals ORDER BY epoch DESC LIMIT 30").all()]);
     rules={classification:"OBSERVATIONAL_UNQUALIFIED",state:rs.results,signals:sg.results,available:true};
   }catch{rules.available=false;}
+  try{rules.vta=await vtaSummary(db);}catch{rules.vta=null;}  // VTA paper tests: absent until vta-schema.sql is applied
   return {rules,streams:streams.results,workers:workers.results,candles:rows,trials:trials.results,paper:paper.results,events:events.results,registry:registry.results,discoveries:discoveries.results,jobs:jobs.results,provider,v12:{policy:V12.V12_POLICY,review:Accept.reviewEvidence(v12jobs.results,tf),jobs:v12jobs.results.slice(0,6).map(j=>({...j,scores_json:undefined,hypotheses_json:undefined,progress:JSON.parse(j.scores_json).done.length,phase:JSON.parse(j.scores_json).parts.length,decision_json:j.decision_json?JSON.stringify(Object.fromEntries(Object.entries(JSON.parse(j.decision_json)).filter(([k])=>k!=="forwardSnapshot"))):null})),coverage:V12.coverageStats(coverage.results[0],tf,Math.floor(Date.now()/1000)),history:history.results[0]??null,portfolio:Accept.portfolioSummary(book.results),regime:rows.length>=66&&V12.validSample(rows.slice(-66),tf)?V12.features(rows,rows.length-1):null,m15:symbol==="XAUUSD"&&tf===300?V12.confirmedM15(rows,rows.length-1):null,book:book.results.map(x=>({symbol:x.symbol,provider:x.provider,tf:x.timeframe_seconds,state:x.state,riskReserve:.125,open:!!JSON.parse(x.account_json).position,equity:JSON.parse(x.account_json).equity}))},quality:researchQuality(rows,tf),providerComparison:compareProviders(rows,comparison.results,tf),gateway:gateway.results[0]??null,calendar:calendar.results,shadow:shadow.results,statistics:statisticalAudit(evidence.results.flatMap(t=>{try{const r=JSON.parse(t.result_json);return r.adaptive?.netR!==undefined?[r.adaptive.netR]:[]}catch{return[]}}),registry.results.length),leaderboard:v8Leaderboard(evidence.results),crossTimeframe:symbol==="XAUUSD"?compareTimeframes(tf===300?rows:cross.results,tf===900?rows:cross.results):null,analysis:marketAnalysis(rows,tf),asOf:Math.floor(Date.now()/1000),policy:V8,costModel:"V8_HYPOTHETICAL_0.10_ATR_STRESS_0.25_ATR_PLUS_SLIPPAGE",trading_enabled:false};
 }
 
