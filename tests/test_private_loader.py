@@ -2,16 +2,22 @@ import hashlib, os, shutil, tempfile, unittest
 from quorum import release_manifest as rm
 from quorum.private_loader import PrivateModuleMissing, PrivatePackage, NeutralStubStrategy, StubRejected, reject_stub, is_stub
 
+def _symlink(src, dst):
+    try:
+        os.symlink(src, dst)
+    except (OSError, NotImplementedError):
+        raise unittest.SkipTest("symlinks cannot be created on this platform or account")
+
+
 C1, C2 = "a" * 40, "b" * 40
 OK = {"python": {"passed": 5, "failed": 0}, "javascript": {"passed": 3, "failed": 0}}
 
 
 def make(d, extra=None):
     os.makedirs(os.path.join(d, "agents"))
-    open(os.path.join(d, "agents", "m.py"), "w").write("VALUE = 7\n")
-    open(os.path.join(d, "rules.mjs"), "w").write("export const x=1;\n")
-    for k, v in (extra or {}).items():
-        open(os.path.join(d, k), "w").write(v)
+    for rel, text in (("agents/m.py", "VALUE = 7\n"), ("rules.mjs", "export const x=1;\n"), *(extra or {}).items()):
+        with open(os.path.join(d, rel), "wb") as f:                      # bytes, so line endings are identical on every platform
+            f.write(text.encode())
 
 
 class Base(unittest.TestCase):
@@ -45,7 +51,7 @@ class ManifestTests(Base):
         open(os.path.join(make2, "extra.py"), "w").write("x=1\n")
         self.assertTrue(any("not in the manifest" in w for w in rm.verify(make2)))
         os.remove(os.path.join(make2, "extra.py")); os.remove(os.path.join(make2, "rules.mjs"))
-        os.symlink(os.path.join(make2, "agents", "m.py"), os.path.join(make2, "rules.mjs"))
+        _symlink(os.path.join(make2, "agents", "m.py"), os.path.join(make2, "rules.mjs"))
         self.assertTrue(any("rules.mjs" in w for w in rm.verify(make2)))
         m["modules"]["../evil.py"] = "0" * 64; rm.write(m, make2)
         self.assertTrue(any("unsafe" in w for w in rm.verify(make2)))
@@ -131,7 +137,7 @@ class RaceAndPathTests(Base):
     def test_symlinked_directory_is_refused_everywhere(self):
         outside = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, outside, True)
         with open(os.path.join(outside, "m.py"), "w") as f: f.write("VALUE = 7\n")
-        shutil.rmtree(os.path.join(self.d, "agents")); os.symlink(outside, os.path.join(self.d, "agents"))     # same bytes, reached through a symlinked directory
+        shutil.rmtree(os.path.join(self.d, "agents")); _symlink(outside, os.path.join(self.d, "agents"))     # same bytes, reached through a symlinked directory
         self.assertIsNone(rm.safe_module_path(self.d, "agents/m.py"))
         self.assertTrue(rm.verify(self.d, expected_manifest_sha256=self.pin))
         with self.assertRaises(PrivateModuleMissing):
@@ -148,9 +154,9 @@ class RaceAndPathTests(Base):
                 pkg.read(rel)
 
     def test_symlinked_package_root_and_symlinked_manifest_are_refused(self):
-        link = self.d + "-link"; os.symlink(self.d, link); self.addCleanup(os.remove, link)
+        link = self.d + "-link"; _symlink(self.d, link); self.addCleanup(os.remove, link)
         self.assertTrue(rm.verify(link))
-        os.rename(os.path.join(self.d, rm.MANIFEST_NAME), os.path.join(self.d, "real.json")); os.symlink("real.json", os.path.join(self.d, rm.MANIFEST_NAME))
+        os.rename(os.path.join(self.d, rm.MANIFEST_NAME), os.path.join(self.d, "real.json")); _symlink("real.json", os.path.join(self.d, rm.MANIFEST_NAME))
         self.assertIsNone(rm.read_manifest_bytes(self.d))
         with self.assertRaises(PrivateModuleMissing):
             self.open()

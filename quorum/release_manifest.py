@@ -115,7 +115,10 @@ def write(manifest: dict, package_dir: str) -> str:
 
 def read_manifest_bytes(package_dir: str) -> bytes | None:
     try:
-        fd = os.open(os.path.join(package_dir, MANIFEST_NAME), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        path = os.path.join(package_dir, MANIFEST_NAME)
+        if not stat.S_ISREG(os.lstat(path).st_mode):                      # a symlink (or anything but a regular file) is refused even where O_NOFOLLOW does not exist
+            return None
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
         with os.fdopen(fd, "rb") as f:
             return f.read()
     except OSError:
