@@ -951,7 +951,7 @@ export default {
         budget:async()=>{const n=Math.floor(Date.now()/1000);return {...(await readBudgetLevel(env.RESEARCH_DB,n)),softBudget:READ_BUDGET.daily,day:budgetDay(n)};}});
       return lab??new Response("Not found",{status:404});
     }
-    if(path==="/app"||path==="/app/"||path==="/api/app/summary"){   // unified dashboard preview; /dashboard, /dashboard/classic, /advisory and /lab are unchanged
+    if(path==="/app"||path==="/app/"||path==="/api/app/summary"||path==="/api/app/mtf"){   // unified dashboard preview; /dashboard, /dashboard/classic, /advisory and /lab are unchanged
       const app=await appRoute(request,env,ctx,{authorizeOwner:authorizeOwnerRequest,budget:async()=>{const n=Math.floor(Date.now()/1000);return {...(await readBudgetLevel(env.RESEARCH_DB,n)),softBudget:READ_BUDGET.daily,day:budgetDay(n)};}});
       return app??new Response("Not found",{status:404});
     }

@@ -20,3 +20,13 @@ test("the dashboard has its own MTF Scalper research tab and no VTA wording",()=
   assert.match(APP_PAGE,/\["mtf","MTF Scalper research"\]/);assert.match(APP_PAGE,/\/api\/app\/mtf/);
   assert.equal(/VTA/.test(APP_PAGE),false);
 });
+test("the Worker routes /api/app/mtf to the dashboard (owner auth required, never a 404)",async()=>{
+  const {default:worker}=await import("./worker.mjs");
+  for(const p of ["/api/app/mtf","/api/app/summary"]){
+    const r=await worker.fetch(new Request("https://example.test"+p),{},{});
+    assert.equal(r.status,403,p+" must reach the dashboard's owner check");
+  }
+  // and the bundle the owner deploys has the same route
+  const bundle=readFileSync(new URL("./dist/worker.single.mjs",import.meta.url),"utf8");
+  assert.match(bundle,/path==="\/api\/app\/mtf"\)\{/);
+});
