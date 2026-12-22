@@ -386,6 +386,12 @@ function weeklyDipCore(candles,over,clock,mode){
   return out;
 }
 
+// True when a candle closing at `now` falls inside the weekly-dip entry window (the same test the signal loop uses).
+function inDipWindow(now,over={},clock=US30_CLOCK){
+  const p={...WEEKLY_DIP_DEFAULTS,...over},h=clock.tzOffsetHours,wd=weekdayOf(now,h),m=minuteOfDay(now,h),dayStartMin=Math.trunc(clock.dayStartHour*60);
+  return (wd===p.entryWeekday&&m>=p.startMinute)||(wd===(p.entryWeekday+1)%7&&m<dayStartMin);
+}
+
 // Start (epoch) of the weekly-dip entry window that contains `now`: the entry weekday at startMinute, or the previous day's when `now` is already past midnight on the rule clock.
 function dipWindowStart(now,over={},clock=US30_CLOCK){
   const p={...WEEKLY_DIP_DEFAULTS,...over},h=clock.tzOffsetHours,wd=weekdayOf(now,h);
@@ -469,13 +475,20 @@ async function dipIncremental(db,now,r,provider,state){
   const win=(await db.prepare("SELECT epoch,open,high,low,close FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? AND epoch>=? ORDER BY epoch").bind(r.symbol,provider,tf,from).all()).results;
   if(!win||!win.length||win.length>2*(86400/tf))return null;
   const pre=(await db.prepare("SELECT epoch,open,high,low,close FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? AND epoch<? ORDER BY epoch DESC LIMIT 31").bind(r.symbol,provider,tf,from).all()).results.reverse();
+  // Exactness guards. (1) Every row must sit on the timeframe grid, so a day slot holds at most 86400/tf rows and the 26 slots below fit inside the 9,000-row
+  // window of the full path (the Worker's writers already reject off-grid epochs; this re-checks what was actually read). (2) The candle just before the window
+  // must NOT itself close inside an entry window: the full path's "an earlier candle already closed below the average" scan walks back through consecutive in-window
+  // candles, and only 31 context candles are read here. A week-long hole that leaves old in-window candles adjacent to this window is left to the full path.
+  if(win.some(c=>c.epoch%tf!==0)||pre.some(c=>c.epoch%tf!==0))return null;
+  if(pre.length&&inDipWindow(pre[pre.length-1].epoch+tf))return null;
   const D0=daySlot(win[0].epoch);
   const feed=pre.concat(win),skip=pre.filter(c=>daySlot(c.epoch)<D0).length;
   if(feed.slice(skip).some(c=>daySlot(c.epoch)<D0))return null;                // candles must be ordered by day slot
   const stmts=[];for(let i=1;i<=DIP_SLOTS_BACK;i++){const sl=D0-i;stmts.push(db.prepare("SELECT epoch,close FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? AND epoch>=? AND epoch<? ORDER BY epoch DESC LIMIT 1").bind(r.symbol,provider,tf,daySlotStart(sl),daySlotStart(sl+1)));}
   const res=await db.batch(stmts);
   if(!Array.isArray(res)||res.length!==stmts.length)return null;
-  const closes=[];for(let i=res.length-1;i>=0;i--){const row=res[i]?.results?.[0];if(row&&Number.isFinite(row.close))closes.push(row.close);}
+  if(res.some(x=>!x||x.success===false||!Array.isArray(x.results)))return null;     // a failed or incomplete answer for ANY statement: full path
+  const closes=[];for(let i=res.length-1;i>=0;i--){const row=res[i].results[0];if(row){if(!Number.isFinite(row.close)||row.epoch%tf!==0)return null;closes.push(row.close);}}
   if(closes.length<maDays)return null;                                         // not enough completed days: let the full path (with its seed rules) decide
   const candles=feed.map(x=>({ts:x.epoch,open:x.open,high:x.high,low:x.low,close:x.close}));
   const sig=weeklyDipSignalsWindow(candles,closes,skip);

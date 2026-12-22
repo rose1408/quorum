@@ -133,14 +133,77 @@ test("too few completed days falls back to the full path and still agrees",async
   await replay({data,from,to});
 });
 
-test("an unreadable closes batch falls back to the full path (fail safe) and still agrees",async()=>{
-  const data=series({weeks:16,seed:25,drift:-0.5});
+async function brokenBatchRun(seed,breakIt){
+  const data=series({weeks:16,seed,drift:-0.5});
   const from=monday(12)-DAY+23*3600-7200,to=monday(12)+DAY+3*3600;
   const B=fakeD1(),A=fakeD1();insert(A.raw,data.filter(r=>r[0]<from));insert(B.raw,data.filter(r=>r[0]<from));
-  const real=B.db.batch;B.db.batch=async l=>{const out=await real(l);return l.length===45?undefined:out;};      // only the 45-statement closes batch is broken
+  const real=B.db.batch;let hit=0;B.db.batch=async l=>{const out=await real(l);if(l.length===45){hit++;return breakIt(out);}return out;};   // only the 45-statement closes batch is broken
   for(const r of data.filter(x=>x[0]>=from&&x[0]<to).slice(0,250)){insert(A.raw,[r]);insert(B.raw,[r]);const now=r[0]+TF+20;
     await evaluateRules(A.db,now,FULL);await evaluateRules(B.db,now,INC);assert.deepEqual(sigs(B.raw),sigs(A.raw));assert.deepEqual(stateOf(B.raw),stateOf(A.raw));}
+  assert.ok(hit>0,"the closes batch must have been attempted");
   assert.ok(B.meter.rows>=A.meter.rows*0.9,"fallback must be the full path, not a partial one");
+}
+for(const [name,f] of [["undefined",()=>undefined],["null",()=>null],["too short",o=>o.slice(0,44)],["too long",o=>o.concat([{results:[]}])],["one element missing results",o=>o.map((x,i)=>i===7?{}:x)],
+                       ["one element success:false",o=>o.map((x,i)=>i===3?{...x,success:false}:x)],["one element null",o=>o.map((x,i)=>i===10?null:x)],["results not an array",o=>o.map((x,i)=>i===0?{results:"x"}:x)],
+                       ["a NaN close",o=>o.map((x,i)=>i===2&&x.results[0]?{results:[{...x.results[0],close:NaN}]}:x)],["an off-grid close row",o=>o.map((x,i)=>i===2&&x.results[0]?{results:[{...x.results[0],epoch:x.results[0].epoch+1}]}:x)]]){
+  test("a failed or incomplete closes batch ("+name+") triggers the unchanged full path and still agrees",()=>brokenBatchRun(26,f));
+}
+test("a thrown batch error triggers the full path",async()=>{
+  const data=series({weeks:16,seed:27,drift:-0.5});
+  const from=monday(12)-DAY+23*3600-7200,to=monday(12)+DAY+3*3600;
+  const B=fakeD1(),A=fakeD1();insert(A.raw,data.filter(r=>r[0]<from));insert(B.raw,data.filter(r=>r[0]<from));
+  const real=B.db.batch;B.db.batch=async l=>{if(l.length===45)throw new Error("D1_ERROR boom");return real(l);};
+  for(const r of data.filter(x=>x[0]>=from&&x[0]<to).slice(0,200)){insert(A.raw,[r]);insert(B.raw,[r]);const now=r[0]+TF+20;
+    await evaluateRules(A.db,now,FULL);await evaluateRules(B.db,now,INC);assert.deepEqual(sigs(B.raw),sigs(A.raw));assert.deepEqual(stateOf(B.raw),stateOf(A.raw));}
+});
+
+// ---- adversarial equivalence ----
+test("adversarial: a week-long hole leaving old in-window candles adjacent to the current window",async()=>{
+  const data=series({weeks:16,seed:31,drift:-0.9}).filter(r=>!(r[0]>monday(11)+20*3600&&r[0]<monday(12)-DAY+23*3600+3*3600));
+  const from=monday(12)-DAY+23*3600-7200,to=monday(12)+DAY+3*3600;
+  const {A,B,signals}=await replay({data,from,to});TOTAL.signals+=signals;
+  assert.ok(B.meter.rows>=A.meter.rows*0.9,"the guard must send this window to the full path");
+});
+test("adversarial: sparse history (random 55% of older candles missing) cannot change signals",async()=>{
+  const rnd=lcg(99);const base=series({weeks:16,seed:32,drift:-0.5});const from=monday(12)-DAY+23*3600-7200;
+  const data=base.filter(r=>r[0]>=from-3*DAY||rnd()>0.55);
+  const to=monday(12)+DAY+3*3600;const {signals}=await replay({data,from,to});TOTAL.signals+=signals;
+});
+test("adversarial: very sparse older history (only every 40th candle) cannot change signals",async()=>{
+  const data=series({weeks:16,seed:33,drift:-0.5}).filter((r,i,arr)=>r[0]>=monday(12)-DAY-2*DAY||i%40===0);
+  const from=monday(12)-DAY+23*3600-7200,to=monday(12)+DAY+3*3600;await replay({data,from,to});
+});
+test("adversarial: sparse recent days (some of the last 25 days hold a single candle) cannot change the average",async()=>{
+  const data=series({weeks:16,seed:34,drift:-0.5}).filter(r=>{const d=Math.floor((r[0]-monday(0))/DAY);return d<7*9||d>7*12-2||(d%3!==0)||(r[0]%DAY<600);});
+  const from=monday(12)-DAY+23*3600-7200,to=monday(12)+DAY+3*3600;const {signals}=await replay({data,from,to});TOTAL.signals+=signals;
+});
+test("adversarial: an off-grid candle in the window or in a recent day sends the evaluation to the full path and still agrees",async()=>{
+  const data=series({weeks:16,seed:35,drift:-0.5});
+  const from=monday(12)-DAY+23*3600-7200,to=monday(12)+DAY+3*3600;
+  const odd=data.filter(r=>r[0]<from).at(-400);
+  const rows=data.concat([[odd[0]+7,odd[1],odd[2],odd[3],odd[4]-500]]);
+  const {A,B}=await replay({data:rows,from,to,mutate:async(i,live,a,b)=>{if(i===150)for(const raw of [a,b])insert(raw,[[live[150][0]+11,40000,40010,39990,39000]]);}});
+  assert.ok(B.meter.rows>=A.meter.rows*0.5);
+});
+test("adversarial: a day slot holding more than 288 rows (off-grid duplicates) cannot widen the average beyond the full window",async()=>{
+  const data=series({weeks:16,seed:36,drift:-0.5});
+  const from=monday(12)-DAY+23*3600-7200,to=monday(12)+DAY+3*3600;
+  const extra=[];for(let k=0;k<400;k++){const t=monday(11)+2*DAY+3600+k*7+1;extra.push([t,40000,40010,39990,40000+k]);}
+  await replay({data:data.concat(extra),from,to});
+});
+test("adversarial: a revised close inside the 25-day average and one just outside it behave like the full path",async()=>{
+  const data=series({weeks:16,seed:37,drift:-0.5});
+  const from=monday(12)-DAY+23*3600-7200,to=monday(12)+DAY+3*3600;
+  const days=[...new Set(data.filter(r=>r[0]<from).map(r=>daySlot(r[0])))];
+  const inside=days.at(-5),outside=days.at(-28);
+  const lastOf=sl=>data.filter(r=>daySlot(r[0])===sl).at(-1)[0];
+  await replay({data,from,to,mutate:async(i,l,a,b)=>{if(i===60)for(const raw of [a,b]){raw.prepare("UPDATE quorum_candles SET close=close+700 WHERE epoch=?").run(lastOf(inside));raw.prepare("UPDATE quorum_candles SET close=close-9000 WHERE epoch=?").run(lastOf(outside));}}});
+});
+test("adversarial: the daily seed table (long broker history) cannot change the result: windows with at least 25 stored days ignore it, others use the full path",async()=>{
+  const data=series({weeks:16,seed:38,drift:-0.5});
+  const from=monday(12)-DAY+23*3600-7200,to=monday(12)+DAY+3*3600;
+  const seedRows=[];for(let d=1;d<=200;d++)seedRows.push({day:daySlot(monday(0))-d,close:20000+d});
+  await replay({data,from,to,seedRows});
 });
 
 test("measured reads on identical inputs: the incremental path reads a small fraction of the full-window path",async()=>{

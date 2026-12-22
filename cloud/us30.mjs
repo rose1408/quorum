@@ -75,6 +75,12 @@ function weeklyDipCore(candles,over,clock,mode){
   return out;
 }
 
+// True when a candle closing at `now` falls inside the weekly-dip entry window (the same test the signal loop uses).
+export function inDipWindow(now,over={},clock=US30_CLOCK){
+  const p={...WEEKLY_DIP_DEFAULTS,...over},h=clock.tzOffsetHours,wd=weekdayOf(now,h),m=minuteOfDay(now,h),dayStartMin=Math.trunc(clock.dayStartHour*60);
+  return (wd===p.entryWeekday&&m>=p.startMinute)||(wd===(p.entryWeekday+1)%7&&m<dayStartMin);
+}
+
 // Start (epoch) of the weekly-dip entry window that contains `now`: the entry weekday at startMinute, or the previous day's when `now` is already past midnight on the rule clock.
 export function dipWindowStart(now,over={},clock=US30_CLOCK){
   const p={...WEEKLY_DIP_DEFAULTS,...over},h=clock.tzOffsetHours,wd=weekdayOf(now,h);
