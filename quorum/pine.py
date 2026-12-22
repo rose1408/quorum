@@ -793,7 +793,7 @@ class Interpreter:
         self.entry_id = NA
         self.orders, self.exits, self.exits_seq = [], {}, []
         self.res = Result()
-        self.diag = {"entry_calls": 0, "entry_fills": 0, "exit_calls": 0, "close_calls": 0, "zero_qty_exit_bars": 0}   # observability only: never affects trades
+        self.diag = {"entry_calls": 0, "entry_fills": 0, "exit_calls": 0, "close_calls": 0, "zero_qty_exit_bars": 0, "zero_qty_entries": 0}   # observability only: never affects trades
         self.input_names = {}
         self.ops = 0
         self.consts_own = {}
@@ -1379,6 +1379,12 @@ class Interpreter:
         self.default_qty = float(c(s.get("default_qty_value"), 1.0))
         if not self.default_qty > 0:
             raise PineUnsupported("default_qty_value must be positive")
+        if "default_qty" in self.instrument:
+            # the owner's chart Properties override the script's declared order size (TradingView applies the Properties tab); never guessed
+            ov = self.instrument["default_qty"]
+            if isinstance(ov, bool) or not isinstance(ov, (int, float)) or not 0 < ov < float("inf"):
+                raise PineUnsupported("instrument default_qty must be a positive number")
+            self.default_qty = float(ov)
         cv = c(s.get("commission_value"), 0.0)
         if cv not in (0, 0.0):
             raise PineUnsupported("a non-zero commission is not supported (no commission model is verified)")
@@ -1493,6 +1499,7 @@ class Interpreter:
     def open_pos(self, side, price, ts, ident, qty=None, comment=""):
         q = self._round_qty(qty if _num(qty) else self.default_qty)
         if not q > 0:
+            self.diag["zero_qty_entries"] += 1       # the order size rounds to nothing at this quantity step: no position, observable
             return
         self.pos, self.entry_price, self.entry_ts, self.entry_id = side, price, ts, ident
         self.qty_open = self.entry_qty = q
