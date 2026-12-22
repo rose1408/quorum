@@ -427,6 +427,23 @@ class Runner:
         p = job["params"]
         if self.paused():
             return {"status": "PAUSED_BY_OWNER"}
+        fam = None
+        if p.get("family") == "smc-sr-v1":
+            from . import smc_discovery as fam
+            if p["symbol"] not in fam.SYMBOLS:
+                return {"status": "FAMILY_NOT_APPLICABLE", "symbol": p["symbol"]}
+        if p.get("family") == "step-regime-v1":
+            from . import step_regime_discovery as fam
+            if p["symbol"] not in fam.SYMBOLS:
+                return {"status": "FAMILY_NOT_APPLICABLE", "symbol": p["symbol"]}
+        if p["symbol"] == "STEP_INDEX" and p.get("family") != "smc-sr-v1":
+            # Intentional status-precedence change: a family whose every candidate is already REJECTED in the ledger is reported as exhausted
+            # before candles are loaded or qualified, because nothing is owed to it whatever the data looks like. Any other ledger answer
+            # (incomplete, interrupted, unavailable) continues into the unchanged, fully gated path below.
+            from .step_discovery import exhaustion_status
+            ex = exhaustion_status(ResearchLedger(conn), symbol=p["symbol"], provider=p["provider"], tf=p["tf"], floor=step_index_spec.MIN_STOP_PRICE, fam=fam)
+            if ex["status"] == "EXHAUSTED":
+                return {"status": "FAMILY_EXHAUSTED", "total_candidates": ex["total"], "exhaustion_check": "EARLY", "orders_enabled": False}
         all_candles, quality = qualify(self.backend, p["symbol"], p["provider"], p["tf"], self.clock())
         candles = qualified_candles(all_candles, quality)
         if not candles:
@@ -439,15 +456,6 @@ class Runner:
         spread, ok = spread_for(self.backend, p["symbol"])
         if not ok:
             return {"status": "EXECUTION_COST_UNVERIFIED", "symbol": p["symbol"]}
-        fam = None
-        if p.get("family") == "smc-sr-v1":
-            from . import smc_discovery as fam
-            if p["symbol"] not in fam.SYMBOLS:
-                return {"status": "FAMILY_NOT_APPLICABLE", "symbol": p["symbol"]}
-        if p.get("family") == "step-regime-v1":
-            from . import step_regime_discovery as fam
-            if p["symbol"] not in fam.SYMBOLS:
-                return {"status": "FAMILY_NOT_APPLICABLE", "symbol": p["symbol"]}
         rep = discovery_round(ResearchLedger(conn), EvolutionStore(conn, baseline_markets=BASELINE_MARKETS), candles=candles, tf=p["tf"], symbol=p["symbol"],
                               provider=p["provider"], now=self.clock(), spread=spread, source_label="cloud-runner-discovery",
                               floor=step_index_spec.MIN_STOP_PRICE if p["symbol"] == "STEP_INDEX" else 0.0,
