@@ -107,6 +107,93 @@ class LoaderTests(Base):
             PrivatePackage.open(environ=env)
 
 
+class RaceAndPathTests(Base):
+    def test_open_hashes_and_parses_the_same_manifest_bytes(self):
+        import unittest.mock as mock
+        calls = []
+        real = rm.read_manifest_bytes
+        def once(d):
+            calls.append(d); return real(d)
+        with mock.patch.object(rm, "read_manifest_bytes", once), mock.patch.object(rm, "load", side_effect=AssertionError("second read")), \
+                mock.patch.object(rm, "verify", side_effect=AssertionError("re-read path")):
+            pkg = self.open()
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(pkg.manifest, rm.parse(real(self.d)))
+        self.assertEqual(pkg.manifest["modules"], self.m["modules"])
+
+    def test_manifest_swapped_after_open_does_not_change_what_was_trusted(self):
+        pkg = self.open()
+        trusted = dict(pkg.manifest["modules"])
+        bad = dict(self.m); bad["modules"] = dict(self.m["modules"], **{"rules.mjs": "0" * 64}); rm.write(bad, self.d)
+        self.assertEqual(pkg.manifest["modules"], trusted)
+        self.assertEqual(pkg.read("rules.mjs"), b"export const x=1;\n")        # still judged against the digest that was verified
+
+    def test_symlinked_directory_is_refused_everywhere(self):
+        outside = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, outside, True)
+        with open(os.path.join(outside, "m.py"), "w") as f: f.write("VALUE = 7\n")
+        shutil.rmtree(os.path.join(self.d, "agents")); os.symlink(outside, os.path.join(self.d, "agents"))     # same bytes, reached through a symlinked directory
+        self.assertIsNone(rm.safe_module_path(self.d, "agents/m.py"))
+        self.assertTrue(rm.verify(self.d, expected_manifest_sha256=self.pin))
+        with self.assertRaises(PrivateModuleMissing):
+            self.open()
+
+    def test_traversal_and_odd_paths_are_refused(self):
+        for rel in ("../x.py", "agents/../rules.mjs", "/etc/passwd", "a\\b.py", "", "agents/", "./rules.mjs", "agents//m.py", "rules.mjs\0"):
+            self.assertIsNone(rm.safe_module_path(self.d, rel), repr(rel))
+        self.assertIsNone(rm.safe_module_path(self.d, "agents"))              # a directory is not a module
+        self.assertIsNotNone(rm.safe_module_path(self.d, "agents/m.py"))
+        pkg = self.open()
+        for rel in ("../x.py", "/etc/passwd"):
+            with self.assertRaises(PrivateModuleMissing):
+                pkg.read(rel)
+
+    def test_symlinked_package_root_and_symlinked_manifest_are_refused(self):
+        link = self.d + "-link"; os.symlink(self.d, link); self.addCleanup(os.remove, link)
+        self.assertTrue(rm.verify(link))
+        os.rename(os.path.join(self.d, rm.MANIFEST_NAME), os.path.join(self.d, "real.json")); os.symlink("real.json", os.path.join(self.d, rm.MANIFEST_NAME))
+        self.assertIsNone(rm.read_manifest_bytes(self.d))
+        with self.assertRaises(PrivateModuleMissing):
+            self.open()
+
+
+class ReleaseGateTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.bundle = os.path.join(tempfile.mkdtemp(), "worker.mjs"); self.addCleanup(shutil.rmtree, os.path.dirname(self.bundle), True)
+        with open(self.bundle, "wb") as f: f.write(b"bundle")
+        self.m = rm.build(self.d, package_version="1.0.0", public_commit=C1, private_commit=C2, tests=OK, bundle_path=self.bundle)
+        self.pin = rm.write(self.m, self.d)
+        self.mods = sorted(self.m["modules"])
+
+    def gate(self, **kw):
+        a = dict(expected_version="1.0.0", expected_manifest_sha256=self.pin, expected_public_commit=C1, expected_private_commit=C2,
+                 required_modules=self.mods, bundle_path=self.bundle)
+        a.update(kw)
+        return rm.release_gate(self.d, **a)
+
+    def test_all_inputs_matching_passes(self):
+        self.assertEqual(self.gate(), [])
+
+    def test_every_input_is_mandatory(self):
+        for k in ("expected_version", "expected_manifest_sha256", "expected_public_commit", "expected_private_commit", "required_modules", "bundle_path"):
+            self.assertTrue(self.gate(**{k: None}), k)
+
+    def test_wrong_identity_inventory_tests_and_bundle_each_close_the_gate(self):
+        self.assertTrue(self.gate(expected_public_commit="c" * 40))
+        self.assertTrue(self.gate(expected_private_commit="c" * 40))
+        self.assertTrue(self.gate(expected_public_commit="abc"))
+        self.assertTrue(self.gate(required_modules=self.mods + ["more.py"]))
+        self.assertTrue(self.gate(required_modules=self.mods[:-1]))
+        with open(self.bundle, "wb") as f: f.write(b"bundlE")
+        self.assertTrue(any("bundle" in w for w in self.gate()))
+        with open(self.bundle, "wb") as f: f.write(b"bundle")
+        failing = rm.build(self.d, package_version="1.0.0", public_commit=C1, private_commit=C2, tests={"python": {"passed": 5, "failed": 0}}, bundle_path=self.bundle)
+        pin = rm.write(failing, self.d)
+        self.assertTrue(any("test suite" in w for w in self.gate(expected_manifest_sha256=pin)))        # javascript evidence absent
+        zero = rm.build(self.d, package_version="1.0.0", public_commit=C1, private_commit=C2, tests={"python": {"passed": 0, "failed": 0}, "javascript": OK["javascript"]}, bundle_path=self.bundle)
+        self.assertTrue(self.gate(expected_manifest_sha256=rm.write(zero, self.d)))
+
+
 class StubTests(unittest.TestCase):
     def test_stub_is_inert_and_rejected_outside_fixture_runs(self):
         s = NeutralStubStrategy()

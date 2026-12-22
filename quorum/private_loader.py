@@ -57,21 +57,22 @@ class PrivatePackage:
             reasons.append("pinned manifest hash is not configured")
         if reasons:
             raise PrivateModuleMissing(reasons)
-        reasons = rm.verify(directory, expected_version=expected_version, expected_manifest_sha256=expected_manifest_sha256)
+        raw = rm.read_manifest_bytes(directory)                      # read ONCE: the bytes that are hashed against the pin are the bytes that are parsed and kept
+        if raw is None:
+            raise PrivateModuleMissing(["manifest is missing or unreadable"])
+        reasons = rm.verify_bytes(directory, raw, expected_version=expected_version, expected_manifest_sha256=expected_manifest_sha256)
         if reasons:
             raise PrivateModuleMissing(reasons)
-        return cls(directory, rm.load(directory))
+        return cls(directory, rm.parse(raw))
 
     def read(self, rel: str) -> bytes:
         """The bytes of one declared module, re-hashed at the moment of reading."""
         digest = self.manifest["modules"].get(rel)
         if digest is None:
             raise PrivateModuleMissing([f"{rel}: not declared in the manifest"])
-        try:
-            with open(os.path.join(self.directory, rel), "rb") as f:
-                data = f.read()
-        except OSError as exc:
-            raise PrivateModuleMissing([f"{rel}: unreadable ({type(exc).__name__})"])
+        data = rm.read_module_bytes(self.directory, rel)             # refuses symlinks (directories too), traversal and non-regular files
+        if data is None:
+            raise PrivateModuleMissing([f"{rel}: unsafe path, symlink, missing or unreadable"])
         if rm.sha256_bytes(data) != digest:
             raise PrivateModuleMissing([f"{rel}: SHA-256 differs from the manifest"])
         return data
