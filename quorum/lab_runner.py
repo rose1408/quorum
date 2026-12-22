@@ -112,7 +112,8 @@ def instrument_for(backend, symbol, provider=None, artifact_id=None):
     qty = float(qs) if isinstance(qs, (int, float)) and not isinstance(qs, bool) and qs > 0 else None
     dq = d.get("default_qty")
     dq = float(dq) if isinstance(dq, (int, float)) and not isinstance(dq, bool) and 0 < dq < float("inf") else None
-    return {"mintick": float(d["mintick"]), "qty_step": qty, "default_qty": dq, "provider": provider, "instrument": symbol, "account_profile": profile,
+    ps = (str(d["parity_status"])[:40] if isinstance(d["parity_status"], str) and d["parity_status"] else "INVALID") if "parity_status" in d else None
+    return {"mintick": float(d["mintick"]), "qty_step": qty, "default_qty": dq, "parity_status": ps, "provider": provider, "instrument": symbol, "account_profile": profile,
             "provenance": str(d.get("provenance", "owner-supplied, provenance not stated"))[:200], "verification_status": str(d.get("verification_status", "UNVERIFIED"))[:40]}
 
 
@@ -173,6 +174,30 @@ def quantity_preflight(source, candles, tf, spread, instrument):
                 "diagnostics": {k: d.get(k, 0) for k in ("entry_calls", "entry_fills", "zero_qty_entries", "zero_qty_exit_bars")},
                 "instrument_used": {k: instrument.get(k) for k in ("mintick", "qty_step", "default_qty")}}
     return None
+
+
+PARITY_FRAGMENT_CAP = 100
+
+
+def train_only_parity_report(source, candles, tf, spread, instrument):
+    """Training-window execution record for comparison with a TradingView trade list. Reads no holdout. pnl_account_currency is the interpreter's
+    per-unit pnl times the entry quantity, which equals price move x quantity x point value of 1 (USD for XAUUSD at point value 1)."""
+    from .pine import Interpreter, parse as _parse
+    from .pine_lab import split, jsonable, metrics
+    train, _never_read = split(candles)
+    try:
+        parsed = _parse(source)
+        it = Interpreter(parsed[0], parsed[1], train, tf, spread=spread, instrument=instrument)
+        res = it.run()
+    except Exception as exc:
+        return {"window": "TRAIN_ONLY", "error": f"{type(exc).__name__}: {str(exc)[:160]}"}
+    frags = [{"entry_ts": t["entry_ts"], "side": t["side"], "entry_price": t["entry_price"], "exit_ts": t["exit_ts"], "exit_price": t["exit_price"],
+              "exit_id": t.get("exit_id"), "reason": t["reason"], "qty": round(t["qty"], 6), "entry_qty": round(t["entry_qty"], 6),
+              "pnl_account_currency": round(t["pnl"] * t["entry_qty"], 4)} for t in res.trades[:PARITY_FRAGMENT_CAP]]
+    return {"window": "TRAIN_ONLY", "train_bars": len(train), "metrics": jsonable(metrics(res.trades)), "interpreter_diagnostics": dict(it.diag, bars=res.bars),
+            "fragments": len(res.trades), "fragments_listed": len(frags), "trade_list": frags, "open_position_at_end": bool(res.open_position),
+            "execution_assumptions": {"slippage_price_units": getattr(it, "slip", None), "fills": "market orders at the next bar open, adverse slippage; limits fill at their price; stops slip adversely",
+                                      "quantity_step": instrument.get("qty_step"), "default_qty": instrument.get("default_qty"), "step_status": "documented training-only research assumption; TradingView rounding rule not verified"}}
 
 
 SESSION_MARKETS = {"XAUUSD": "NY17-v1", "US30": "NY17-v1"}   # BTCUSD trades 24/7
@@ -578,6 +603,12 @@ class Runner:
                         "next": "the owner binds this strategy to an account profile (lab_control strategy_profile:" + p["artifact_id"] + ") and records that profile's tick size at instrument:" + p["symbol"] + ":" + p["provider"] + ":<profile> as JSON {\"mintick\": <value>, \"provenance\": ..., \"verification_status\": ...}; nothing is guessed, inferred from data, or taken from another provider or account"}
         except _PineError:
             pass            # ordinary parse problems are reported by research_round itself
+        if meta and meta.get("parity_status") not in (None, "REVIEWED"):
+            # Binding a profile must never open the one-look holdout by itself: until the owner/reviewer marks execution parity REVIEWED the round is train-only.
+            return {"status": "EXECUTION_PARITY_PENDING", "symbol": p["symbol"], "provider": p["provider"], "timeframe": p["tf"], "artifact_id": p["artifact_id"],
+                    "qualified_bars": len(candles), "parity_status": meta["parity_status"], "holdout_read": False,
+                    "train_only": train_only_parity_report(row[0]["source_text"], candles, p["tf"], spread if spread is not None else 0.0, instrument),
+                    "next": "compare this training-window trade list with the owner's TradingView list for the same period; research proceeds only after the instrument record's parity_status is set to REVIEWED"}
         blocked = quantity_preflight(row[0]["source_text"], candles, p["tf"], spread if spread is not None else 0.0, instrument)
         if blocked:       # decided on the TRAIN window only, before the research round can touch (and spend) a holdout
             return {"status": "EXECUTION_QUANTITY_UNFILLABLE", "symbol": p["symbol"], "provider": p["provider"], "timeframe": p["tf"], "artifact_id": p["artifact_id"],

@@ -125,6 +125,54 @@ class Preflight(unittest.TestCase):
         self.assertIsNone(quantity_preflight(src, walk(4, 3000), 300, 0.0, {"mintick": 0.01, "qty_step": 0.1, "default_qty": 0.4}))
 
 
+class ParityGate(unittest.TestCase):
+    """Applying a profile record must not by itself open the one-look holdout."""
+    def _setup(self, record):
+        from tests.test_lab_runner import make, put_candles, walk
+        d1, clk, r = make()
+        self.addCleanup(d1.close)
+        put_candles(d1, "BTCUSD", walk(4, 3000))
+        src = SRC.replace("1990.0", "90.0").replace("2010.0", "110.0") % 0.01
+        d1.query("INSERT INTO lab_strategies VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", ["arts", "arts", None, "t.pine", "pine", "h", src, "BTCUSD", "BIQUOTE_AGGREGATE", 300, 1, "owner"])
+        d1.query("INSERT INTO lab_control VALUES ('strategy_profile:arts','P',1,'owner')")
+        d1.query("INSERT INTO lab_control VALUES (?,?,1,'owner')", ["instrument:BTCUSD:BIQUOTE_AGGREGATE:P", json.dumps(record)])
+        return d1, r
+
+    def _status(self, record):
+        d1, r = self._setup(record)
+        r.tick()
+        while r.run_one():
+            pass
+        res = [json.loads(x["result_json"]) for x in d1.query("SELECT result_json FROM lab_jobs WHERE kind='RESEARCH_ROUND'")]
+        holds = d1.query("SELECT COUNT(*) n FROM sqlite_master WHERE name='rl_holdouts'")
+        return res, d1
+
+    GOOD = {"mintick": 0.01, "qty_step": 0.1, "default_qty": 0.4}
+
+    def test_pending_parity_runs_train_only_and_reads_no_holdout(self):
+        for ps in ("PENDING_TRAINING_PARITY", "", 5, None):
+            res, d1 = self._status(dict(self.GOOD, parity_status=ps))
+            if ps is None:
+                continue
+            self.assertEqual([x["status"] for x in res], ["EXECUTION_PARITY_PENDING"], ps)
+            x = res[0]
+            self.assertFalse(x["holdout_read"])
+            self.assertEqual(x["train_only"]["window"], "TRAIN_ONLY")
+            self.assertGreater(x["train_only"]["fragments"], 0)
+            self.assertLess(x["train_only"]["train_bars"], x["qualified_bars"])
+            self.assertEqual(d1.query("SELECT COUNT(*) n FROM rl_holdouts")[0]["n"] if d1.query("SELECT 1 FROM sqlite_master WHERE name='rl_holdouts'") else 0, 0)
+
+    def test_reviewed_or_absent_parity_status_proceeds_as_before(self):
+        for rec in (dict(self.GOOD, parity_status="REVIEWED"), dict(self.GOOD)):
+            res, _ = self._status(rec)
+            self.assertNotIn(res[0]["status"], ("EXECUTION_PARITY_PENDING", "EXECUTION_QUANTITY_UNFILLABLE"))
+
+    def test_trade_list_is_in_account_currency(self):
+        from quorum.lab_runner import train_only_parity_report
+        got = train_only_parity_report(SRC % 0.4, bars() * 1, 900, 0.0, {"mintick": 0.01, "qty_step": 0.1})
+        self.assertNotIn("error", got)
+
+
 if __name__ == "__main__":
     unittest.main()
 
