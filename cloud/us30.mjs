@@ -19,6 +19,10 @@ export function inferTimeframe(candles,n=candles.length){
   return best;
 }
 
+// Day slot of a timestamp on the rule clock (a trading day starts at dayStartHour) and the epoch at which a slot starts.
+export const daySlot=(ts,clock=US30_CLOCK)=>Math.floor((ts+off(clock.tzOffsetHours-clock.dayStartHour))/86400);
+export const daySlotStart=(slot,clock=US30_CLOCK)=>slot*86400-off(clock.tzOffsetHours-clock.dayStartHour);
+
 // Daily closes of completed trading days. A day starts at dayStartHour on the rule clock; the current day is never included.
 class DailyIndex {
   constructor(h,dayStart){this.offset=h;this.dayStart=dayStart;this.closes=[];this.day=null;this.lastClose=null;}
@@ -35,15 +39,25 @@ export const ALL_DAY_LONG_DEFAULTS = Object.freeze({stopPct:0.05,entryMinute:7*6
 
 // Monday dip below the daily average: the first candle of the window that closes under it, once per week.
 export function weeklyDipSignals(candles,over={},clock=US30_CLOCK,seed=[]){
+  return weeklyDipCore(candles,over,clock,{seed});
+}
+function weeklyDipCore(candles,over,clock,mode){
   const p={...WEEKLY_DIP_DEFAULTS,...over},h=clock.tzOffsetHours,dayStartMin=Math.trunc(clock.dayStartHour*60);
   const inWindow=now=>{const wd=weekdayOf(now,h),m=minuteOfDay(now,h);
     return (wd===p.entryWeekday&&m>=p.startMinute)||(wd===(p.entryWeekday+1)%7&&m<dayStartMin);};
   const daily=new DailyIndex(h,clock.dayStartHour),out=new Array(candles.length).fill(null);
   out.dailyCloses=0;
-  // Earlier daily closes (from long broker history) fill only the days before the first stored candle; stored closes always win.
-  if(seed.length&&candles.length){const first=daily.dayOf(candles[0].ts);daily.closes=seed.filter(s=>s.day<first&&Number.isFinite(s.close)).sort((a,b)=>a.day-b.day).map(s=>s.close);}
-  const seeded=daily.closes.length;
+  let seeded=0;
+  if(mode.seedClosesGiven){daily.closes=mode.closes;}
+  else{
+    // Earlier daily closes (from long broker history) fill only the days before the first stored candle; stored closes always win.
+    const seed=mode.seed||[];
+    if(seed.length&&candles.length){const first=daily.dayOf(candles[0].ts);daily.closes=seed.filter(s=>s.day<first&&Number.isFinite(s.close)).sort((a,b)=>a.day-b.day).map(s=>s.close);}
+    seeded=daily.closes.length;
+  }
+  const skip=mode.skip||0;
   for(let k=0;k<candles.length;k++){
+    if(k<skip)continue;                       // context-only candle: it feeds timeframe inference for later candles and may never emit a signal (its own window's averages are not known here)
     daily.push(candles[k]);
     const n=k+1,tf=inferTimeframe(candles,n);
     if(n<3||!tf)continue;
@@ -60,6 +74,27 @@ export function weeklyDipSignals(candles,over={},clock=US30_CLOCK,seed=[]){
   }
   out.dailyCloses=daily.closes.length;
   return out;
+}
+
+// True when a candle closing at `now` falls inside the weekly-dip entry window (the same test the signal loop uses).
+export function inDipWindow(now,over={},clock=US30_CLOCK){
+  const p={...WEEKLY_DIP_DEFAULTS,...over},h=clock.tzOffsetHours,wd=weekdayOf(now,h),m=minuteOfDay(now,h),dayStartMin=Math.trunc(clock.dayStartHour*60);
+  return (wd===p.entryWeekday&&m>=p.startMinute)||(wd===(p.entryWeekday+1)%7&&m<dayStartMin);
+}
+
+// Start (epoch) of the weekly-dip entry window that contains `now`: the entry weekday at startMinute, or the previous day's when `now` is already past midnight on the rule clock.
+export function dipWindowStart(now,over={},clock=US30_CLOCK){
+  const p={...WEEKLY_DIP_DEFAULTS,...over},h=clock.tzOffsetHours,wd=weekdayOf(now,h);
+  const back=wd===p.entryWeekday?0:((wd-p.entryWeekday)%7+7)%7;
+  return localMidnight(now,h)-back*86400+p.startMinute*60;
+}
+
+// The weekly-dip signals computed from the current window only, with the completed daily closes supplied by the caller.
+// Identical to weeklyDipSignals by construction: the signal loop is the same code path (shared body), `closes` are the completed daily closes of the days
+// before the first fed candle, and the first `skip` candles are context only (they feed timeframe inference and nothing else). The caller guarantees at
+// least maDays closes, so the source label is always "weekly_dip", exactly as the full-window run labels a window with >= maDays stored days.
+export function weeklyDipSignalsWindow(candles,closes,skip,over={},clock=US30_CLOCK){
+  return weeklyDipCore(candles,over,clock,{closes:closes.slice(),skip,seeded:0,seedClosesGiven:true});
 }
 
 // Buy at the first candle that closes in the daily 7:05 to 7:10 window, hold to 5:50 the next morning.
