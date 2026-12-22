@@ -47,6 +47,19 @@ def _collector_status(rows):
     return (rows[0].get("status") if rows else None) or "NONE"
 
 
+def valid_aggregation_evidence(ev, source_tf, target_tf):
+    """True only for explicit, well-formed evidence: the exact method string for THIS source and target timeframe (the one quorum.aggregate writes),
+    an explicit integer zero for interpolated bars (absent, None, False, strings and floats do not count), and a target that is a whole multiple of the source."""
+    if not isinstance(ev, dict) or not isinstance(source_tf, int) or not isinstance(target_tf, int):
+        return False
+    if isinstance(target_tf, bool) or target_tf <= source_tf or target_tf % source_tf:
+        return False
+    if ev.get("method") != f"M{source_tf // 60}_TO_M{target_tf // 60}_ALL_CONSTITUENTS_REQUIRED":
+        return False
+    interp = ev.get("interpolated")
+    return type(interp) is int and interp == 0
+
+
 def collector_failed(status):
     """A collector status that reports a genuine failure (provider error, HTTP error, failure). A stale or unverified status is judged by the staleness
     rules, a revision conflict is a data-source blocker, and "NONE"/"UNAVAILABLE" are about configuration or reading, not failure."""
@@ -113,7 +126,7 @@ def gather(b, now, targets=None):
         # Having a 5-minute collector is NOT evidence that a longer chart is configured or available. Staleness of a derived chart is judged from the
         # 5-minute chart it is built from, so a stalled base is never hidden.
         ev = x.get("agg_evidence") if isinstance(x.get("agg_evidence"), dict) else None
-        ok = bool(ev and ev.get("method") and not ev.get("interpolated") and x["collector"] == "NONE" and x["last_candle"] is None and x["tf"] > 300)
+        ok = bool(valid_aggregation_evidence(ev, 300, x["tf"]) and x["collector"] == "NONE" and x["last_candle"] is None and x["tf"] > 300)
         base = by_key.get((x["symbol"], x["provider"], 300))
         x["derived_from"] = 300 if ok else None
         x["stale_ref"] = base["last_candle"] if ok and base is not None else None
