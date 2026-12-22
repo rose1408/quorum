@@ -173,6 +173,124 @@ class ParityGate(unittest.TestCase):
         self.assertNotIn("error", got)
 
 
+class FailClosed(unittest.TestCase):
+    def _bind(self, record, src=None):
+        from tests.test_lab_runner import make, put_candles, walk
+        d1, clk, r = make()
+        self.addCleanup(d1.close)
+        put_candles(d1, "BTCUSD", walk(4, 3000))
+        src = src or SRC.replace("1990.0", "90.0").replace("2010.0", "110.0") % 0.01
+        d1.query("INSERT INTO lab_strategies VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", ["arts", "arts", None, "t.pine", "pine", "h", src, "BTCUSD", "BIQUOTE_AGGREGATE", 300, 1, "owner"])
+        d1.query("INSERT INTO lab_control VALUES ('strategy_profile:arts','P',1,'owner')")
+        d1.query("INSERT INTO lab_control VALUES (?,?,1,'owner')", ["instrument:BTCUSD:BIQUOTE_AGGREGATE:P", json.dumps(record)])
+        return d1, r
+
+    def test_explicit_invalid_default_qty_is_reported_not_replaced_by_the_script_default(self):
+        from quorum.lab_runner import instrument_for
+        for bad in (0, -0.4, "0.4", None, True, [0.4], {}, 1e999):
+            d1, r = self._bind({"mintick": 0.01, "qty_step": 0.1, "default_qty": bad})
+            got = instrument_for(d1, "BTCUSD", "BIQUOTE_AGGREGATE", "arts")
+            self.assertEqual((got["default_qty"], got["invalid"]), (None, ["default_qty"]), repr(bad))
+            r.tick()
+            while r.run_one():
+                pass
+            res = [json.loads(x["result_json"]) for x in d1.query("SELECT result_json FROM lab_jobs WHERE kind='RESEARCH_ROUND'")]
+            self.assertEqual([x["status"] for x in res], ["INSTRUMENT_METADATA_INVALID"], repr(bad))
+            self.assertFalse(res[0]["holdout_read"])
+            self.assertEqual(d1.query("SELECT COUNT(*) n FROM sqlite_master WHERE name='rl_holdouts'")[0]["n"] and d1.query("SELECT COUNT(*) n FROM rl_holdouts")[0]["n"], 0)
+
+    def test_absent_default_qty_is_not_invalid(self):
+        from quorum.lab_runner import instrument_for
+        d1, r = self._bind({"mintick": 0.01, "qty_step": 0.1})
+        got = instrument_for(d1, "BTCUSD", "BIQUOTE_AGGREGATE", "arts")
+        self.assertEqual((got["default_qty"], got["invalid"]), (None, []))
+
+    def test_a_preflight_that_cannot_run_blocks_and_never_passes(self):
+        from quorum import pine
+        from quorum.lab_runner import quantity_preflight
+        orig = pine.Interpreter.run
+        def boom(self):
+            raise RuntimeError("simulated failure")
+        pine.Interpreter.run = boom
+        try:
+            got = quantity_preflight(SRC % 0.4, bars(), 900, 0.0, {"mintick": 0.01, "qty_step": 0.1})
+        finally:
+            pine.Interpreter.run = orig
+        self.assertEqual(got["status"], "EXECUTION_PREFLIGHT_FAILED")
+        self.assertIn("no holdout is read", got["reason"])
+        self.assertIsNone(quantity_preflight("not pine at all", bars(), 900, 0.0, {"mintick": 0.01}))       # unparseable: research_round reports UNSUPPORTED before any holdout
+
+    def test_runner_status_for_a_failed_preflight_and_no_research_round(self):
+        from quorum import pine
+        orig = pine.Interpreter.run
+        d1, r = self._bind({"mintick": 0.01, "qty_step": 0.1, "default_qty": 0.4})
+        calls = []
+        def boom(self):
+            if len(self.c) <= 100:               # the cheap 60-bar metadata probe runs normally; the train-window check fails
+                return orig(self)
+            calls.append(1)
+            raise RuntimeError("simulated failure")
+        pine.Interpreter.run = boom
+        try:
+            r.tick()
+            while r.run_one():
+                pass
+        finally:
+            pine.Interpreter.run = orig
+        res = [json.loads(x["result_json"]) for x in d1.query("SELECT result_json FROM lab_jobs WHERE kind='RESEARCH_ROUND'")]
+        self.assertEqual([x["status"] for x in res], ["EXECUTION_PREFLIGHT_FAILED"])
+        self.assertFalse(res[0]["holdout_read"])
+        self.assertTrue(calls)
+
+
+class ParityGateAtTheHoldout(unittest.TestCase):
+    """The gate lives where a holdout is consumed (research_round), so every caller is covered; the review state is not part of the strategy identity."""
+    def _round(self, instrument):
+        import sqlite3
+        from quorum.pine_lab import research_round
+        from quorum.research_ledger import ResearchLedger
+        from quorum.evolution_store import EvolutionStore
+        from tests.test_lab_runner import walk
+        db = sqlite3.connect(":memory:")
+        led = ResearchLedger(db)
+        store = EvolutionStore(db)
+        src = SRC.replace("1990.0", "90.0").replace("2010.0", "110.0") % 0.4
+        return research_round(led, store, source=src, candles=walk(4, 3000), tf=300, symbol="XAUUSD", provider="BIQUOTE_AGGREGATE", now=1, spread=0.0, instrument=instrument), db
+
+    def test_pending_invalid_or_blank_status_stops_before_anything_is_recorded(self):
+        for ps in ("PENDING_TRAINING_PARITY", "", "INVALID", "reviewed"):
+            rep, db = self._round({"mintick": 0.01, "qty_step": 0.1, "parity_status": ps})
+            self.assertEqual((rep["status"], rep["holdout_read"]), ("EXECUTION_PARITY_PENDING", False), ps)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM rl_datasets").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM rl_holdouts").fetchone()[0], 0)
+
+    def test_reviewed_proceeds_and_the_review_state_does_not_change_identity(self):
+        from quorum.evolution import register_strategy
+        a, _ = self._round({"mintick": 0.01, "qty_step": 0.1, "parity_status": "REVIEWED"})
+        b, _ = self._round({"mintick": 0.01, "qty_step": 0.1})
+        self.assertNotEqual(a["status"], "EXECUTION_PARITY_PENDING")
+        self.assertEqual(a.get("baseline", {}).get("artifact"), b.get("baseline", {}).get("artifact"))
+
+
+class TrainWindowTimestamps(unittest.TestCase):
+    def test_report_states_the_exact_window_and_utc_times(self):
+        from quorum.lab_runner import train_only_parity_report
+        from quorum.pine_lab import split
+        cs = bars()
+        got = train_only_parity_report(SRC % 0.4, cs, 900, 0.0, {"mintick": 0.01, "qty_step": 0.1})
+        train, _ = split(cs)
+        self.assertEqual((got["train_first_bar_open_ts"], got["train_last_bar_open_ts"]), (train[0].ts, train[-1].ts))
+        self.assertEqual(got["train_end_exclusive_ts"], train[-1].ts + 900)
+        self.assertEqual((got["train_bar_count"], got["loaded_bar_count"], got["timeframe_seconds"]), (len(train), len(cs), 900))
+        self.assertRegex(got["train_first_bar_open_utc"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        self.assertEqual(len(got["train_digest_sha256"]), 64)
+        for t in got["trade_list"]:
+            self.assertRegex(t["entry_time_utc"], r"Z$")
+            self.assertLessEqual(got["train_first_bar_open_ts"], t["entry_ts"])
+            self.assertLessEqual(t["exit_ts"], got["train_end_exclusive_ts"])
+        self.assertIn("trade_list_truncated", got)
+
+
 if __name__ == "__main__":
     unittest.main()
 

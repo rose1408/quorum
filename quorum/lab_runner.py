@@ -111,10 +111,17 @@ def instrument_for(backend, symbol, provider=None, artifact_id=None):
         return None
     qs = d.get("qty_step")
     qty = float(qs) if isinstance(qs, (int, float)) and not isinstance(qs, bool) and qs > 0 else None
-    dq = d.get("default_qty")
-    dq = float(dq) if isinstance(dq, (int, float)) and not isinstance(dq, bool) and 0 < dq < float("inf") else None
+    dq, invalid = d.get("default_qty"), []
+    if "default_qty" in d:
+        # an explicitly supplied order size that is not a positive finite number must never fall back to the script's own default: the record is reported invalid
+        if isinstance(dq, (int, float)) and not isinstance(dq, bool) and 0 < dq < float("inf"):
+            dq = float(dq)
+        else:
+            dq, invalid = None, ["default_qty"]
+    else:
+        dq = None
     ps = (str(d["parity_status"])[:40] if isinstance(d["parity_status"], str) and d["parity_status"] else "INVALID") if "parity_status" in d else None
-    return {"mintick": float(d["mintick"]), "qty_step": qty, "default_qty": dq, "parity_status": ps, "provider": provider, "instrument": symbol, "account_profile": profile,
+    return {"mintick": float(d["mintick"]), "qty_step": qty, "default_qty": dq, "invalid": invalid, "parity_status": ps, "provider": provider, "instrument": symbol, "account_profile": profile,
             "provenance": str(d.get("provenance", "owner-supplied, provenance not stated"))[:200], "verification_status": str(d.get("verification_status", "UNVERIFIED"))[:40]}
 
 
@@ -157,18 +164,23 @@ def sensitivity_train_only(parsed, candles, tf, spread, symbol, provider):
 def quantity_preflight(source, candles, tf, spread, instrument):
     """Train-window check that the supplied order size and quantity step let the strategy open and close positions. A position that can open but never
     close (partial-exit fragments round to zero) or an order size that rounds to zero would make every candidate look dead and spend its holdout on a
-    configuration error. Returns None when fine, else a reason dict. Reads no holdout; any other failure is left to the research round to report."""
+    configuration error. Returns None when fine, else a reason dict. Reads no holdout. FAIL CLOSED: if the check itself cannot run, that is a block, never a pass.
+    The one exception is a script that does not parse: research_round reports that as UNSUPPORTED before it registers anything or touches a holdout."""
     if not instrument:
         return None
+    from .pine import Interpreter, parse as _parse, PineError as _PineError
+    from .pine_lab import split
     try:
-        from .pine import Interpreter, parse as _parse
-        from .pine_lab import split
-        train, _never_read = split(candles)
         parsed = _parse(source)
+    except _PineError:
+        return None
+    try:
+        train, _never_read = split(candles)
         it = Interpreter(parsed[0], parsed[1], train, tf, spread=spread, instrument=instrument)
         it.run()
-    except Exception:
-        return None
+    except Exception as exc:
+        return {"status": "EXECUTION_PREFLIGHT_FAILED", "reason": f"the quantity check could not run ({type(exc).__name__}: {str(exc)[:120]}); the round is not started and no holdout is read",
+                "diagnostics": {}, "instrument_used": {k: instrument.get(k) for k in ("mintick", "qty_step", "default_qty")}}
     d = it.diag
     if d.get("zero_qty_entries", 0) or d.get("zero_qty_exit_bars", 0):
         return {"reason": "the order size or quantity step makes this strategy's entries or partial exits round to zero, so it cannot trade as written",
@@ -178,6 +190,11 @@ def quantity_preflight(source, candles, tf, spread, instrument):
 
 
 PARITY_FRAGMENT_CAP = 100
+
+
+def _utc(ts):
+    import datetime
+    return None if ts is None else datetime.datetime.fromtimestamp(int(ts), datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def train_only_parity_report(source, candles, tf, spread, instrument):
@@ -192,10 +209,17 @@ def train_only_parity_report(source, candles, tf, spread, instrument):
         res = it.run()
     except Exception as exc:
         return {"window": "TRAIN_ONLY", "error": f"{type(exc).__name__}: {str(exc)[:160]}"}
+    import hashlib
+    first, last = (train[0].ts, train[-1].ts) if train else (None, None)
+    win = {"train_first_bar_open_ts": first, "train_last_bar_open_ts": last, "train_end_exclusive_ts": (last + tf) if last is not None else None,
+           "train_first_bar_open_utc": _utc(first), "train_last_bar_open_utc": _utc(last), "timeframe_seconds": tf,
+           "loaded_window_first_ts": candles[0].ts if candles else None, "loaded_window_last_ts": candles[-1].ts if candles else None,
+           "train_bar_count": len(train), "loaded_bar_count": len(candles),
+           "train_digest_sha256": hashlib.sha256("|".join(f"{c.ts},{c.open},{c.high},{c.low},{c.close}" for c in train).encode()).hexdigest()}
     frags = [{"entry_ts": t["entry_ts"], "side": t["side"], "entry_price": t["entry_price"], "exit_ts": t["exit_ts"], "exit_price": t["exit_price"],
-              "exit_id": t.get("exit_id"), "reason": t["reason"], "qty": round(t["qty"], 6), "entry_qty": round(t["entry_qty"], 6),
+              "entry_time_utc": _utc(t["entry_ts"]), "exit_time_utc": _utc(t["exit_ts"]), "exit_id": t.get("exit_id"), "reason": t["reason"], "qty": round(t["qty"], 6), "entry_qty": round(t["entry_qty"], 6),
               "pnl_account_currency": round(t["pnl"] * t["entry_qty"], 4)} for t in res.trades[:PARITY_FRAGMENT_CAP]]
-    return {"window": "TRAIN_ONLY", "train_bars": len(train), "metrics": jsonable(metrics(res.trades)), "interpreter_diagnostics": dict(it.diag, bars=res.bars),
+    return {"window": "TRAIN_ONLY", **win, "train_bars": len(train), "trade_list_truncated": len(res.trades) > len(frags), "metrics": jsonable(metrics(res.trades)), "interpreter_diagnostics": dict(it.diag, bars=res.bars),
             "fragments": len(res.trades), "fragments_listed": len(frags), "trade_list": frags, "open_position_at_end": bool(res.open_position),
             "execution_assumptions": {"slippage_price_units": getattr(it, "slip", None), "fills": "market orders at the next bar open, adverse slippage; limits fill at their price; stops slip adversely",
                                       "quantity_step": instrument.get("qty_step"), "default_qty": instrument.get("default_qty"), "step_status": "documented training-only research assumption; TradingView rounding rule not verified"}}
@@ -607,8 +631,13 @@ class Runner:
         if self.paused():
             return {"status": "PAUSED_BY_OWNER"}
         meta = instrument_for(self.backend, p["symbol"], p["provider"], p["artifact_id"])
+        if meta and meta.get("invalid"):
+            return {"status": "INSTRUMENT_METADATA_INVALID", "symbol": p["symbol"], "provider": p["provider"], "timeframe": p["tf"], "artifact_id": p["artifact_id"],
+                    "invalid_fields": meta["invalid"], "holdout_read": False, "qualified_bars": len(candles),
+                    "next": "correct the instrument record (default_qty must be a positive finite number); the script's own order size is never used in its place"}
         instrument = ({"mintick": meta["mintick"], **({"qty_step": meta["qty_step"]} if meta["qty_step"] else {}),
-                       **({"default_qty": meta["default_qty"]} if meta.get("default_qty") else {})}) if meta else None
+                       **({"default_qty": meta["default_qty"]} if meta.get("default_qty") else {}),
+                       **({"parity_status": meta["parity_status"]} if meta.get("parity_status") is not None else {})}) if meta else None
         try:        # cheap probe on 60 bars: a strategy that needs instrument metadata must be reported as blocked, not retried to DEAD
             from .pine import parse as _parse, PineError as _PineError, PineUnsupported as _Unsupported
             from .pine_lab import evaluate as _evaluate
@@ -633,8 +662,8 @@ class Runner:
                     "next": "compare this training-window trade list with the owner's TradingView list for the same period; research proceeds only after the instrument record's parity_status is set to REVIEWED"}
         blocked = quantity_preflight(row[0]["source_text"], candles, p["tf"], spread if spread is not None else 0.0, instrument)
         if blocked:       # decided on the TRAIN window only, before the research round can touch (and spend) a holdout
-            return {"status": "EXECUTION_QUANTITY_UNFILLABLE", "symbol": p["symbol"], "provider": p["provider"], "timeframe": p["tf"], "artifact_id": p["artifact_id"],
-                    "qualified_bars": len(candles), **blocked,
+            return {"symbol": p["symbol"], "provider": p["provider"], "timeframe": p["tf"], "artifact_id": p["artifact_id"],
+                    "qualified_bars": len(candles), "holdout_read": False, **{"status": "EXECUTION_QUANTITY_UNFILLABLE", **blocked},
                     "next": "the owner supplies the order size and quantity step of the strategy's account profile (instrument record keys default_qty and qty_step); no holdout was read"}
         rep = research_round(ledger, store, source=row[0]["source_text"], candles=candles, tf=p["tf"], symbol=p["symbol"],
                              provider=p["provider"], now=self.clock(), spread=spread if spread is not None else 0.0,

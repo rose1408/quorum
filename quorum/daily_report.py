@@ -116,7 +116,7 @@ def _strategy_status(b, need):
     for r in rows or []:
         inst = instrument_for(b, r["symbol"], r["provider"], r["artifact_id"])
         out.append({"artifact_id": r["artifact_id"], "symbol": r["symbol"], "provider": r["provider"], "tf": r["timeframe_seconds"], "name": str(r["filename"])[:60],
-                    "tick_size": bool(inst), "qty_step": bool(inst and inst.get("qty_step")), "latest": latest.get(r["artifact_id"])})
+                    "tick_size": bool(inst) and not inst.get("invalid"), "qty_step": bool(inst and inst.get("qty_step")) and not inst.get("invalid"), "latest": latest.get(r["artifact_id"])})
     return out
 
 
