@@ -105,14 +105,18 @@ def gather(b, now, targets=None):
                              "bars": rep and rep.get("bars"), "qualified": rep and rep.get("qualified_bars"), "verdict": rep and rep.get("verdict"),
                              "reason": rep and rep.get("reason"), "gaps": rep and rep.get("gap_total"), "unresolved": rep and rep.get("unresolved_total"),
                              "classes": (rep or {}).get("classes") or {},
-                             "kinds": _kinds(rep), "collector": _collector_status(_q(b, "SELECT status FROM quorum_collectors WHERE symbol=? AND provider=? AND timeframe_seconds=?", (sym, prov, tf)))})
+                             "kinds": _kinds(rep), "agg_evidence": (rep or {}).get("derived_from"), "collector": _collector_status(_q(b, "SELECT status FROM quorum_collectors WHERE symbol=? AND provider=? AND timeframe_seconds=?", (sym, prov, tf)))})
     by_key = {(x["symbol"], x["provider"], x["tf"]): x for x in f["streams"]}
     for x in f["streams"]:
-        # A longer chart with no collector row and no stored bars of its own is built from the 5-minute chart of the same feed. It is only called derived
-        # when that 5-minute chart has a collector of its own; an unreadable collector status never counts as "no collector".
+        # "Derived" is claimed only from verified aggregation evidence: the stored quality report of this very chart says it was assessed on bars
+        # aggregated from the 5-minute chart (method recorded, nothing interpolated), and the chart has no collector row and no stored bars of its own.
+        # Having a 5-minute collector is NOT evidence that a longer chart is configured or available. Staleness of a derived chart is judged from the
+        # 5-minute chart it is built from, so a stalled base is never hidden.
+        ev = x.get("agg_evidence") if isinstance(x.get("agg_evidence"), dict) else None
+        ok = bool(ev and ev.get("method") and not ev.get("interpolated") and x["collector"] == "NONE" and x["last_candle"] is None and x["tf"] > 300)
         base = by_key.get((x["symbol"], x["provider"], 300))
-        x["derived_from"] = 300 if (x["collector"] == "NONE" and x["last_candle"] is None and x["tf"] > 300 and base is not None
-                                    and base["collector"] not in ("NONE", "UNAVAILABLE")) else None
+        x["derived_from"] = 300 if ok else None
+        x["stale_ref"] = base["last_candle"] if ok and base is not None else None
     agg = need("aggregation", _q(b, "SELECT dataset_key,report_json FROM lab_quality_reports WHERE dataset_key LIKE '%:M5_AGG_CHECK' ORDER BY created_at DESC LIMIT 6"))
     f["aggregation"] = []
     for r in agg or []:
@@ -214,7 +218,7 @@ def is_stale(s, as_of):
     a closed session is not staleness: the next bar is expected at the first open instant after the last bar, and staleness is measured from
     there. Feeds without such an assignment keep the strict rule (any silence longer than STALE_CANDLE is reported). Holidays and early closes
     are not in the calendar, so those still surface as stale, which is the intended fail-closed behaviour."""
-    last = s["last_candle"]
+    last = s["last_candle"] if s["last_candle"] is not None else s.get("stale_ref")
     if last is None:
         return False
     if as_of - last <= STALE_CANDLE:
@@ -303,11 +307,11 @@ def _defect_text(s):
     if c == "DATA_REVISION_CONFLICT":
         out += REVISION_TEXT
     elif s.get("derived_from"):
-        out += f" This chart is built from the {s['derived_from'] // 60}-minute chart of the same feed; it has no collector of its own, and that is not a fault."
+        out += f" This chart has no collector or stored bars of its own; the quality check built it from the {s['derived_from'] // 60}-minute chart of the same feed (verified, nothing interpolated)."
     elif c == "UNAVAILABLE":
         out += " The collector's own status could not be read, so its health is unknown."
     elif c == "NONE":
-        out += (" No collector is configured for this feed, and no prices of its own are stored." if s.get("last_candle") is None
+        out += (" No independent collector and no stored candles exist for this chart, and no verified aggregation from another chart is on record." if s.get("last_candle") is None
                 else " No collector status is recorded for this feed, although prices are stored.")
     elif collector_failed(c):
         out += f" The collector is failing: {c.lower().replace('_', ' ')}."
@@ -336,7 +340,8 @@ def _stream_lines(f):
                          "The clean stretch grows only while the feed has no new gaps; the existing gaps cannot be filled.")
             else:
                 state = f"Still building clean history: {s['qualified']:,} of {MIN_BARS:,} bars needed ({pct}%)."
-        note = ("" if s.get("derived_from") else f" Latest price {fresh}.") + {"stalled": " This looks stalled.", "closed": " The market is closed, so no new bars are expected yet.",
+        note = (" Its 5-minute source chart looks stalled." if s.get("derived_from") and is_stale(s, f["as_of"]) else "") if s.get("derived_from") else f" Latest price {fresh}."
+        note += {"stalled": " This looks stalled.", "closed": " The market is closed, so no new bars are expected yet.",
                                                                       "reopened": " The market has reopened; the first new bar is not overdue yet."}.get(mn, "")
         extra = _defect_text(s)
         out.append(f"- {name}: {state}{note}{extra}")
@@ -423,7 +428,7 @@ def render(f):
         elif collector_failed(c_):
             broken.append(f"{name} {tfn} chart: the collector is failing ({c_.lower().replace('_', ' ')})")
         elif c_ == "NONE" and not st_.get("derived_from") and st_.get("last_candle") is None:
-            broken.append(f"{name} {tfn} chart: no collector is configured and no prices are stored")
+            broken.append(f"{name} {tfn} chart: no independent collector, no stored candles and no verified aggregation")
         if ks.get("PROVIDER_HAS_NO_DATA"):
             blocked.setdefault(name, []).append(f"{tfn} chart: {ks['PROVIDER_HAS_NO_DATA']} gap{'s' if ks['PROVIDER_HAS_NO_DATA'] != 1 else ''} where the feed had no prices")
         if st_.get("collector") == "DATA_REVISION_CONFLICT":
