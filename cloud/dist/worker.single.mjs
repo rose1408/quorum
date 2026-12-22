@@ -330,6 +330,10 @@ function inferTimeframe(candles,n=candles.length){
   return best;
 }
 
+// Day slot of a timestamp on the rule clock (a trading day starts at dayStartHour) and the epoch at which a slot starts.
+const daySlot=(ts,clock=US30_CLOCK)=>Math.floor((ts+off(clock.tzOffsetHours-clock.dayStartHour))/86400);
+const daySlotStart=(slot,clock=US30_CLOCK)=>slot*86400-off(clock.tzOffsetHours-clock.dayStartHour);
+
 // Daily closes of completed trading days. A day starts at dayStartHour on the rule clock; the current day is never included.
 class DailyIndex {
   constructor(h,dayStart){this.offset=h;this.dayStart=dayStart;this.closes=[];this.day=null;this.lastClose=null;}
@@ -346,15 +350,25 @@ const ALL_DAY_LONG_DEFAULTS = Object.freeze({stopPct:0.05,entryMinute:7*60+5,win
 
 // Monday dip below the daily average: the first candle of the window that closes under it, once per week.
 function weeklyDipSignals(candles,over={},clock=US30_CLOCK,seed=[]){
+  return weeklyDipCore(candles,over,clock,{seed});
+}
+function weeklyDipCore(candles,over,clock,mode){
   const p={...WEEKLY_DIP_DEFAULTS,...over},h=clock.tzOffsetHours,dayStartMin=Math.trunc(clock.dayStartHour*60);
   const inWindow=now=>{const wd=weekdayOf(now,h),m=minuteOfDay(now,h);
     return (wd===p.entryWeekday&&m>=p.startMinute)||(wd===(p.entryWeekday+1)%7&&m<dayStartMin);};
   const daily=new DailyIndex(h,clock.dayStartHour),out=new Array(candles.length).fill(null);
   out.dailyCloses=0;
-  // Earlier daily closes (from long broker history) fill only the days before the first stored candle; stored closes always win.
-  if(seed.length&&candles.length){const first=daily.dayOf(candles[0].ts);daily.closes=seed.filter(s=>s.day<first&&Number.isFinite(s.close)).sort((a,b)=>a.day-b.day).map(s=>s.close);}
-  const seeded=daily.closes.length;
+  let seeded=0;
+  if(mode.seedClosesGiven){daily.closes=mode.closes;}
+  else{
+    // Earlier daily closes (from long broker history) fill only the days before the first stored candle; stored closes always win.
+    const seed=mode.seed||[];
+    if(seed.length&&candles.length){const first=daily.dayOf(candles[0].ts);daily.closes=seed.filter(s=>s.day<first&&Number.isFinite(s.close)).sort((a,b)=>a.day-b.day).map(s=>s.close);}
+    seeded=daily.closes.length;
+  }
+  const skip=mode.skip||0;
   for(let k=0;k<candles.length;k++){
+    if(k<skip)continue;                       // context-only candle: it feeds timeframe inference for later candles and may never emit a signal (its own window's averages are not known here)
     daily.push(candles[k]);
     const n=k+1,tf=inferTimeframe(candles,n);
     if(n<3||!tf)continue;
@@ -371,6 +385,27 @@ function weeklyDipSignals(candles,over={},clock=US30_CLOCK,seed=[]){
   }
   out.dailyCloses=daily.closes.length;
   return out;
+}
+
+// True when a candle closing at `now` falls inside the weekly-dip entry window (the same test the signal loop uses).
+function inDipWindow(now,over={},clock=US30_CLOCK){
+  const p={...WEEKLY_DIP_DEFAULTS,...over},h=clock.tzOffsetHours,wd=weekdayOf(now,h),m=minuteOfDay(now,h),dayStartMin=Math.trunc(clock.dayStartHour*60);
+  return (wd===p.entryWeekday&&m>=p.startMinute)||(wd===(p.entryWeekday+1)%7&&m<dayStartMin);
+}
+
+// Start (epoch) of the weekly-dip entry window that contains `now`: the entry weekday at startMinute, or the previous day's when `now` is already past midnight on the rule clock.
+function dipWindowStart(now,over={},clock=US30_CLOCK){
+  const p={...WEEKLY_DIP_DEFAULTS,...over},h=clock.tzOffsetHours,wd=weekdayOf(now,h);
+  const back=wd===p.entryWeekday?0:((wd-p.entryWeekday)%7+7)%7;
+  return localMidnight(now,h)-back*86400+p.startMinute*60;
+}
+
+// The weekly-dip signals computed from the current window only, with the completed daily closes supplied by the caller.
+// Identical to weeklyDipSignals by construction: the signal loop is the same code path (shared body), `closes` are the completed daily closes of the days
+// before the first fed candle, and the first `skip` candles are context only (they feed timeframe inference and nothing else). The caller guarantees at
+// least maDays closes, so the source label is always "weekly_dip", exactly as the full-window run labels a window with >= maDays stored days.
+function weeklyDipSignalsWindow(candles,closes,skip,over={},clock=US30_CLOCK){
+  return weeklyDipCore(candles,over,clock,{closes:closes.slice(),skip,seeded:0,seedClosesGiven:true});
 }
 
 // Buy at the first candle that closes in the daily 7:05 to 7:10 window, hold to 5:50 the next morning.
@@ -415,7 +450,7 @@ const RULES = Object.freeze([
     run:c=>{const s=fusionSignals(c);return {s,plan:k=>fusionPlan(c,s,k)};}},
   {rule:"step_q",symbol:"STEP_INDEX",tf:300,sources:["DERIV_PUBLIC"],warmup:250,minBars:300,window:1500,
     run:c=>{const s=stepQSignals(c);return {s,plan:k=>stepQPlan(c,s,k)};}},
-  {rule:"us30_weekly_dip",symbol:"US30",tf:300,sources:["BIQUOTE_AGGREGATE"],warmup:0,minBars:3,window:9000,gate:dipWindow,seed:true,
+  {rule:"us30_weekly_dip",symbol:"US30",tf:300,sources:["BIQUOTE_AGGREGATE"],warmup:0,minBars:3,window:9000,gate:dipWindow,seed:true,incremental:true,
     run:(c,seed)=>{const s=weeklyDipSignals(c,{},undefined,seed);return {s,plan:k=>weeklyDipPlan(c,s,k),warming:s.dailyCloses<25};}},
   {rule:"us30_all_day_long",symbol:"US30",tf:300,sources:["BIQUOTE_AGGREGATE"],warmup:1,minBars:3,window:60,gate:dayWindow,
     run:c=>{const s=allDayLongSignals(c);return {s,plan:k=>allDayLongPlan(c,s,k)};}},
@@ -423,16 +458,67 @@ const RULES = Object.freeze([
 
 const UPSERT="INSERT INTO quorum_rule_state(symbol,provider,timeframe_seconds,rule,bars,gap_count,last_epoch,status,last_signal_epoch,evaluated_at) VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(symbol,provider,timeframe_seconds,rule) DO UPDATE SET bars=excluded.bars,gap_count=excluded.gap_count,last_epoch=excluded.last_epoch,status=excluded.status,last_signal_epoch=COALESCE(excluded.last_signal_epoch,quorum_rule_state.last_signal_epoch),evaluated_at=excluded.evaluated_at";
 
+
+// Incremental weekly-dip evaluation. The first evaluation of every entry window (and any state that is not a completed evaluation in this same window)
+// takes the ordinary full-window path, which also catches up any signal an earlier run missed. Later evaluations in the SAME window read only what the
+// signal logic can depend on: the window's own candles plus 31 context candles before it, and the last completed daily closes straight from the stored
+// candles (one batched statement per day slot, counted as ONE query by D1), so a backfilled or revised candle is seen immediately. Anything unexpected
+// returns null and the caller runs the unchanged full-window path.
+// Why the closes are inside the 9,000-candle window the full path reads: a day slot holds at most 86400/tf = 288 candles, so 26 slots hold at most 7,488.
+// Recorded signals, status and last-signal epoch are identical to the full path. `bars` and `gap_count` (display telemetry only) are carried from the
+// window-opening full evaluation and refresh at the next window open instead of at every candle.
+const DIP_SLOTS_BACK=45;
+async function dipIncremental(db,now,r,provider,state){
+  if(!state||state.status!=="EVALUATED"||state.evaluated_at==null)return null;
+  const W=dipWindowStart(now);
+  if(dipWindowStart(state.evaluated_at)!==W)return null;                       // first evaluation in this window: full path
+  const tf=r.tf,maDays=WEEKLY_DIP_DEFAULTS.maDays,from=W-tf;
+  const win=(await db.prepare("SELECT epoch,open,high,low,close FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? AND epoch>=? ORDER BY epoch").bind(r.symbol,provider,tf,from).all()).results;
+  if(!win||!win.length||win.length>2*(86400/tf))return null;
+  const pre=(await db.prepare("SELECT epoch,open,high,low,close FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? AND epoch<? ORDER BY epoch DESC LIMIT 31").bind(r.symbol,provider,tf,from).all()).results.reverse();
+  // Exactness guards. (1) Every row must sit on the timeframe grid, so a day slot holds at most 86400/tf rows and the 26 slots below fit inside the 9,000-row
+  // window of the full path (the Worker's writers already reject off-grid epochs; this re-checks what was actually read). (2) NO context candle before the window
+  // may close inside an entry window: the full path's "an earlier candle already closed below the average" scan walks back through consecutive in-window
+  // candles, and only 31 context candles are read here. A week-long hole that leaves old in-window candles adjacent to this window is left to the full path.
+  if(win.some(c=>c.epoch%tf!==0)||pre.some(c=>c.epoch%tf!==0))return null;
+  if(pre.some(c=>inDipWindow(c.epoch+tf)))return null;
+  const D0=daySlot(win[0].epoch);
+  const feed=pre.concat(win),skip=pre.filter(c=>daySlot(c.epoch)<D0).length;
+  if(feed.slice(skip).some(c=>daySlot(c.epoch)<D0))return null;                // candles must be ordered by day slot
+  const stmts=[];for(let i=1;i<=DIP_SLOTS_BACK;i++){const sl=D0-i;stmts.push(db.prepare("SELECT epoch,close FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? AND epoch>=? AND epoch<? ORDER BY epoch DESC LIMIT 1").bind(r.symbol,provider,tf,daySlotStart(sl),daySlotStart(sl+1)));}
+  const res=await db.batch(stmts);
+  if(!Array.isArray(res)||res.length!==stmts.length)return null;
+  if(res.some(x=>!x||x.success===false||!Array.isArray(x.results)))return null;     // a failed or incomplete answer for ANY statement: full path
+  const closes=[];for(let i=res.length-1;i>=0;i--){const row=res[i].results[0];if(row){if(!Number.isFinite(row.close)||row.epoch%tf!==0)return null;closes.push(row.close);}}
+  if(closes.length<maDays)return null;                                         // not enough completed days: let the full path (with its seed rules) decide
+  const candles=feed.map(x=>({ts:x.epoch,open:x.open,high:x.high,low:x.low,close:x.close}));
+  const sig=weeklyDipSignalsWindow(candles,closes,skip);
+  return {candles,sig,carry:{bars:state.bars,gaps:state.gap_count,lastSignal:state.last_signal_epoch}};
+}
+
 async function evaluateOne(db,now,r,provider){
   const key=[r.symbol,provider,r.tf,r.rule];
   const latest=await db.prepare("SELECT MAX(epoch) AS e FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=?").bind(r.symbol,provider,r.tf).first();
   if(!latest?.e)return "NO_DATA";
-  const state=await db.prepare("SELECT last_epoch,status FROM quorum_rule_state WHERE symbol=? AND provider=? AND timeframe_seconds=? AND rule=?").bind(...key).first();
+  const state=await db.prepare("SELECT last_epoch,status,bars,gap_count,last_signal_epoch,evaluated_at FROM quorum_rule_state WHERE symbol=? AND provider=? AND timeframe_seconds=? AND rule=?").bind(...key).first();
   if(r.gate&&!r.gate(now)){
     if(state?.status==="OUT_OF_WINDOW"&&state.last_epoch===latest.e)return "UNCHANGED";
     await db.prepare(UPSERT).bind(...key,0,0,latest.e,"OUT_OF_WINDOW",null,now).run();return "OUT_OF_WINDOW";
   }
   if(state&&state.status!=="OUT_OF_WINDOW"&&state.last_epoch===latest.e)return "UNCHANGED";
+  if(r.incremental){
+    let inc=null;try{inc=await dipIncremental(db,now,r,provider,state);}catch{inc=null;}
+    if(inc){
+      const statements=[];let lastSignal=inc.carry.lastSignal??null;
+      for(let k=0;k<inc.candles.length;k++){
+        const p=inc.sig[k]&&weeklyDipPlan(inc.candles,inc.sig,k);if(!p)continue;lastSignal=inc.candles[k].ts;
+        statements.push(db.prepare("INSERT OR IGNORE INTO quorum_rule_signals(symbol,provider,timeframe_seconds,rule,epoch,side,source,entry,stop,tp1,tp1_share,trail_mult,atr,exit_epoch,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+          .bind(...key,inc.candles[k].ts,p.side,p.source,p.entry,p.stop,p.tp1??0,p.tp1Share??0,p.trailMult??0,p.atr??0,p.exitTs??null,now));
+      }
+      statements.push(db.prepare(UPSERT).bind(...key,inc.carry.bars,inc.carry.gaps,latest.e,"EVALUATED",lastSignal,now));
+      await db.batch(statements);return "EVALUATED";
+    }
+  }
   const rows=(await db.prepare("SELECT epoch,open,high,low,close FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? ORDER BY epoch DESC LIMIT ?").bind(r.symbol,provider,r.tf,r.window).all()).results.reverse();
   const candles=rows.map(x=>({ts:x.epoch,open:x.open,high:x.high,low:x.low,close:x.close}));
   let gaps=0;for(let i=1;i<candles.length;i++)if(candles[i].ts-candles[i-1].ts!==r.tf)gaps++;
