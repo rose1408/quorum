@@ -26,9 +26,13 @@ BACKOFF_QUOTA = (600, 1200, 2400, 3600)     # seconds; capped, and shortened to 
 BACKOFF_ERROR = (30, 60, 120, 300, 900)      # transient D1/API failures; capped
 HEARTBEAT_EVERY = 300                        # a heartbeat write is skipped unless the status changed or this many seconds passed
 TARGETS = (("XAUUSD", "BIQUOTE_AGGREGATE", 300), ("US30", "BIQUOTE_AGGREGATE", 300), ("BTCUSD", "BIQUOTE_AGGREGATE", 300),
-           ("XAUUSD", "BIQUOTE_AGGREGATE", 900), ("STEP_INDEX", "DERIV_PUBLIC", 300), ("STEP_INDEX", "DERIV_PUBLIC", 900),
+           ("XAUUSD", "BIQUOTE_AGGREGATE", 900), ("US30", "BIQUOTE_AGGREGATE", 900), ("BTCUSD", "BIQUOTE_AGGREGATE", 900),
+           ("STEP_INDEX", "DERIV_PUBLIC", 300), ("STEP_INDEX", "DERIV_PUBLIC", 900),
            ("STEP_INDEX", "DERIV_CTRADER_DEMO", 300))      # live native cTrader stream: assessed on its own key, never merged with DERIV_PUBLIC
-SLOW_TARGETS = {("STEP_INDEX", "DERIV_PUBLIC", 900)}      # derived, re-assessed every 6 hours instead of hourly (bounded D1 reads)
+# Derived (no provider-native bars stored): re-assessed every 6 hours (US30 and BTCUSD M15: every 12) instead of hourly (bounded D1 reads). US30 and BTCUSD M15 are built only from complete
+# stored M5 bars (nothing interpolated), so their clean history can never be longer than the M5 chart's; they are assessed so that readiness is known and
+# reassessed as bars arrive, and become provider-native streams automatically if a 15-minute collector is ever enabled for them.
+SLOW_TARGETS = {("STEP_INDEX", "DERIV_PUBLIC", 900): 6, ("US30", "BIQUOTE_AGGREGATE", 900): 12, ("BTCUSD", "BIQUOTE_AGGREGATE", 900): 12}      # hours between assessments
 BASELINE_MARKETS = ("XAUUSD", "US30", "BTCUSD", "STEP_INDEX")
 BASE_TF = 300
 
@@ -286,7 +290,7 @@ class Runner:
         hour = now // 3600
         n = 0
         for sym, prov, tf in TARGETS:
-            if (sym, prov, tf) in SLOW_TARGETS and hour % 6:
+            if (sym, prov, tf) in SLOW_TARGETS and hour % SLOW_TARGETS[(sym, prov, tf)]:
                 continue
             self.queue.enqueue("DATA_QUALITY", f"{sym}:{prov}:{tf}:{hour}", {"symbol": sym, "provider": prov, "tf": tf, "bucket": hour}, now)
             n += 1

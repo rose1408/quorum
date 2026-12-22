@@ -123,14 +123,18 @@ def gather(b, now, targets=None):
     jobs = need("jobs", _q(b, "SELECT kind,status,COUNT(*) AS n FROM lab_jobs WHERE updated_at>=? GROUP BY kind,status", (since,)))
     f["jobs"] = {f"{r['kind']}:{r['status']}": r["n"] for r in (jobs or [])}
     rounds = need("rounds", _q(b, "SELECT result_json FROM lab_jobs WHERE kind='RESEARCH_ROUND' AND updated_at>=? AND status='DONE' LIMIT 50", (since,)))
-    outcome = {}
+    outcome, meta_wait = {}, set()
     for r in rounds or []:
         try:
-            s = (json.loads(r["result_json"]) or {}).get("status") or "UNKNOWN"
+            res = json.loads(r["result_json"]) or {}
+            s = res.get("status") or "UNKNOWN"
         except Exception:
-            s = "UNKNOWN"
+            res, s = {}, "UNKNOWN"
         outcome[s] = outcome.get(s, 0) + 1
+        if s == "INSTRUMENT_METADATA_REQUIRED" and res.get("instrument") and res.get("timeframe_seconds"):
+            meta_wait.add((res["instrument"], res["timeframe_seconds"]))    # read straight from the round's own recorded result
     f["round_outcomes"] = outcome
+    f["metadata_wait"] = sorted(meta_wait)
     states = need("stages", _q(b, "SELECT s.state AS state,COUNT(*) AS n FROM rl_states s JOIN (SELECT artifact_id,MAX(seq) AS m FROM rl_states GROUP BY artifact_id) x ON x.m=s.seq GROUP BY s.state"))
     f["stages"] = {r["state"]: r["n"] for r in (states or [])}
     exp = need("experiments", _q(b, "SELECT kind,outcome,COUNT(*) AS n FROM rl_experiments WHERE at>=? GROUP BY kind,outcome", (since,)))
@@ -217,6 +221,8 @@ def blockers(f):
     for s in f["streams"]:
         name = s["symbol"]
         if s["qualified"] is None:
+            if f"quality:{name}" not in f["unavailable"] and s.get("last_candle") is None:
+                continue        # query worked, no assessment and no stored bars yet: a newly added chart, not an outage
             out.append(f"{name}: qualification status unavailable")
         elif s["qualified"] < MIN_BARS:
             out.append(f"{name}: {s['qualified']} qualified bars, research needs at least {MIN_BARS} (a minimum, not proof of reliability)")
@@ -302,6 +308,10 @@ def _stream_lines(f):
     for s in f["streams"]:
         name = MARKET_NAMES.get(s["symbol"], s["symbol"]) + f" - {s['tf'] // 60}-minute chart, {FEEDS.get(s['provider'], s['provider'])}"
         if s["qualified"] is None:
+            if f"quality:{s['symbol']}" not in f["unavailable"] and s.get("last_candle") is None:
+                out.append(f"- {name}: not assessed yet; no price history is stored for this chart.")
+                waiting += 1
+                continue
             out.append(f"- {name}: status unavailable right now.")
             continue
         fresh = _ago(f["as_of"], s["last_candle"])
@@ -322,6 +332,67 @@ def _stream_lines(f):
         extra = _defect_text(s)
         out.append(f"- {name}: {state}{note}{extra}")
     return out, ready, waiting
+
+
+# Research timeframe priorities (owner order of preference per market). The first preferred chart whose data passed every gate (at least MIN_BARS clean bars)
+# is the primary; the other is the secondary. If neither has enough clean data yet, the preferred chart stays primary while it keeps building history.
+# This only chooses what the report recommends and what is described as eligible: it changes no gate, starts no job and never moves a strategy across
+# timeframes, because each timeframe is validated on its own data with its own holdouts.
+PRIORITY = {"XAUUSD": (900, 300), "US30": (300, 900), "BTCUSD": (300, 900), "STEP_INDEX": (300, 900)}
+PRIORITY_PROVIDERS = {"XAUUSD": "BIQUOTE_AGGREGATE", "US30": "BIQUOTE_AGGREGATE", "BTCUSD": "BIQUOTE_AGGREGATE", "STEP_INDEX": "DERIV_PUBLIC"}
+
+
+def _tfn(tf):
+    return f"{tf // 60}-minute" if tf % 3600 else f"{tf // 3600}-hour"
+
+
+def research_readiness(f):
+    """Per market and timeframe: stored and clean candles, unresolved gaps, revision conflicts, execution-detail requirement, eligibility and the
+    recommended primary / secondary chart. Derived strictly from the gathered facts; an unknown stays unknown."""
+    wait = {tuple(x) for x in f.get("metadata_wait") or []}
+    out = []
+    for sym, prefs in PRIORITY.items():
+        prov = PRIORITY_PROVIDERS[sym]
+        by = {s["tf"]: s for s in f["streams"] if s["symbol"] == sym and s["provider"] == prov}
+        rows = []
+        for tf in prefs:
+            s = by.get(tf)
+            if s is None:
+                continue
+            q = s["qualified"]
+            rows.append({"tf": tf, "stored": s["bars"], "qualified": q, "unresolved": s["unresolved"],
+                         "revision_conflict": s.get("collector") == "DATA_REVISION_CONFLICT", "own_collector": s.get("collector") not in (None, "NONE"),
+                         "data_ready": q is not None and q >= MIN_BARS, "needs_details": (sym, tf) in wait})
+        ready = [r for r in rows if r["data_ready"]]
+        primary = (ready or rows)[0]["tf"] if rows else None
+        secondary = next((r["tf"] for r in rows if r["tf"] != primary), None)
+        out.append({"symbol": sym, "rows": rows, "primary": primary, "secondary": secondary, "primary_ready": bool(ready) and primary == ready[0]["tf"]})
+    return out
+
+
+def _readiness_lines(f):
+    lines = []
+    for m in research_readiness(f):
+        if not m["rows"]:
+            continue
+        name = MARKET_NAMES.get(m["symbol"], m["symbol"])
+        if m["primary"] is None:
+            continue
+        pick = (f"main chart {_tfn(m['primary'])}" if m["primary_ready"] else f"{_tfn(m['primary'])} chart preferred, still building clean history")
+        lines.append(f"- {name}: {pick}" + (f"; secondary {_tfn(m['secondary'])}." if m["secondary"] else "."))
+        for r in m["rows"]:
+            if r["qualified"] is None:
+                lines.append(f"    {_tfn(r['tf'])}: not assessed yet, nothing stored." if r["stored"] is None else f"    {_tfn(r['tf'])}: status unavailable right now.")
+                continue
+            gaps = "no unresolved gaps" if not r["unresolved"] else f"{r['unresolved']} unresolved gap{'s' if r['unresolved'] != 1 else ''}"
+            rev = "; the collector reports a revision conflict" if r["revision_conflict"] else ""
+            if r["data_ready"]:
+                el = "data eligible" + ("; waiting for account details (tick size) before the uploaded strategy can run" if r["needs_details"] else "")
+            else:
+                el = f"not eligible yet ({MIN_BARS - r['qualified']:,} clean bars short)"
+            derived = "" if (r["own_collector"] or r["tf"] <= 300) else " Built only from complete 5-minute bars, so it cannot be clean before the 5-minute chart is, and needs three times as much clean time."
+            lines.append(f"    {_tfn(r['tf'])}: {r['stored'] or 0:,} stored, {r['qualified']:,} clean, {gaps}{rev}; {el}.{derived}")
+    return lines
 
 
 def render(f):
@@ -355,6 +426,10 @@ def render(f):
     if agg:
         ok = sum(1 for a in agg if a["mismatched"] == 0)
         L.append(f"- Cross-check of our chart building against the broker's own bars: {ok} of {len(agg)} recent checks matched exactly.")
+    rl = _readiness_lines(f)
+    if rl:
+        L += ["", "RESEARCH PRIORITIES (which chart each market is researched on)"] + rl
+        L.append("  (Each chart is checked on its own history and its own held-back data. A strategy tested on one chart says nothing about another.)")
     L += ["", "WHAT THE RESEARCH DID (last 24 hours)"]
     if f["round_outcomes"]:
         for k, v in sorted(f["round_outcomes"].items()):
@@ -393,6 +468,9 @@ def render(f):
         ks = st_.get("kinds")
         ks = {k: v for k, v in (st_.get("classes") or {}).items() if k not in RESOLVED_KINDS} if ks is None else ks
         if st_["qualified"] is None:
+            if f"quality:{st_['symbol']}" not in f["unavailable"] and st_.get("last_candle") is None:
+                grow.setdefault(name, []).append(f"{tfn} chart: not assessed yet, no price history stored")      # newly added chart
+                continue
             broken.append(f"{name} {tfn} chart: qualification status unavailable")
         elif st_["qualified"] < MIN_BARS and not _blocked(st_):
             grow.setdefault(name, []).append(f"{tfn} chart: {st_['qualified']:,} of {MIN_BARS:,} clean bars")
