@@ -33,6 +33,9 @@ TARGETS = (("XAUUSD", "BIQUOTE_AGGREGATE", 300), ("US30", "BIQUOTE_AGGREGATE", 3
 # stored M5 bars (nothing interpolated), so their clean history can never be longer than the M5 chart's; they are assessed so that readiness is known and
 # reassessed as bars arrive, and become provider-native streams automatically if a 15-minute collector is ever enabled for them.
 SLOW_TARGETS = {("STEP_INDEX", "DERIV_PUBLIC", 900): 6, ("US30", "BIQUOTE_AGGREGATE", 900): 12, ("BTCUSD", "BIQUOTE_AGGREGATE", 900): 12}      # hours between assessments
+DERIVED_DEFER = {("US30", "BIQUOTE_AGGREGATE", 900), ("BTCUSD", "BIQUOTE_AGGREGATE", 900)}    # derived-only 15-minute charts that may skip a full assessment (see _derived_m15_deferral)
+GAP_CLASSES = {"UNEXPLAINED_MISSING", "PROVIDER_HAS_NO_DATA"}      # the only unresolved defect kinds the deferral argument covers
+DEFER_MAX_SECONDS = 7 * 86400                                      # a full assessment is never postponed longer than this
 BASELINE_MARKETS = ("XAUUSD", "US30", "BTCUSD", "STEP_INDEX")
 BASE_TF = 300
 
@@ -386,8 +389,47 @@ class Runner:
         return out[:10]
 
     # ---- handlers -----------------------------------------------------------------------------------
+    def _derived_m15_deferral(self, p):
+        """None = assess now. Otherwise the reason this derived 15-minute assessment cannot change anything yet, decided from stored evidence only (two single-row reads).
+
+        A derived bar exists only where every 5-minute constituent exists, and derived bars carry none of the 5-minute repair evidence, so every unresolved gap that
+        ends the 5-minute clean stretch also ends the 15-minute one, at the same time or later. Hence derived clean bars <= 5-minute clean bars / 3, and the 15-minute chart
+        cannot reach MIN_QUALIFIED_BARS before the 5-minute chart holds 3 x MIN_QUALIFIED_BARS clean bars (once at least 5 clean 5-minute bars follow the last defect; see below). The shortcut applies only when the 5-minute report lists nothing but
+        gap classes (that argument does not cover other defect kinds), and never for longer than DEFER_MAX_SECONDS since the last full assessment, so a wrong assumption
+        is bounded. It changes no gate and no stored report."""
+        key = (p["symbol"], p["provider"], p["tf"])
+        if key not in DERIVED_DEFER:
+            return None
+        from .data_qualification import MIN_QUALIFIED_BARS, ACCEPTED
+        m5 = self.backend.query("SELECT report_json FROM lab_quality_reports WHERE dataset_key=? ORDER BY bucket DESC LIMIT 1", [f"{key[0]}:{key[1]}:{BASE_TF}"])
+        if not m5:
+            return None
+        try:
+            r5 = json.loads(m5[0]["report_json"])
+            q5 = r5["qualified_bars"]
+            unresolved_kinds = {k for k in (r5.get("classes") or {}) if k not in ACCEPTED}
+        except Exception:
+            return None
+        per = key[2] // BASE_TF
+        # q5 must be large enough for a complete derived bucket to exist after the last 5-minute defect (up to per-1 bars to reach the bucket boundary, then per bars). With fewer, the
+        # defect sits in the still-incomplete newest bucket, the derived series simply ends before it, and the 15-minute chart can briefly look cleaner than the 5-minute one.
+        if not isinstance(q5, int) or isinstance(q5, bool) or q5 < 2 * per - 1 or not unresolved_kinds <= GAP_CLASSES:
+            return None
+        need = per * MIN_QUALIFIED_BARS
+        if q5 >= need:
+            return None
+        own = self.backend.query("SELECT created_at FROM lab_quality_reports WHERE dataset_key=? ORDER BY bucket DESC LIMIT 1", [f"{key[0]}:{key[1]}:{key[2]}"])
+        now = self.clock()
+        if not own or not isinstance(own[0]["created_at"], int) or now - own[0]["created_at"] >= DEFER_MAX_SECONDS:
+            return None
+        return {"status": "DEFERRED_M5_CLEAN_TAIL_TOO_SHORT", "m5_clean_bars": q5, "m5_clean_bars_needed": need, "last_full_assessment": own[0]["created_at"],
+                "next_full_assessment_by": own[0]["created_at"] + DEFER_MAX_SECONDS}
+
     def h_quality(self, job, conn):
         p = job["params"]
+        d = self._derived_m15_deferral(p)
+        if d is not None:
+            return d
         _candles, rep = qualify(self.backend, p["symbol"], p["provider"], p["tf"], self.clock())
         conn.execute("INSERT OR REPLACE INTO lab_quality_reports VALUES (?,?,?,?)",
                      (f"{p['symbol']}:{p['provider']}:{p['tf']}", p["bucket"], json.dumps(rep, sort_keys=True), self.clock()))
