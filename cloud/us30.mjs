@@ -57,7 +57,8 @@ function weeklyDipCore(candles,over,clock,mode){
   }
   const skip=mode.skip||0;
   for(let k=0;k<candles.length;k++){
-    if(k>=skip)daily.push(candles[k]);
+    if(k<skip)continue;                       // context-only candle: it feeds timeframe inference for later candles and may never emit a signal (its own window's averages are not known here)
+    daily.push(candles[k]);
     const n=k+1,tf=inferTimeframe(candles,n);
     if(n<3||!tf)continue;
     const last=candles[k],now=last.ts+tf;

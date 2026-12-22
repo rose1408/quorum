@@ -216,3 +216,69 @@ test("measured reads on identical inputs: the incremental path reads a small fra
 });
 
 test("the scenarios above exercised real signals, not only empty windows",()=>{assert.ok(TOTAL.signals>0,"no scenario produced a weekly-dip signal");});
+
+// ---- context-only candles, source labels, last_signal_epoch ----
+test("adversarial: context candles of an EARLIER window (last context candle already outside it) never emit signals using this window's averages",async()=>{
+  // previous window ends Monday 23:00 UTC; keep 20 minutes of candles after it, then a hole until this window's opening. The 31 context candles then
+  // include in-window candles of the previous week although the last one is outside the window.
+  const W=monday(12)-DAY+23*3600+4*60;
+  const data=series({weeks:16,seed:51,drift:-0.7}).filter(r=>!(r[0]>monday(11)+23*3600+20*60&&r[0]<W-2*3600));
+  const from=W-2*3600,to=monday(12)+DAY+3*3600;
+  const {A,B,signals}=await replay({data,from,to});TOTAL.signals+=signals;
+  assert.deepEqual(sigs(B.raw),sigs(A.raw));
+  assert.deepEqual(stateOf(B.raw),stateOf(A.raw));
+});
+test("adversarial: a seeded stream stays on the full path and keeps its own label, and a long-history stream labels weekly_dip like the full path",async()=>{
+  const data=series({weeks:16,seed:52,drift:-0.6});
+  const from=monday(12)-DAY+23*3600-7200,to=monday(12)+DAY+3*3600;
+  const {A,B,signals}=await replay({data,from,to});TOTAL.signals+=signals;
+  const labels=new Set(sigs(B.raw).map(s=>s.source));
+  assert.deepEqual(sigs(B.raw).map(s=>s.source),sigs(A.raw).map(s=>s.source));
+  assert.ok([...labels].every(l=>l==="weekly_dip"||l==="weekly_dip_seeded"));
+  // a young stream (fewer than 25 stored days) with a deep seed table: label and signals must match the full path at every step
+  const young=series({weeks:5,seed:53,drift:-0.6}),seedRows=[];for(let d=1;d<=60;d++)seedRows.push({day:daySlot(monday(0))-d,close:41000-d});
+  const r2=await replay({data:young,from:monday(4)-DAY+23*3600-7200,to:monday(4)+DAY+3*3600,seedRows});TOTAL.signals+=r2.signals;
+  assert.deepEqual(sigs(r2.B.raw).map(s=>s.source),sigs(r2.A.raw).map(s=>s.source));
+});
+test("last_signal_epoch: identical to the full path at every step when a signal exists in an earlier window and when none exists in this one",async()=>{
+  const data=series({weeks:16,seed:54,drift:+0.8});            // rising market: this window rarely dips under the average
+  const from=monday(12)-DAY+23*3600-7200,to=monday(13)+DAY+3*3600;
+  const {A,B,signals}=await replay({data,from,to});TOTAL.signals+=signals;
+  assert.deepEqual(stateOf(B.raw),stateOf(A.raw));
+});
+test("a candle back-filled into the PREVIOUS window during this window: signals and state agree after the next window opens",async()=>{
+  const data=series({weeks:16,seed:55,drift:-0.6});
+  const hole=data.filter(r=>r[0]>=monday(11)+3*3600&&r[0]<monday(11)+DAY&&(r[0]/TF)%2===0);            // half of Monday's previous-window candles arrive late
+  const kept=data.filter(r=>!hole.includes(r));
+  const from=monday(12)-DAY+23*3600-7200,to=monday(13)+DAY+3*3600;
+  const A=fakeD1(),B=fakeD1();
+  for(const x of [A,B])insert(x.raw,kept.filter(r=>r[0]<from));
+  const live=kept.filter(r=>r[0]>=from&&r[0]<to);
+  let diverged=0;
+  for(let i=0;i<live.length;i++){
+    for(const x of [A,B])insert(x.raw,[live[i]]);
+    if(i===100)for(const x of [A,B])insert(x.raw,hole);                    // the late candles land in the previous window mid-window
+    const now=live[i][0]+TF+20;
+    await evaluateRules(A.db,now,FULL);await evaluateRules(B.db,now,INC);
+    if(JSON.stringify(sigs(A.raw))!==JSON.stringify(sigs(B.raw))||JSON.stringify(stateOf(A.raw))!==JSON.stringify(stateOf(B.raw)))diverged++;
+  }
+  console.log("steps where a previous-window back-fill made the incremental path differ before the next window opened: "+diverged);
+  assert.deepEqual(sigs(B.raw),sigs(A.raw));assert.deepEqual(stateOf(B.raw),stateOf(A.raw));
+});
+
+test("unit: a context-only candle never emits, even when it sits in an earlier entry window far below the supplied average",()=>{
+  // candles: 3 in-window candles of a PREVIOUS window (closing way below 100), then a normal window start; closes supply an average of 100
+  const W=dipWindowStart(monday(10)+3600),ctx=[0,1,2].map(i=>({ts:W+i*TF,open:50,high:101,low:49,close:i<2?101:50}));
+  const closes=Array.from({length:25},()=>100);
+  const withCtx=weeklyDipSignalsWindow(ctx,closes,3);
+  assert.deepEqual(withCtx.filter(x=>x),[],"context candles must not emit");
+  const asWindow=weeklyDipSignalsWindow(ctx,closes,0);
+  assert.ok(asWindow.some(x=>x),"the same candles as window candles do emit (the guard is what suppressed them)");
+});
+test("the context guard is strict: ANY in-window context candle sends the evaluation to the full path",async()=>{
+  const W=monday(12)-DAY+23*3600+4*60;
+  const data=series({weeks:16,seed:51,drift:-0.7}).filter(r=>!(r[0]>monday(11)+23*3600+20*60&&r[0]<W-2*3600));
+  const from=W-2*3600,to=monday(12)+DAY+3*3600;
+  const {A,B}=await replay({data,from,to});
+  assert.ok(B.meter.rows>=A.meter.rows*0.9,"in-window context candles: the full path must be used");
+});

@@ -368,7 +368,8 @@ function weeklyDipCore(candles,over,clock,mode){
   }
   const skip=mode.skip||0;
   for(let k=0;k<candles.length;k++){
-    if(k>=skip)daily.push(candles[k]);
+    if(k<skip)continue;                       // context-only candle: it feeds timeframe inference for later candles and may never emit a signal (its own window's averages are not known here)
+    daily.push(candles[k]);
     const n=k+1,tf=inferTimeframe(candles,n);
     if(n<3||!tf)continue;
     const last=candles[k],now=last.ts+tf;
@@ -476,11 +477,11 @@ async function dipIncremental(db,now,r,provider,state){
   if(!win||!win.length||win.length>2*(86400/tf))return null;
   const pre=(await db.prepare("SELECT epoch,open,high,low,close FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? AND epoch<? ORDER BY epoch DESC LIMIT 31").bind(r.symbol,provider,tf,from).all()).results.reverse();
   // Exactness guards. (1) Every row must sit on the timeframe grid, so a day slot holds at most 86400/tf rows and the 26 slots below fit inside the 9,000-row
-  // window of the full path (the Worker's writers already reject off-grid epochs; this re-checks what was actually read). (2) The candle just before the window
-  // must NOT itself close inside an entry window: the full path's "an earlier candle already closed below the average" scan walks back through consecutive in-window
+  // window of the full path (the Worker's writers already reject off-grid epochs; this re-checks what was actually read). (2) NO context candle before the window
+  // may close inside an entry window: the full path's "an earlier candle already closed below the average" scan walks back through consecutive in-window
   // candles, and only 31 context candles are read here. A week-long hole that leaves old in-window candles adjacent to this window is left to the full path.
   if(win.some(c=>c.epoch%tf!==0)||pre.some(c=>c.epoch%tf!==0))return null;
-  if(pre.length&&inDipWindow(pre[pre.length-1].epoch+tf))return null;
+  if(pre.some(c=>inDipWindow(c.epoch+tf)))return null;
   const D0=daySlot(win[0].epoch);
   const feed=pre.concat(win),skip=pre.filter(c=>daySlot(c.epoch)<D0).length;
   if(feed.slice(skip).some(c=>daySlot(c.epoch)<D0))return null;                // candles must be ordered by day slot
