@@ -4,11 +4,13 @@ this yet, and production is not switched to a private package.
 Rules this module enforces:
 * The package must exist, match the expected version, match the pinned manifest hash (when one is pinned) and every module must match the manifest. Anything
   else raises PrivateModuleMissing (code PRIVATE_MODULE_MISSING). There is never a fallback to a stub or to the public implementation.
-* A module is read once, hashed, and compiled from those same bytes, so a file swapped after the check cannot be the file that runs.
+* A module is read once, hashed, and imported from those same bytes, so a file swapped after the check cannot be the file that runs.
 * A strategy carrying the NEUTRAL_STUB marker is refused by `reject_stub` unless the caller is explicitly a test fixture run.
 Standard library only; contains no strategy logic."""
 from __future__ import annotations
 
+import importlib.abc
+import importlib.util
 import os
 import sys
 import types
@@ -78,20 +80,38 @@ class PrivatePackage:
         return data
 
     def load_python(self, rel: str, fullname: str, package: str) -> types.ModuleType:
-        """Execute a declared Python module under `fullname` with `package` as its package, so its relative imports resolve inside the public package
-        (for example package='quorum.agents'). The module is not placed in sys.modules unless the caller does so."""
+        """Import a declared Python module as `fullname` through the import machinery, from the verified bytes only (no file is re-read), so its relative
+        imports resolve inside the public package (for example package='quorum.agents', fullname='quorum.agents._x'). It is placed in sys.modules for the
+        duration of the import and removed again if the import fails."""
         if not rel.endswith(".py"):
             raise PrivateModuleMissing([f"{rel}: not a Python module"])
-        code = compile(self.read(rel), os.path.join(self.directory, rel), "exec")
-        mod = types.ModuleType(fullname)
-        mod.__package__, mod.__file__ = package, os.path.join(self.directory, rel)
+        if fullname.rpartition(".")[0] != package:
+            raise PrivateModuleMissing([f"{rel}: module name {fullname!r} is not inside package {package!r}"])
+        loader = _VerifiedBytesLoader(fullname, os.path.join(self.directory, rel), self.read(rel))
+        spec = importlib.util.spec_from_loader(fullname, loader, origin=loader.path)
+        mod = importlib.util.module_from_spec(spec)
         sys.modules[fullname] = mod
         try:
-            exec(code, mod.__dict__)
+            loader.exec_module(mod)
         except BaseException:
             sys.modules.pop(fullname, None)
             raise
         return mod
+
+
+class _VerifiedBytesLoader(importlib.abc.SourceLoader):
+    """Serves the bytes that were hashed against the manifest; never touches the file system again and never writes bytecode."""
+
+    def __init__(self, fullname, path, data):
+        self.fullname, self.path, self._data = fullname, path, data
+
+    def get_filename(self, fullname):
+        return self.path
+
+    def get_data(self, path):
+        if path != self.path:
+            raise OSError(path)
+        return self._data
 
 
 def is_stub(obj) -> bool:
