@@ -522,7 +522,7 @@ def _readiness_lines(f):
             else:
                 parts.append("; ".join(f"{n}: {note}" for n, _ready, note in r["paths"]))
             if r["inputs_unavailable"]:
-                parts.append("some inputs could not be read right now, so this chart is not treated as ready")
+                parts.append("some inputs are unavailable right now, so this chart is not treated as ready")
             parts.append("fully eligible for research" if r["full"] else "not fully eligible yet")
             tail = ""
             if r["tf"] > 300 and not r["own_collector"]:

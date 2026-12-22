@@ -180,7 +180,7 @@ class FailedInputsNeverMakeAChartFullyEligible(unittest.TestCase):
         f["streams"][0]["collector"] = "UNAVAILABLE"          # a revision conflict could be hiding behind the failed read
         r = row(f, "XAUUSD", 900)
         self.assertTrue(r["data_ok"] and not r["full"] and r["inputs_unavailable"])
-        self.assertIn("some inputs could not be read right now", render(f))
+        self.assertIn("some inputs are unavailable right now", render(f))
         self.assertNotIn("recommended main chart 15-minute", render(f))
 
     def test_failed_chart_query_blocks_it_even_with_a_stored_quality_report(self):
