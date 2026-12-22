@@ -110,7 +110,9 @@ def instrument_for(backend, symbol, provider=None, artifact_id=None):
         return None
     qs = d.get("qty_step")
     qty = float(qs) if isinstance(qs, (int, float)) and not isinstance(qs, bool) and qs > 0 else None
-    return {"mintick": float(d["mintick"]), "qty_step": qty, "provider": provider, "instrument": symbol, "account_profile": profile,
+    dq = d.get("default_qty")
+    dq = float(dq) if isinstance(dq, (int, float)) and not isinstance(dq, bool) and 0 < dq < float("inf") else None
+    return {"mintick": float(d["mintick"]), "qty_step": qty, "default_qty": dq, "provider": provider, "instrument": symbol, "account_profile": profile,
             "provenance": str(d.get("provenance", "owner-supplied, provenance not stated"))[:200], "verification_status": str(d.get("verification_status", "UNVERIFIED"))[:40]}
 
 
@@ -119,7 +121,12 @@ def instrument_for(backend, symbol, provider=None, artifact_id=None):
 # the strategy's partial exits also need a quantity step. 0.01 is the volume step observed on the Exness Standard XAUUSDm account; it is used here for BOTH scenarios as a labelled assumption
 QTY_STEP_ASSUMPTION = 0.01
 SENSITIVITY = {"XAUUSD": ({"label": "SCENARIO_A", "mintick": 0.001, "matches_verified_profile": "XAUUSDm@Exness-MT5Real28/Standard (owner-observed tick size 0.001); NOT assigned to this strategy, to Exness Pro, BIQUOTE or Deriv"},
-                         {"label": "SCENARIO_B", "mintick": 0.01, "matches_verified_profile": None})}
+                         {"label": "SCENARIO_B", "mintick": 0.01, "matches_verified_profile": None},
+                         # owner-supplied TradingView DERIV:XAUUSD M15 Properties (2026-12-22 Pine diagnostic): tick 0.01, minimum contract 0.1, default order size 0.4.
+                         # Not an Exness profile: Exness lots are never substituted for TradingView quantity. TradingView's rounding rule is still unverified, so this stays a train-only scenario.
+                         {"label": "SCENARIO_C_TV_RESEARCH_Q04", "mintick": 0.01, "default_qty": 0.4, "qty_step": 0.1, "matches_verified_profile": None,
+                          "account_profile": "TradingView-DERIV/research (owner-reported); NOT the Exness Standard profile",
+                          "provenance": "owner TradingView Pine diagnostic 2026-12-22: mintick 0.01, mincontract 0.1, default order size 0.4; quantity rounding rule not yet verified"})}
 
 
 def sensitivity_train_only(parsed, candles, tf, spread, symbol, provider):
@@ -128,12 +135,13 @@ def sensitivity_train_only(parsed, candles, tf, spread, symbol, provider):
     train, _hold_never_read = split(candles)
     out = []
     for sc in SENSITIVITY.get(symbol, ()):
-        row = {"scenario": sc["label"], "mintick": sc["mintick"], "qty_step_assumption": QTY_STEP_ASSUMPTION, "matches_verified_profile": sc.get("matches_verified_profile"), "provider": provider, "instrument": symbol,
-               "account_profile": "unspecified: the strategy is named 'Exness Pro Research'; the observed Exness XAUUSDm Standard profile is NOT assumed to be it",
-               "provenance": "owner-directed sensitivity scenario, 2026-12-11", "verification_status": "UNVERIFIED_ASSUMPTION", "execution_eligible": False,
+        step = sc.get("qty_step", QTY_STEP_ASSUMPTION)
+        row = {"scenario": sc["label"], "mintick": sc["mintick"], "qty_step_assumption": step, **({"default_qty_override": sc["default_qty"]} if "default_qty" in sc else {}), "matches_verified_profile": sc.get("matches_verified_profile"), "provider": provider, "instrument": symbol,
+               "account_profile": sc.get("account_profile", "unspecified: the strategy is named 'Exness Pro Research'; the observed Exness XAUUSDm Standard profile is NOT assumed to be it"),
+               "provenance": sc.get("provenance", "owner-directed sensitivity scenario, 2026-12-11"), "verification_status": "UNVERIFIED_ASSUMPTION", "execution_eligible": False,
                "window": "TRAIN_ONLY", "train_bars": len(train)}
         try:
-            it = Interpreter(parsed[0], parsed[1], train, tf, spread=spread, instrument={"mintick": sc["mintick"], "qty_step": QTY_STEP_ASSUMPTION})
+            it = Interpreter(parsed[0], parsed[1], train, tf, spread=spread, instrument={"mintick": sc["mintick"], "qty_step": step, **({"default_qty": sc["default_qty"]} if "default_qty" in sc else {})})
             res = it.run()
             row["slippage_price_units"] = getattr(it, "slip", None)
             row["metrics"] = jsonable(metrics(res.trades))
@@ -142,6 +150,29 @@ def sensitivity_train_only(parsed, candles, tf, spread, symbol, provider):
             row["error"] = f"{type(exc).__name__}: {str(exc)[:160]}"
         out.append(row)
     return out
+
+
+def quantity_preflight(source, candles, tf, spread, instrument):
+    """Train-window check that the supplied order size and quantity step let the strategy open and close positions. A position that can open but never
+    close (partial-exit fragments round to zero) or an order size that rounds to zero would make every candidate look dead and spend its holdout on a
+    configuration error. Returns None when fine, else a reason dict. Reads no holdout; any other failure is left to the research round to report."""
+    if not instrument:
+        return None
+    try:
+        from .pine import Interpreter, parse as _parse
+        from .pine_lab import split
+        train, _never_read = split(candles)
+        parsed = _parse(source)
+        it = Interpreter(parsed[0], parsed[1], train, tf, spread=spread, instrument=instrument)
+        it.run()
+    except Exception:
+        return None
+    d = it.diag
+    if d.get("zero_qty_entries", 0) or d.get("zero_qty_exit_bars", 0):
+        return {"reason": "the order size or quantity step makes this strategy's entries or partial exits round to zero, so it cannot trade as written",
+                "diagnostics": {k: d.get(k, 0) for k in ("entry_calls", "entry_fills", "zero_qty_entries", "zero_qty_exit_bars")},
+                "instrument_used": {k: instrument.get(k) for k in ("mintick", "qty_step", "default_qty")}}
+    return None
 
 
 SESSION_MARKETS = {"XAUUSD": "NY17-v1", "US30": "NY17-v1"}   # BTCUSD trades 24/7
@@ -529,7 +560,8 @@ class Runner:
         if self.paused():
             return {"status": "PAUSED_BY_OWNER"}
         meta = instrument_for(self.backend, p["symbol"], p["provider"], p["artifact_id"])
-        instrument = ({"mintick": meta["mintick"], **({"qty_step": meta["qty_step"]} if meta["qty_step"] else {})}) if meta else None
+        instrument = ({"mintick": meta["mintick"], **({"qty_step": meta["qty_step"]} if meta["qty_step"] else {}),
+                       **({"default_qty": meta["default_qty"]} if meta.get("default_qty") else {})}) if meta else None
         try:        # cheap probe on 60 bars: a strategy that needs instrument metadata must be reported as blocked, not retried to DEAD
             from .pine import parse as _parse, PineError as _PineError, PineUnsupported as _Unsupported
             from .pine_lab import evaluate as _evaluate
@@ -546,6 +578,11 @@ class Runner:
                         "next": "the owner binds this strategy to an account profile (lab_control strategy_profile:" + p["artifact_id"] + ") and records that profile's tick size at instrument:" + p["symbol"] + ":" + p["provider"] + ":<profile> as JSON {\"mintick\": <value>, \"provenance\": ..., \"verification_status\": ...}; nothing is guessed, inferred from data, or taken from another provider or account"}
         except _PineError:
             pass            # ordinary parse problems are reported by research_round itself
+        blocked = quantity_preflight(row[0]["source_text"], candles, p["tf"], spread if spread is not None else 0.0, instrument)
+        if blocked:       # decided on the TRAIN window only, before the research round can touch (and spend) a holdout
+            return {"status": "EXECUTION_QUANTITY_UNFILLABLE", "symbol": p["symbol"], "provider": p["provider"], "timeframe": p["tf"], "artifact_id": p["artifact_id"],
+                    "qualified_bars": len(candles), **blocked,
+                    "next": "the owner supplies the order size and quantity step of the strategy's account profile (instrument record keys default_qty and qty_step); no holdout was read"}
         rep = research_round(ledger, store, source=row[0]["source_text"], candles=candles, tf=p["tf"], symbol=p["symbol"],
                              provider=p["provider"], now=self.clock(), spread=spread if spread is not None else 0.0,
                              calendar_version=SESSION_MARKETS.get(p["symbol"]), source_label="cloud-runner", instrument=instrument)

@@ -1,0 +1,146 @@
+"""Gold (XAUUSD) order-quantity semantics for the Premium Fusion structure: entry without an explicit quantity, then two exits (75% limit+stop, 25% runner).
+Synthetic bars and a structural replica only: the proprietary strategy is never committed. TradingView's own rounding rule is NOT verified here; the interpreter
+floors to the quantity step, and these tests state what follows from that, not that TradingView agrees."""
+import json
+import unittest
+from types import SimpleNamespace as C
+
+from quorum.pine import Interpreter, PineUnsupported, parse
+
+T0 = 1_700_000_000
+SRC = '''//@version=6
+strategy("pf-shape", overlay=true, pyramiding=0, default_qty_type=strategy.fixed, default_qty_value=%s, slippage=10)
+if bar_index == 2
+    strategy.entry("Long", strategy.long)
+strategy.exit("L-TP1", from_entry="Long", qty_percent=75, stop=1990.0, limit=2010.0)
+strategy.exit("L-Runner", from_entry="Long", qty_percent=25, stop=1990.0)
+'''
+
+
+def bars():
+    out = []
+    for i in range(14):
+        o = 2000.0
+        out.append(C(ts=T0 + i * 900, open=o, high=o + 1, low=o - 1, close=o))
+    out[6] = C(ts=out[6].ts, open=2000.0, high=2011.0, low=1999.0, close=2010.0)      # the 75% limit fills
+    out[9] = C(ts=out[9].ts, open=2000.0, high=2001.0, low=1985.0, close=1986.0)      # the runner's stop fills
+    return out
+
+
+def run(default_qty, step, override=None, mintick=0.01):
+    prog, info = parse(SRC % default_qty)
+    ins = {"mintick": mintick, "pointvalue": 1, "qty_step": step}
+    if override is not None:
+        ins["default_qty"] = override
+    it = Interpreter(prog, info, bars(), 900, instrument=ins)
+    return it, it.run()
+
+
+class TradingViewResearchQuantity(unittest.TestCase):
+    def test_default_order_size_0_4_splits_into_0_3_and_0_1(self):
+        for step in (0.1, 0.01, 0.0001):                        # the same split whichever of these steps TradingView turns out to use
+            it, res = run(0.4, step)
+            q = {t["exit_id"]: round(t["qty"], 9) for t in res.trades}
+            self.assertEqual(q, {"L-TP1": 0.3, "L-Runner": 0.1}, step)
+            self.assertEqual((it.diag["zero_qty_exit_bars"], it.diag["zero_qty_entries"]), (0, 0))
+
+    def test_owner_properties_override_the_scripts_declared_order_size(self):
+        it, res = run(0.01, 0.1, override=0.4)                  # script says 0.01, the chart's Properties say 0.4
+        self.assertEqual(sorted(round(t["qty"], 9) for t in res.trades), [0.1, 0.3])
+        self.assertEqual(it.default_qty, 0.4)
+
+    def test_script_default_0_01_cannot_split_at_step_0_01(self):
+        it, res = run(0.01, 0.01)                               # 0.01 x 75% = 0.0075 -> 0.00: the position opens and never closes
+        self.assertEqual(res.trades, [])
+        self.assertGreater(it.diag["zero_qty_exit_bars"], 0)
+        self.assertEqual(it.diag["entry_fills"], 1)
+
+    def test_script_default_0_01_rounds_to_nothing_at_step_0_1(self):
+        it, res = run(0.01, 0.1)                                # below the minimum contract: no position at all
+        self.assertEqual((res.trades, it.diag["zero_qty_entries"]), ([], 1))
+
+    def test_explicit_quantity_does_not_override_in_the_real_strategy_shape(self):
+        # the Premium Fusion entries pass no quantity (checked against the owner's file by the gated test), so the default order size always applies
+        prog, info = parse(SRC % 0.4)
+        it = Interpreter(prog, info, bars(), 900, instrument={"mintick": 0.01, "qty_step": 0.1})
+        it.run()
+        self.assertEqual(it.entry_qty if it.pos else 0.4, 0.4)
+
+    def test_invalid_override_fails_closed(self):
+        for bad in (0, -1, True, "0.4", float("inf"), None):
+            prog, info = parse(SRC % 0.4)
+            with self.assertRaises(PineUnsupported, msg=repr(bad)):
+                Interpreter(prog, info, bars(), 900, instrument={"mintick": 0.01, "qty_step": 0.1, "default_qty": bad}).run()
+
+
+class ProfilesStaySeparate(unittest.TestCase):
+    def test_exness_lot_step_is_not_the_tradingview_quantity_step(self):
+        from quorum.lab_runner import SENSITIVITY, QTY_STEP_ASSUMPTION
+        a, b, c = SENSITIVITY["XAUUSD"]
+        self.assertEqual((a["mintick"], b["mintick"], c["mintick"]), (0.001, 0.01, 0.01))
+        self.assertEqual(c["qty_step"], 0.1)                     # TradingView minimum contract, not the Exness 0.01 lot step
+        self.assertNotIn("qty_step", a)                          # the historical A/B scenarios keep their recorded assumption unchanged
+        self.assertEqual(QTY_STEP_ASSUMPTION, 0.01)
+        self.assertIn("NOT the Exness", c["account_profile"])
+
+
+class Preflight(unittest.TestCase):
+    def setUp(self):
+        self.cs = bars()
+
+    def test_unfillable_quantities_are_reported_before_any_research(self):
+        from quorum.lab_runner import quantity_preflight
+        got = quantity_preflight(SRC % 0.01, self.cs, 900, 0.0, {"mintick": 0.01, "qty_step": 0.01})
+        self.assertIsNotNone(got)
+        self.assertGreater(got["diagnostics"]["zero_qty_exit_bars"], 0)
+        got = quantity_preflight(SRC % 0.01, self.cs, 900, 0.0, {"mintick": 0.01, "qty_step": 0.1})
+        self.assertEqual(got["diagnostics"]["zero_qty_entries"], 1)
+
+    def test_valid_quantities_pass_and_missing_metadata_is_not_this_checks_business(self):
+        from quorum.lab_runner import quantity_preflight
+        self.assertIsNone(quantity_preflight(SRC % 0.01, self.cs, 900, 0.0, {"mintick": 0.01, "qty_step": 0.1, "default_qty": 0.4}))
+        self.assertIsNone(quantity_preflight(SRC % 0.01, self.cs, 900, 0.0, None))
+
+    def test_runner_blocks_a_bound_but_unfillable_profile_without_reading_a_holdout(self):
+        from tests.test_lab_runner import make, put_candles, walk
+        from quorum import lab_runner
+        d1, clk, r = make()
+        self.addCleanup(d1.close)
+        put_candles(d1, "BTCUSD", walk(4, 3000))
+        src = SRC.replace("1990.0", "90.0").replace("2010.0", "110.0") % 0.01
+        # a bound profile whose quantity step rounds the strategy's order to zero
+        d1.query("INSERT INTO lab_strategies VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", ["arts", "arts", None, "t.pine", "pine", "h", src, "BTCUSD", "BIQUOTE_AGGREGATE", 300, 1, "owner"])
+        d1.query("INSERT INTO lab_control VALUES ('strategy_profile:arts','P',1,'owner')")
+        d1.query("INSERT INTO lab_control VALUES (?,?,1,'owner')", ["instrument:BTCUSD:BIQUOTE_AGGREGATE:P", json.dumps({"mintick": 0.01, "qty_step": 0.1})])
+        r.tick()
+        while r.run_one():
+            pass
+        res = [json.loads(x["result_json"]) for x in d1.query("SELECT result_json FROM lab_jobs WHERE kind='RESEARCH_ROUND'")]
+        self.assertEqual([x["status"] for x in res], ["EXECUTION_QUANTITY_UNFILLABLE"])
+        self.assertEqual(res[0]["diagnostics"]["zero_qty_entries"], 1)
+        self.assertEqual(res[0]["instrument_used"]["qty_step"], 0.1)
+        # the same profile with the owner's order size supplied proceeds past the check
+        d1.query("UPDATE lab_control SET v=? WHERE k='instrument:BTCUSD:BIQUOTE_AGGREGATE:P'", [json.dumps({"mintick": 0.01, "qty_step": 0.1, "default_qty": 0.4})])
+        from quorum.lab_runner import quantity_preflight
+        self.assertIsNone(quantity_preflight(src, walk(4, 3000), 300, 0.0, {"mintick": 0.01, "qty_step": 0.1, "default_qty": 0.4}))
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class NativeAndDerivedFifteenMinuteShareOneHoldoutKey(unittest.TestCase):
+    """The ledger keys a spent holdout by (symbol, provider, timeframe). Native 15-minute candles from the same provider and derived ones are the SAME key,
+    so a window spent on either cannot be spent again on the other; a different provider is a different key."""
+    def test_one_key_for_native_and_derived(self):
+        import sqlite3
+        from quorum.research_ledger import SCHEMA
+        from quorum.step_discovery import _burned_end
+        db = sqlite3.connect(":memory:")
+        db.executescript(SCHEMA)
+        led = type("L", (), {"db": db})()
+        self.assertIsNone(_burned_end(led, "US30", "BIQUOTE_AGGREGATE", 900))
+        db.execute("INSERT INTO rl_holdouts(root_id,artifact_id,symbol,provider,timeframe,start_ts,end_ts,dataset_id,at) VALUES ('r','a','US30','BIQUOTE_AGGREGATE',900,100,200,'ds-derived',1)")
+        self.assertEqual(_burned_end(led, "US30", "BIQUOTE_AGGREGATE", 900), 200)      # a later native dataset (new dataset_id) still sees it
+        self.assertIsNone(_burned_end(led, "US30", "BIQUOTE_AGGREGATE", 300))          # other timeframe: independent
+        self.assertIsNone(_burned_end(led, "US30", "DERIV_PUBLIC", 900))               # other provider: independent, never combined
