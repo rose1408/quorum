@@ -197,6 +197,13 @@ def _holdout_looks(ledger):
         return 0
 
 
+def candidate_artifact(c, *, symbol, provider, tf, family_name, floor):
+    """The single place a candidate's immutable identity is built. discovery_round and exhaustion_status both call it, so the early check can never
+    drift from the identities the ledger actually holds."""
+    return register_strategy(source=c.source(), language="pine", symbol=symbol, provider=provider, timeframe=tf,
+                             settings={"discovery": c.label, "family": family_name, "min_stop_price": floor})
+
+
 def exhaustion_status(ledger, *, symbol, provider, tf, floor, fam=None):
     """Read-only, data-independent check of a family's candidate ledger, run BEFORE any candle is loaded or qualified.
 
@@ -210,15 +217,20 @@ def exhaustion_status(ledger, *, symbol, provider, tf, floor, fam=None):
     try:
         family_name = fam.FAMILY if fam else FAMILY
         pool_fn = fam.pool if fam else pool
-        ids = [register_strategy(source=c.source(), language="pine", symbol=symbol, provider=provider, timeframe=tf,
-                                 settings={"discovery": c.label, "family": family_name, "min_stop_price": floor}).artifact_id for c in pool_fn(floor)]
+        ids = [candidate_artifact(c, symbol=symbol, provider=provider, tf=tf, family_name=family_name, floor=floor).artifact_id for c in pool_fn(floor)]
         if not ids:
             return {"status": "UNAVAILABLE", "reason": "EMPTY_POOL", "total": 0}
         latest = {}
         rows = ledger.db.execute("SELECT artifact_id,state FROM rl_states WHERE artifact_id IN (%s) ORDER BY seq" % ",".join("?" * len(ids)), tuple(ids)).fetchall()
         for aid, st in rows:
             latest[aid] = st
-    except Exception:
+    except Exception as e:
+        # Quota exhaustion and a lost fence are control signals for the runner, never "ledger unavailable": they propagate unchanged so quota
+        # enforcement and fencing behave exactly as they do everywhere else. Any other error means exhaustion is not established (fail closed).
+        from .d1 import D1QuotaError
+        from .lab_jobs import StaleFence
+        if isinstance(e, (D1QuotaError, StaleFence)):
+            raise
         return {"status": "UNAVAILABLE", "reason": "LEDGER_OR_IDENTITY_ERROR", "total": 0}
     states = [latest.get(i) for i in ids]
     if any(st in ("VALIDATED", "BACKTESTED") for st in states):
@@ -252,8 +264,7 @@ def discovery_round(ledger, store, *, candles, tf, symbol, provider, now, spread
     _sweep_interrupted(ledger, symbol, provider, tf, now)
     batch, resumed = [], []
     for c in pool_fn(floor):
-        art = register_strategy(source=c.source(), language="pine", symbol=symbol, provider=provider, timeframe=tf,
-                                settings={"discovery": c.label, "family": family_name, "min_stop_price": floor})
+        art = candidate_artifact(c, symbol=symbol, provider=provider, tf=tf, family_name=family_name, floor=floor)
         st = ledger.state(art.artifact_id)
         # Resume rule: a candidate registered by a round that crashed before evaluating it is still owed its evaluation, not skipped.
         if st == "DRAFT":
