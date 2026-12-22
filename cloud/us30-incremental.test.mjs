@@ -1,0 +1,155 @@
+// The incremental weekly-dip path must be indistinguishable from the original full-window path in everything the rule records,
+// and must read far fewer rows. Both run on identical inputs; the full-window path is the reference implementation.
+import test from "node:test";import assert from "node:assert/strict";import {DatabaseSync} from "node:sqlite";import {readFileSync} from "node:fs";
+import {evaluateRules,RULES} from "./rule-runner.mjs";
+import {weeklyDipSignals,weeklyDipSignalsWindow,dipWindowStart,daySlot,daySlotStart,US30_CLOCK} from "./us30.mjs";
+
+const TF=300,DAY=86400;
+const FULL=RULES.map(r=>r.rule==="us30_weekly_dip"?{...r,incremental:false}:r).filter(r=>r.rule==="us30_weekly_dip");
+const INC=RULES.filter(r=>r.rule==="us30_weekly_dip");
+assert.ok(INC[0].incremental===true);
+
+function fakeD1(){const raw=new DatabaseSync(":memory:"),meter={rows:0,queries:0};
+  raw.exec("CREATE TABLE quorum_candles(symbol TEXT,provider TEXT,timeframe_seconds INTEGER,epoch INTEGER,open REAL,high REAL,low REAL,close REAL,volume REAL,PRIMARY KEY(symbol,provider,timeframe_seconds,epoch))");
+  raw.exec(readFileSync(new URL("./rules-schema.sql",import.meta.url),"utf8"));
+  raw.exec("CREATE TABLE quorum_daily_seed(symbol TEXT,day_index INTEGER,close REAL,PRIMARY KEY(symbol,day_index))");
+  const mk=sql=>{let a=[];const st=raw.prepare(sql);return {bind(...x){a=x;return this},
+    async first(){meter.queries++;const r=st.get(...a)??null;meter.rows+=r?1:0;return r},
+    async all(){meter.queries++;const r=st.all(...a);meter.rows+=r.length;return {results:r}},
+    async run(){meter.queries++;const r=st.run(...a);return {meta:{changes:Number(r.changes)}}},
+    _run(){if(/^\s*select/i.test(sql)){const r=st.all(...a);meter.rows+=r.length;return {results:r};}st.run(...a);return {results:[]};}}};
+  const db={prepare:mk,async batch(list){meter.queries++;return list.map(s=>s._run());}};
+  return {raw,db,meter};}
+
+// Deterministic synthetic US30: 5-minute bars, open Sunday `openUtcHour`, closed from Friday 22:00 UTC to the Sunday reopen.
+function lcg(seed){let s=seed>>>0;return()=>{s=(Math.imul(s,1664525)+1013904223)>>>0;return s/4294967296;};}
+function series({weeks,seed,openHour=23,startMonday=Date.UTC(2026,0,5)/1000,drift=0,holidays=[],dropEvery=0}){
+  const rnd=lcg(seed),out=[];let p=40000;
+  for(let w=0;w<weeks;w++){
+    const sunday=startMonday+w*7*DAY-DAY;                       // Sunday 00:00 UTC
+    const open=sunday+openHour*3600,close=startMonday+w*7*DAY+4*DAY+22*3600;
+    for(let t=open;t<close;t+=TF){
+      const dayIdx=Math.floor((t-startMonday)/DAY);
+      if(holidays.includes(dayIdx))continue;
+      if(dropEvery&&((t/TF)%dropEvery===0))continue;
+      const o=p;p=Math.max(1000,p+(rnd()-0.5)*40+drift);out.push([t,o,Math.max(o,p)+rnd()*5,Math.min(o,p)-rnd()*5,p]);}
+  }
+  return out;}
+const insert=(raw,rows)=>{const st=raw.prepare("INSERT OR REPLACE INTO quorum_candles VALUES('US30','BIQUOTE_AGGREGATE',?,?,?,?,?,?,0)");for(const [t,o,h,l,c] of rows)st.run(TF,t,o,h,l,c);};
+const sigs=raw=>raw.prepare("SELECT epoch,side,source,entry,stop,tp1,tp1_share,trail_mult,atr,exit_epoch FROM quorum_rule_signals WHERE rule='us30_weekly_dip' ORDER BY epoch").all();
+const stateOf=raw=>{const r=raw.prepare("SELECT status,last_epoch,last_signal_epoch FROM quorum_rule_state WHERE rule='us30_weekly_dip'").get();return r?{...r}:null;};
+
+// Replays the same candle stream through both implementations. `mutate` may edit history identically in both databases at a given step.
+async function replay({data,from,to,mutate,seedRows=[]}){
+  const A=fakeD1(),B=fakeD1();
+  for(const s of seedRows){for(const x of [A,B])x.raw.prepare("INSERT INTO quorum_daily_seed VALUES('US30',?,?)").run(s.day,s.close);}
+  const hist=data.filter(r=>r[0]<from);insert(A.raw,hist);insert(B.raw,hist);
+  const live=data.filter(r=>r[0]>=from&&r[0]<to);
+  let compared=0,incUsed=0;
+  for(let i=0;i<live.length;i++){
+    insert(A.raw,[live[i]]);insert(B.raw,[live[i]]);
+    if(mutate)await mutate(i,live,A.raw,B.raw);
+    const now=live[i][0]+TF+20;
+    const before=B.meter.rows;
+    const ra=await evaluateRules(A.db,now,FULL),rb=await evaluateRules(B.db,now,INC);
+    assert.deepEqual(rb,ra,"status at step "+i);
+    assert.deepEqual(sigs(B.raw),sigs(A.raw),"signals at step "+i+" t="+live[i][0]);
+    const sa=stateOf(A.raw),sb=stateOf(B.raw);assert.deepEqual(sb,sa,"state at step "+i);
+    compared++;
+  }
+  return {A,B,compared,signals:sigs(B.raw).length};}
+
+const TOTAL={signals:0};
+const monday=(week)=>Date.UTC(2026,0,5)/1000+week*7*DAY;
+
+test("window start and day slots follow the rule clock exactly",()=>{
+  const m=monday(3);                                   // Monday 00:00 UTC; the window opens Monday 07:04 Manila = Sunday 23:04 UTC
+  assert.equal(dipWindowStart(m+3600),m-DAY+23*3600+4*60);        // Monday 01:00 UTC is inside the window that opened 23:04 UTC Sunday
+  assert.equal(dipWindowStart(m+DAY+2*3600),m-DAY+23*3600+4*60);  // Tuesday 02:00 UTC: still that window
+  for(const t of [m,m+1,m+DAY-1])assert.ok(daySlotStart(daySlot(t))<=t&&t<daySlotStart(daySlot(t)+1));
+});
+
+test("the windowed signal function equals the full function on the last window (many seeds, with and without market closures)",()=>{
+  let total=0;
+  for(const seed of [1,2,3,4,5,6,7,8]){
+    const data=series({weeks:14,seed,drift:seed%2?-0.4:0.2}).map(([t,o,h,l,c])=>({ts:t,open:o,high:h,low:l,close:c}));
+    for(let w=8;w<13;w++){
+      const upto=data.filter(c=>c.ts<monday(w)+DAY+7*3600);                    // through Tuesday 07:00 UTC of that week
+      const full=weeklyDipSignals(upto.slice(-9000),{},US30_CLOCK,[]);
+      const W=dipWindowStart(monday(w)+3600),from=W-TF;
+      const idx=upto.findIndex(c=>c.ts>=from),pre=upto.slice(Math.max(0,idx-31),idx),win=upto.slice(idx);
+      const D0=daySlot(win[0].ts),skip=pre.filter(c=>daySlot(c.ts)<D0).length,feed=pre.concat(win);
+      const closes=[];for(let s=D0-1;s>=D0-45;s--){const day=upto.filter(c=>c.ts>=daySlotStart(s)&&c.ts<daySlotStart(s+1));if(day.length)closes.unshift(day[day.length-1].close);}
+      const inc=weeklyDipSignalsWindow(feed,closes,skip);
+      const a=[],b=[];
+      upto.slice(-9000).forEach((c,k)=>{if(full[k]&&c.ts>=from)a.push([c.ts,JSON.stringify(full[k])]);});
+      feed.forEach((c,k)=>{if(inc[k])b.push([c.ts,JSON.stringify(inc[k])]);});
+      assert.deepEqual(b,a,`seed ${seed} week ${w}`);total+=a.length;}
+  }
+  assert.ok(total>0,"the scenarios must contain real signals, otherwise the comparison proves nothing");
+});
+
+for(const [name,opts] of [["normal week",{seed:11,drift:-0.5}],["US DST shift: market opens an hour earlier",{seed:12,openHour:22,drift:-0.5}],["US DST shift: an hour later",{seed:13,openHour:0,drift:-0.5}],
+                           ["a missing trading day (holiday) inside the 25-day average",{seed:14,holidays:[7*9+2],drift:-0.3}],["scattered missing candles",{seed:15,dropEvery:37,drift:-0.4}]]){
+  test("incremental == full, step by step through two entry windows: "+name,async()=>{
+    const data=series({weeks:16,seed:opts.seed,openHour:opts.openHour??23,drift:opts.drift,holidays:opts.holidays??[],dropEvery:opts.dropEvery??0});
+    const from=monday(12)-DAY+23*3600-7200,to=monday(13)+DAY+3*3600;
+    const {compared,B,A,signals}=await replay({data,from,to});
+    TOTAL.signals+=signals;
+    assert.ok(compared>300);
+    assert.ok(stateOf(B.raw)!==null);
+    assert.ok(B.meter.rows<A.meter.rows*0.5,`the incremental path must actually be used: ${B.meter.rows} vs ${A.meter.rows}`);
+  });
+}
+
+test("a revised or back-filled candle in a COMPLETED earlier day is seen at once, as the full path sees it",async()=>{
+  const data=series({weeks:16,seed:21,drift:-0.5});
+  const from=monday(12)-DAY+23*3600-7200,to=monday(12)+DAY+3*3600;
+  const prevDayLast=data.filter(r=>r[0]<monday(12)-DAY).at(-1);                 // last bar of the previous Friday
+  const {A}=await replay({data,from,to,mutate:async(i,live,a,b)=>{
+    if(i===120)for(const raw of [a,b])raw.prepare("UPDATE quorum_candles SET close=close-900 WHERE symbol='US30' AND epoch=?").run(prevDayLast[0]);}});
+  assert.ok(A);
+});
+
+test("a late back-filled candle inside the current window is evaluated like the full path",async()=>{
+  const data=series({weeks:16,seed:22,drift:-0.5});
+  const from=monday(12)-DAY+23*3600-7200,to=monday(12)+DAY+3*3600;
+  const hole=data.filter(r=>r[0]>=monday(12)-DAY+23*3600+3600)[40];
+  const sub=data.filter(r=>r[0]!==hole[0]);
+  const {A}=await replay({data:sub,from,to,mutate:async(i,live,a,b)=>{if(i===150)for(const raw of [a,b])insert(raw,[hole]);}});
+  assert.ok(A);
+});
+
+test("restart: a wiped state row re-enters through the full path; signals and state agree at every step",async()=>{
+  const data=series({weeks:16,seed:23,drift:-0.5});
+  const from=monday(12)-DAY+23*3600-7200,to=monday(12)+DAY+3*3600;
+  const {A,B}=await replay({data,from,to,mutate:async(i,live,a,b)=>{if(i===100)b.exec("DELETE FROM quorum_rule_state");}});
+  assert.ok(B.meter.rows<A.meter.rows);
+});
+
+test("too few completed days falls back to the full path and still agrees",async()=>{
+  const data=series({weeks:4,seed:24,drift:-0.5});
+  const from=monday(2)-DAY+23*3600-7200,to=monday(2)+DAY+3*3600;
+  await replay({data,from,to});
+});
+
+test("an unreadable closes batch falls back to the full path (fail safe) and still agrees",async()=>{
+  const data=series({weeks:16,seed:25,drift:-0.5});
+  const from=monday(12)-DAY+23*3600-7200,to=monday(12)+DAY+3*3600;
+  const B=fakeD1(),A=fakeD1();insert(A.raw,data.filter(r=>r[0]<from));insert(B.raw,data.filter(r=>r[0]<from));
+  const real=B.db.batch;B.db.batch=async l=>{const out=await real(l);return l.length===45?undefined:out;};      // only the 45-statement closes batch is broken
+  for(const r of data.filter(x=>x[0]>=from&&x[0]<to).slice(0,250)){insert(A.raw,[r]);insert(B.raw,[r]);const now=r[0]+TF+20;
+    await evaluateRules(A.db,now,FULL);await evaluateRules(B.db,now,INC);assert.deepEqual(sigs(B.raw),sigs(A.raw));assert.deepEqual(stateOf(B.raw),stateOf(A.raw));}
+  assert.ok(B.meter.rows>=A.meter.rows*0.9,"fallback must be the full path, not a partial one");
+});
+
+test("measured reads on identical inputs: the incremental path reads a small fraction of the full-window path",async()=>{
+  const data=series({weeks:16,seed:31,drift:-0.5});
+  const from=monday(12)-DAY+23*3600-7200,to=monday(12)+DAY+3*3600;
+  const {A,B,compared}=await replay({data,from,to});
+  const full=A.meter.rows,inc=B.meter.rows;
+  console.log(`measured rows returned over ${compared} evaluations: full=${full} incremental=${inc} (${(100*(1-inc/full)).toFixed(1)}% fewer), queries full=${A.meter.queries} incremental=${B.meter.queries}`);
+  assert.ok(inc<full*0.2,`incremental ${inc} vs full ${full}`);
+});
+
+test("the scenarios above exercised real signals, not only empty windows",()=>{assert.ok(TOTAL.signals>0,"no scenario produced a weekly-dip signal");});
