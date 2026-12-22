@@ -197,6 +197,39 @@ def _holdout_looks(ledger):
         return 0
 
 
+def exhaustion_status(ledger, *, symbol, provider, tf, floor, fam=None):
+    """Read-only, data-independent check of a family's candidate ledger, run BEFORE any candle is loaded or qualified.
+
+    A candidate's artifact identity is a hash of its own definition (never of market data), so the family's identities can be derived without
+    touching candles and their latest states read in ONE query. The result mirrors the candidate loop in discovery_round exactly:
+      EXHAUSTED   every candidate is tracked and every latest state is REJECTED (the only state from which nothing more is owed)
+      INCOMPLETE  at least one candidate is untracked or still DRAFT: it is owed an evaluation, so the full gated path must run
+      INTERRUPTED a candidate sits in VALIDATED/BACKTESTED: a crashed round; the full path must run so it is swept and recorded
+      UNAVAILABLE the ledger could not be read or identities could not be derived: exhaustion is not established, so the full path runs
+    Only EXHAUSTED allows a short-circuit; every other answer, including any error, falls through to the unchanged gated path (fail closed)."""
+    try:
+        family_name = fam.FAMILY if fam else FAMILY
+        pool_fn = fam.pool if fam else pool
+        ids = [register_strategy(source=c.source(), language="pine", symbol=symbol, provider=provider, timeframe=tf,
+                                 settings={"discovery": c.label, "family": family_name, "min_stop_price": floor}).artifact_id for c in pool_fn(floor)]
+        if not ids:
+            return {"status": "UNAVAILABLE", "reason": "EMPTY_POOL", "total": 0}
+        latest = {}
+        rows = ledger.db.execute("SELECT artifact_id,state FROM rl_states WHERE artifact_id IN (%s) ORDER BY seq" % ",".join("?" * len(ids)), tuple(ids)).fetchall()
+        for aid, st in rows:
+            latest[aid] = st
+    except Exception:
+        return {"status": "UNAVAILABLE", "reason": "LEDGER_OR_IDENTITY_ERROR", "total": 0}
+    states = [latest.get(i) for i in ids]
+    if any(st in ("VALIDATED", "BACKTESTED") for st in states):
+        return {"status": "INTERRUPTED", "total": len(ids)}
+    if any(st is None or st == "DRAFT" for st in states):
+        return {"status": "INCOMPLETE", "total": len(ids), "untested": sum(1 for st in states if st is None or st == "DRAFT")}
+    if all(st == "REJECTED" for st in states):
+        return {"status": "EXHAUSTED", "total": len(ids)}
+    return {"status": "INCOMPLETE", "total": len(ids), "untested": 0, "unrecognised_state": True}      # an unknown state is never treated as done
+
+
 def discovery_round(ledger, store, *, candles, tf, symbol, provider, now, spread, calendar_version=None, source_label="quorum-discovery", sims=NULL_SIMS, floor=spec.MIN_STOP_PRICE, unit=spec.PIP, execution_verified=False, fam=None):
     """fam: an optional alternative candidate family module (smc_discovery). None keeps this module's own pool, nulls and export exactly as before.
     floor/unit: Step Index uses its 0.8 stop floor and 0.1 pip. Other markets pass floor=0.0 and unit=their baseline spread, so a '2 pip' scenario means 2x the baseline cost and nothing more."""
