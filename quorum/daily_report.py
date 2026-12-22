@@ -475,10 +475,13 @@ def research_readiness(f):
             held = revision and (s.get("collector") == "DATA_REVISION_CONFLICT" or s.get("verdict") != "QUALIFIED_TAIL_ONLY")
             data_ok = enough and verdict_ok and not held
             paths = _paths(f, s)
-            full = data_ok and any(ready for _n, ready, _t in paths)
+            # A recommendation of "fully eligible" needs every input actually read: this chart's candle and quality queries, its collector status, and the strategy list.
+            # An input that could not be read is unknown, never assumed fine.
+            inputs_unavailable = bool(failed) or s.get("collector") == "UNAVAILABLE" or "strategy_list" in f["unavailable"]
+            full = data_ok and not inputs_unavailable and any(ready for _n, ready, _t in paths)
             out_row = {"tf": tf, "stored": s["bars"], "qualified": q, "verdict": s.get("verdict"), "unresolved": s["unresolved"], "revision": revision, "held": held,
                        "enough": enough, "data_ok": data_ok, "tail_only": s.get("verdict") == "QUALIFIED_TAIL_ONLY", "paths": paths, "full": full,
-                       "not_assessed": not_assessed, "unknown": status_unknown, "own_collector": s.get("collector") not in (None, "NONE"),
+                       "not_assessed": not_assessed, "unknown": status_unknown, "inputs_unavailable": inputs_unavailable, "own_collector": s.get("collector") not in (None, "NONE"),
                        "derived_verified": s.get("derived_from") == 300, "collector": s.get("collector")}
             rows.append(out_row)
         ready = [r for r in rows if r["full"]]
@@ -518,6 +521,8 @@ def _readiness_lines(f):
                 parts.append("no strategy or idea search runs on this chart")
             else:
                 parts.append("; ".join(f"{n}: {note}" for n, _ready, note in r["paths"]))
+            if r["inputs_unavailable"]:
+                parts.append("some inputs are unavailable right now, so this chart is not treated as ready")
             parts.append("fully eligible for research" if r["full"] else "not fully eligible yet")
             tail = ""
             if r["tf"] > 300 and not r["own_collector"]:

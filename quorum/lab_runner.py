@@ -36,6 +36,7 @@ SLOW_TARGETS = {("STEP_INDEX", "DERIV_PUBLIC", 900): 6, ("US30", "BIQUOTE_AGGREG
 DERIVED_DEFER = {("US30", "BIQUOTE_AGGREGATE", 900), ("BTCUSD", "BIQUOTE_AGGREGATE", 900)}    # derived-only 15-minute charts that may skip a full assessment (see _derived_m15_deferral)
 GAP_CLASSES = {"UNEXPLAINED_MISSING", "PROVIDER_HAS_NO_DATA"}      # the only unresolved defect kinds the deferral argument covers
 DEFER_MAX_SECONDS = 7 * 86400                                      # a full assessment is never postponed longer than this
+M5_FRESH_SECONDS = 3 * 3600                                         # the 5-minute report a deferral relies on must be at most this old
 BASELINE_MARKETS = ("XAUUSD", "US30", "BTCUSD", "STEP_INDEX")
 BASE_TF = 300
 
@@ -457,8 +458,22 @@ class Runner:
         if key not in DERIVED_DEFER:
             return None
         from .data_qualification import MIN_QUALIFIED_BARS, ACCEPTED
-        m5 = self.backend.query("SELECT report_json FROM lab_quality_reports WHERE dataset_key=? ORDER BY bucket DESC LIMIT 1", [f"{key[0]}:{key[1]}:{BASE_TF}"])
+        now = self.clock()
+        try:
+            # Deferral is only valid while the 15-minute chart really is derived: any stored native 15-minute candle, an ENABLED market row for it, or any collector row for it
+            # means it may be assessed on its own bars, so the 5-minute argument does not apply. A failed read cannot establish absence, so it never defers.
+            q = [key[0], key[1], key[2]]
+            if (self.backend.query("SELECT 1 FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? LIMIT 1", q)
+                    or self.backend.query("SELECT 1 FROM quorum_markets WHERE symbol=? AND provider=? AND timeframe_seconds=? AND enabled=1 LIMIT 1", q)
+                    or self.backend.query("SELECT 1 FROM quorum_collectors WHERE symbol=? AND provider=? AND timeframe_seconds=? LIMIT 1", q)):
+                return None
+        except Exception:
+            return None
+        m5 = self.backend.query("SELECT report_json,created_at FROM lab_quality_reports WHERE dataset_key=? ORDER BY bucket DESC LIMIT 1", [f"{key[0]}:{key[1]}:{BASE_TF}"])
         if not m5:
+            return None
+        ca = m5[0]["created_at"]
+        if not isinstance(ca, int) or isinstance(ca, bool) or not 0 <= now - ca <= M5_FRESH_SECONDS:      # a stale or future-dated 5-minute report is no evidence about today's data
             return None
         try:
             r5 = json.loads(m5[0]["report_json"])
@@ -475,7 +490,6 @@ class Runner:
         if q5 >= need:
             return None
         own = self.backend.query("SELECT created_at FROM lab_quality_reports WHERE dataset_key=? ORDER BY bucket DESC LIMIT 1", [f"{key[0]}:{key[1]}:{key[2]}"])
-        now = self.clock()
         if not own or not isinstance(own[0]["created_at"], int) or now - own[0]["created_at"] >= DEFER_MAX_SECONDS:
             return None
         return {"status": "DEFERRED_M5_CLEAN_TAIL_TOO_SHORT", "m5_clean_bars": q5, "m5_clean_bars_needed": need, "last_full_assessment": own[0]["created_at"],

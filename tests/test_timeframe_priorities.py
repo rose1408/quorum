@@ -1,7 +1,7 @@
 import json
 import unittest
 from quorum.daily_report import gather, render, blockers, research_readiness, PRIORITY, MIN_BARS
-from quorum.lab_runner import TARGETS, SLOW_TARGETS, DERIVED_DEFER, DEFER_MAX_SECONDS
+from quorum.lab_runner import TARGETS, SLOW_TARGETS, DERIVED_DEFER, DEFER_MAX_SECONDS, M5_FRESH_SECONDS
 from tests.test_daily_report import db, _utc
 
 B, D = "BIQUOTE_AGGREGATE", "DERIV_PUBLIC"
@@ -168,6 +168,36 @@ class QueryFailures(unittest.TestCase):
         self.assertTrue(any(b.endswith("qualification status unavailable") for b in blockers(g)))
 
 
+class FailedInputsNeverMakeAChartFullyEligible(unittest.TestCase):
+    def good(self, **kw):
+        return facts([stream("XAUUSD", B, 900, 1030, 1633, 0)], [strat("XAUUSD", B, 900, True, True)], **kw)
+
+    def test_baseline_is_fully_eligible(self):
+        self.assertTrue(row(self.good(), "XAUUSD", 900)["full"])
+
+    def test_unreadable_collector_status_blocks_it(self):
+        f = self.good()
+        f["streams"][0]["collector"] = "UNAVAILABLE"          # a revision conflict could be hiding behind the failed read
+        r = row(f, "XAUUSD", 900)
+        self.assertTrue(r["data_ok"] and not r["full"] and r["inputs_unavailable"])
+        self.assertIn("some inputs are unavailable right now", render(f))
+        self.assertNotIn("recommended main chart 15-minute", render(f))
+
+    def test_failed_chart_query_blocks_it_even_with_a_stored_quality_report(self):
+        f = self.good(errors={"XAUUSD:BIQUOTE_AGGREGATE:900": True})
+        self.assertFalse(row(f, "XAUUSD", 900)["full"])
+
+    def test_unreadable_strategy_list_blocks_it(self):
+        f = self.good()
+        f["unavailable"] = ["strategy_list"]
+        self.assertFalse(row(f, "XAUUSD", 900)["full"])
+        self.assertFalse(by_sym(f)["XAUUSD"]["primary_ready"])
+
+    def test_gather_with_failing_queries_never_reports_a_full_chart(self):
+        g = gather(db(), AS_OF)
+        self.assertFalse(any(r["full"] for m in research_readiness(g) for r in m["rows"]))
+
+
 class Derived(unittest.TestCase):
     def test_a_derived_claim_needs_the_verified_evidence_from_96(self):
         ok = facts([stream("US30", B, 300, 332, 4581, 7), stream("US30", B, 900, 110, 1500, collector="NONE", last=False, derived=True)])
@@ -256,12 +286,16 @@ class Deferral(unittest.TestCase):
     """The derived 15-minute assessment is skipped only when the 5-minute evidence proves it cannot qualify, and always re-run weekly."""
     KEY5, KEY15 = "US30:BIQUOTE_AGGREGATE:300", "US30:BIQUOTE_AGGREGATE:900"
 
-    def setup(self, q5=332, classes=None, own_age=3600, with_own=True):
+    def setup(self, q5=332, classes=None, own_age=3600, with_own=True, m5_age=100, tables=True):
         from tests.test_lab_runner import make, walk, put_candles
         d1, clk, r = make()
         put_candles(d1, "US30", walk(3, 900))
+        if tables:
+            d1.query("CREATE TABLE quorum_markets(symbol TEXT,provider TEXT,provider_symbol TEXT,asset_class TEXT,timeframe_seconds INTEGER,enabled INTEGER)")
+            d1.query("CREATE TABLE quorum_collectors(symbol TEXT,provider TEXT,timeframe_seconds INTEGER,status TEXT)")
+            d1.query("INSERT INTO quorum_markets VALUES ('US30',?,'US30','index',300,1)", [B])      # the existing 5-minute market is not a 15-minute collector
         rep5 = {"qualified_bars": q5, "classes": classes if classes is not None else {"DAILY_BREAK": 13, "PROVIDER_HAS_NO_DATA": 6, "UNEXPLAINED_MISSING": 1}, "verdict": "NOT_QUALIFIED"}
-        d1.query("INSERT INTO lab_quality_reports VALUES (?,?,?,?)", [self.KEY5, 1, json.dumps(rep5), clk.t - 100])
+        d1.query("INSERT INTO lab_quality_reports VALUES (?,?,?,?)", [self.KEY5, 1, json.dumps(rep5), clk.t - m5_age])
         if with_own:
             d1.query("INSERT INTO lab_quality_reports VALUES (?,?,?,?)", [self.KEY15, 1, json.dumps({"qualified_bars": 110, "verdict": "NOT_QUALIFIED"}), clk.t - own_age])
         return d1, clk, r
@@ -290,6 +324,35 @@ class Deferral(unittest.TestCase):
         res, full, _ = self.run15(d2, clk2, r2)
         self.assertIn("verdict", res)
         self.assertGreater(full, deferred * 20, (full, deferred))
+
+    DEFERRED = "DEFERRED_M5_CLEAN_TAIL_TOO_SHORT"
+
+    def test_native_fifteen_minute_candles_or_an_enabled_collector_prevent_deferral(self):
+        d1, clk, r = self.setup()
+        self.assertEqual(self.run15(d1, clk, r)[0]["status"], self.DEFERRED)                      # purely derived: deferral applies
+        d1, clk, r = self.setup()
+        d1.query("INSERT INTO quorum_candles(symbol,provider,timeframe_seconds,epoch,open,high,low,close,volume) VALUES ('US30',?,900,?,1,2,0.5,1.5,0)", [B, clk.t - 900])
+        self.assertIn("verdict", self.run15(d1, clk, r)[0])                                      # a stored native bar: assess it
+        d1, clk, r = self.setup()
+        d1.query("INSERT INTO quorum_markets VALUES ('US30',?,'US30','index',900,1)", [B])
+        self.assertIn("verdict", self.run15(d1, clk, r)[0])                                      # an enabled native market row
+        d1, clk, r = self.setup()
+        d1.query("INSERT INTO quorum_markets VALUES ('US30',?,'US30','index',900,0)", [B])
+        self.assertEqual(self.run15(d1, clk, r)[0]["status"], self.DEFERRED)                      # prepared but disabled: nothing collects
+        d1, clk, r = self.setup()
+        d1.query("INSERT INTO quorum_collectors VALUES ('US30',?,900,'ONLINE')", [B])
+        self.assertIn("verdict", self.run15(d1, clk, r)[0])                                      # a collector row
+
+    def test_unreadable_collector_tables_never_defer(self):
+        d1, clk, r = self.setup(tables=False)
+        self.assertIn("verdict", self.run15(d1, clk, r)[0])
+
+    def test_a_stale_or_future_dated_five_minute_report_never_defers(self):
+        for age in (M5_FRESH_SECONDS + 1, 7 * 86400, -60):
+            d1, clk, r = self.setup(m5_age=age)
+            self.assertIn("verdict", self.run15(d1, clk, r)[0], age)
+        d1, clk, r = self.setup(m5_age=M5_FRESH_SECONDS)
+        self.assertEqual(self.run15(d1, clk, r)[0]["status"], self.DEFERRED)
 
     def test_enough_m5_clean_bars_runs_the_full_assessment(self):
         d1, clk, r = self.setup(q5=3000)
