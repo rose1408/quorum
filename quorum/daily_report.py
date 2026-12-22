@@ -47,6 +47,13 @@ def _collector_status(rows):
     return (rows[0].get("status") if rows else None) or "NONE"
 
 
+def collector_failed(status):
+    """A collector status that reports a genuine failure (provider error, HTTP error, failure). A stale or unverified status is judged by the staleness
+    rules, a revision conflict is a data-source blocker, and "NONE"/"UNAVAILABLE" are about configuration or reading, not failure."""
+    t = str(status or "").upper()
+    return any(w in t for w in ("FAIL", "ERROR", "HTTP"))
+
+
 def _kinds(rep):
     """Counts of UNRESOLVED defects by classification, from the quality report; falls back to the report's class counts."""
     if not rep:
@@ -99,6 +106,13 @@ def gather(b, now, targets=None):
                              "reason": rep and rep.get("reason"), "gaps": rep and rep.get("gap_total"), "unresolved": rep and rep.get("unresolved_total"),
                              "classes": (rep or {}).get("classes") or {},
                              "kinds": _kinds(rep), "collector": _collector_status(_q(b, "SELECT status FROM quorum_collectors WHERE symbol=? AND provider=? AND timeframe_seconds=?", (sym, prov, tf)))})
+    by_key = {(x["symbol"], x["provider"], x["tf"]): x for x in f["streams"]}
+    for x in f["streams"]:
+        # A longer chart with no collector row and no stored bars of its own is built from the 5-minute chart of the same feed. It is only called derived
+        # when that 5-minute chart has a collector of its own; an unreadable collector status never counts as "no collector".
+        base = by_key.get((x["symbol"], x["provider"], 300))
+        x["derived_from"] = 300 if (x["collector"] == "NONE" and x["last_candle"] is None and x["tf"] > 300 and base is not None
+                                    and base["collector"] not in ("NONE", "UNAVAILABLE")) else None
     agg = need("aggregation", _q(b, "SELECT dataset_key,report_json FROM lab_quality_reports WHERE dataset_key LIKE '%:M5_AGG_CHECK' ORDER BY created_at DESC LIMIT 6"))
     f["aggregation"] = []
     for r in agg or []:
@@ -288,10 +302,15 @@ def _defect_text(s):
     c = s.get("collector")
     if c == "DATA_REVISION_CONFLICT":
         out += REVISION_TEXT
+    elif s.get("derived_from"):
+        out += f" This chart is built from the {s['derived_from'] // 60}-minute chart of the same feed; it has no collector of its own, and that is not a fault."
     elif c == "UNAVAILABLE":
         out += " The collector's own status could not be read, so its health is unknown."
     elif c == "NONE":
-        out += " No collector status is recorded for this feed."
+        out += (" No collector is configured for this feed, and no prices of its own are stored." if s.get("last_candle") is None
+                else " No collector status is recorded for this feed, although prices are stored.")
+    elif collector_failed(c):
+        out += f" The collector is failing: {c.lower().replace('_', ' ')}."
     elif c and c != "ONLINE":
         out += f" The collector reports: {c.lower().replace('_', ' ')}."
     return out
@@ -305,7 +324,7 @@ def _stream_lines(f):
             out.append(f"- {name}: status unavailable right now.")
             continue
         fresh = _ago(f["as_of"], s["last_candle"])
-        mn = market_note(s, f["as_of"])
+        mn = None if s.get("derived_from") else market_note(s, f["as_of"])
         if s["qualified"] >= MIN_BARS:
             ready += 1
             state = f"Enough clean price history ({s['qualified']:,} bars)."
@@ -317,7 +336,7 @@ def _stream_lines(f):
                          "The clean stretch grows only while the feed has no new gaps; the existing gaps cannot be filled.")
             else:
                 state = f"Still building clean history: {s['qualified']:,} of {MIN_BARS:,} bars needed ({pct}%)."
-        note = f" Latest price {fresh}." + {"stalled": " This looks stalled.", "closed": " The market is closed, so no new bars are expected yet.",
+        note = ("" if s.get("derived_from") else f" Latest price {fresh}.") + {"stalled": " This looks stalled.", "closed": " The market is closed, so no new bars are expected yet.",
                                                                       "reopened": " The market has reopened; the first new bar is not overdue yet."}.get(mn, "")
         extra = _defect_text(s)
         out.append(f"- {name}: {state}{note}{extra}")
@@ -398,8 +417,13 @@ def render(f):
             grow.setdefault(name, []).append(f"{tfn} chart: {st_['qualified']:,} of {MIN_BARS:,} clean bars")
         elif st_["qualified"] < MIN_BARS:
             blocked.setdefault(name, []).append(f"{tfn} chart: {st_['qualified']:,} of {MIN_BARS:,} clean bars (grows only while the feed has no new gaps)")
-        if st_.get("collector") == "UNAVAILABLE":
+        c_ = st_.get("collector")
+        if c_ == "UNAVAILABLE":
             broken.append(f"{name} {tfn} chart: the collector's status could not be read")
+        elif collector_failed(c_):
+            broken.append(f"{name} {tfn} chart: the collector is failing ({c_.lower().replace('_', ' ')})")
+        elif c_ == "NONE" and not st_.get("derived_from") and st_.get("last_candle") is None:
+            broken.append(f"{name} {tfn} chart: no collector is configured and no prices are stored")
         if ks.get("PROVIDER_HAS_NO_DATA"):
             blocked.setdefault(name, []).append(f"{tfn} chart: {ks['PROVIDER_HAS_NO_DATA']} gap{'s' if ks['PROVIDER_HAS_NO_DATA'] != 1 else ''} where the feed had no prices")
         if st_.get("collector") == "DATA_REVISION_CONFLICT":

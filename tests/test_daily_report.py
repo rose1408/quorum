@@ -144,6 +144,67 @@ class EmailRedesignTests(unittest.TestCase):
         return {"symbol": "XAUUSD", "provider": "BIQUOTE_AGGREGATE", "tf": tf, "last_candle": _utc(2026, 12, 18, 21, 55), "qualified": q, "bars": q,
                 "verdict": "NOT_QUALIFIED", "reason": "x", "gaps": 3, "unresolved": sum(classes.values()), "classes": classes}
 
+    def step(self, tf, collector, last=True, q=2500):
+        return {"symbol": "STEP_INDEX", "provider": "DERIV_PUBLIC", "tf": tf, "last_candle": _utc(2026, 12, 20, 8, 0) if last else None, "qualified": q, "bars": q,
+                "verdict": "QUALIFIED", "reason": "x", "gaps": 0, "unresolved": 0, "classes": {}, "kinds": {}, "collector": collector}
+
+    def _flag(self, streams):
+        by = {(s["symbol"], s["provider"], s["tf"]): s for s in streams}
+        for x in streams:                                     # same rule as gather(): derived only when its 5-minute chart has a collector of its own
+            base = by.get((x["symbol"], x["provider"], 300))
+            x["derived_from"] = 300 if (x["collector"] == "NONE" and x["last_candle"] is None and x["tf"] > 300 and base is not None
+                                        and base["collector"] not in ("NONE", "UNAVAILABLE")) else None
+        return streams
+
+    def test_derived_m15_is_not_called_a_missing_or_failed_collector_and_has_no_invented_latest_price(self):
+        text = render(self.facts(self._flag([self.step(300, "ONLINE"), self.step(900, "NONE", last=False)])))
+        line = [l for l in text.splitlines() if l.startswith("- Step Index - 15-minute")][0]
+        self.assertIn("built from the 5-minute chart", line)
+        self.assertIn("not a fault", line)
+        self.assertNotIn("Latest price", line)
+        self.assertNotIn("No collector status is recorded", text)
+        self.assertNotIn("no data", line)
+        att = text.split("WHAT NEEDS ATTENTION")[1].split("WHAT YOU NEED TO DO")[0] if "WHAT NEEDS ATTENTION" in text else ""
+        self.assertNotIn("15-minute chart", att)
+        self.assertIn("Nothing today", text)
+
+    def test_the_m5_line_of_the_same_feed_keeps_its_latest_price(self):
+        text = render(self.facts(self._flag([self.step(300, "ONLINE"), self.step(900, "NONE", last=False)])))
+        line = [l for l in text.splitlines() if l.startswith("- Step Index - 5-minute")][0]
+        self.assertIn("Latest price", line)
+
+    def test_unconfigured_collector_with_no_derivable_base_needs_a_look(self):
+        text = render(self.facts(self._flag([self.step(900, "NONE", last=False)])))
+        self.assertIn("No collector is configured for this feed", text)
+        self.assertIn("no collector is configured and no prices are stored", text)
+        self.assertIn("Needs a look", text)
+
+    def test_unreadable_base_status_never_makes_a_derived_claim(self):
+        text = render(self.facts(self._flag([self.step(300, "UNAVAILABLE"), self.step(900, "NONE", last=False)])))
+        self.assertNotIn("built from the 5-minute chart", text)
+        self.assertIn("could not be read", text)
+        self.assertIn("Needs a look", text)
+
+    def test_genuine_collector_failure_is_reported_as_a_failure_not_as_missing(self):
+        for status in ("DERIV_UPGRADE_HTTP_429", "FAILED_HTTP_500", "COLLECTOR_ERROR"):
+            text = render(self.facts(self._flag([self.step(300, status)])))
+            self.assertIn("The collector is failing", text, status)
+            self.assertIn("the collector is failing", text, status)
+            self.assertNotIn("No collector is configured", text, status)
+        stale = render(self.facts(self._flag([self.step(300, "STALE_OR_MARKET_CLOSED_UNVERIFIED")])))
+        self.assertNotIn("The collector is failing", stale)                                   # stale/unverified is a report, judged by the staleness rules
+
+    def test_healthy_collector_adds_no_collector_remark(self):
+        text = render(self.facts(self._flag([self.step(300, "ONLINE")])))
+        for w in ("collector is failing", "No collector is configured", "could not be read", "has no collector of its own"):
+            self.assertNotIn(w, text)
+
+    def test_gather_marks_derived_from_production_shaped_rows(self):
+        d = db()
+        f = gather(d, self.SUN)
+        for s in f["streams"]:
+            self.assertIn("derived_from", s)
+
     def test_each_group_lists_a_market_once_and_weekend_is_not_called_stalled(self):
         text = render(self.facts([self.gold(300, 404, {"PROVIDER_HAS_NO_DATA": 3, "UNEXPLAINED_MISSING": 1}), self.gold(900, 919, {"UNEXPLAINED_MISSING": 2})]))
         att = text.split("WHAT NEEDS ATTENTION")[1].split("WHAT YOU NEED TO DO")[0]
