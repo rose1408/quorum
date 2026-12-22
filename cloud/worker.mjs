@@ -3,7 +3,7 @@ import {ctraderRoute,configured as ctConfigured,withVault,demoSession} from "./c
 import * as V12 from "./research-v12.mjs";
 import * as Accept from "./v12-acceptance.mjs";
 import {evaluateRules} from "./rule-runner.mjs";
-import {evaluateVta,vtaSummary} from "./vta-runner.mjs";
+import {evaluateVta} from "./vta-runner.mjs";
 import {run as runNews} from "./news-core.mjs";
 import {advisoryData,answerQuestion,ADVISORY_PAGE,refreshLive} from "./advisory.mjs";
 import {STRATEGIES,strategyPine} from "./strategies.mjs";
@@ -1738,7 +1738,6 @@ async function dashboardData(db,url){
       db.prepare("SELECT symbol,provider,timeframe_seconds,rule,epoch,side,source,entry,stop,tp1,tp1_share,trail_mult,exit_epoch FROM quorum_rule_signals ORDER BY epoch DESC LIMIT 30").all()]);
     rules={classification:"OBSERVATIONAL_UNQUALIFIED",state:rs.results,signals:sg.results,available:true};
   }catch{rules.available=false;}
-  try{rules.vta=await vtaSummary(db);}catch{rules.vta=null;}  // VTA paper tests: absent until vta-schema.sql is applied
   return {rules,streams:streams.results,workers:workers.results,candles:rows,trials:trials.results,paper:paper.results,events:events.results,registry:registry.results,discoveries:discoveries.results,jobs:jobs.results,provider,v12:{policy:V12.V12_POLICY,review:Accept.reviewEvidence(v12jobs.results,tf),jobs:v12jobs.results.slice(0,6).map(j=>({...j,scores_json:undefined,hypotheses_json:undefined,progress:JSON.parse(j.scores_json).done.length,phase:JSON.parse(j.scores_json).parts.length,decision_json:j.decision_json?JSON.stringify(Object.fromEntries(Object.entries(JSON.parse(j.decision_json)).filter(([k])=>k!=="forwardSnapshot"))):null})),coverage:V12.coverageStats(coverage.results[0],tf,Math.floor(Date.now()/1000)),history:history.results[0]??null,portfolio:Accept.portfolioSummary(book.results),regime:rows.length>=66&&V12.validSample(rows.slice(-66),tf)?V12.features(rows,rows.length-1):null,m15:symbol==="XAUUSD"&&tf===300?V12.confirmedM15(rows,rows.length-1):null,book:book.results.map(x=>({symbol:x.symbol,provider:x.provider,tf:x.timeframe_seconds,state:x.state,riskReserve:.125,open:!!JSON.parse(x.account_json).position,equity:JSON.parse(x.account_json).equity}))},quality:researchQuality(rows,tf),providerComparison:compareProviders(rows,comparison.results,tf),gateway:gateway.results[0]??null,calendar:calendar.results,shadow:shadow.results,statistics:statisticalAudit(evidence.results.flatMap(t=>{try{const r=JSON.parse(t.result_json);return r.adaptive?.netR!==undefined?[r.adaptive.netR]:[]}catch{return[]}}),registry.results.length),leaderboard:v8Leaderboard(evidence.results),crossTimeframe:symbol==="XAUUSD"?compareTimeframes(tf===300?rows:cross.results,tf===900?rows:cross.results):null,analysis:marketAnalysis(rows,tf),asOf:Math.floor(Date.now()/1000),policy:V8,costModel:"V8_HYPOTHETICAL_0.10_ATR_STRESS_0.25_ATR_PLUS_SLIPPAGE",trading_enabled:false};
 }
 

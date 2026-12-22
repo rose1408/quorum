@@ -1120,29 +1120,29 @@ const STRATEGIES=[
    evidence:["gold_zone"],pine:null,demo:["Nothing new to run: your own ZoneBreak bot is the same rule."],caveats:["Costs are assumptions."]},
   // VTA academy (Vanguard/Top Gun Trading Academy) setups, researched in the owner's MTF Scalper on Exness XAUUSDm 2023-2026
   // (0.01 lot, cost >= 0.25 USD per ounce, shorts on the ask). The three WATCH entries run as Quorum paper tests (cloud/vta.mjs).
-  {id:"vta_asia_breakout",market:"XAUUSD",name:"Asia breakout with a $9 stop limit (VTA)",ruleId:null,status:"WATCH",
+  {id:"vta_asia_breakout",market:"XAUUSD",name:"Asia breakout with a $9 stop limit (MTF Scalper research)",ruleId:null,status:"WATCH",
    verdict:"Paper test running. +19.4R over 333 trades in 2023-2026 (PF 1.10, max drawdown 21R), but almost all of it in 2025-26 (+17.8R; 2023-24 +1.6R). Thin edge that depends on the H1 trend filter.",
    rules:{entry:"Asia range = 08:00-15:00 Manila high/low. The first M15 close outside it between 15:00 and 19:00 Manila decides the day; trade it only in the direction of the last closed H1 EMA 50 vs EMA 200.",
      stop:"Middle of the Asia range, but never more than $9 from the entry (0.01 lot).",exit:"Target 1.5x the stop; close at 00:00 Manila (16:00 UTC) if neither is hit.",size:"0.01 lot.",clock:"Signal window 07:00-11:00 UTC."},
    evidence:[],pine:null,
-   demo:["Quorum books this as a paper trade automatically; the Strategy page shows each trade.","In TradingView the owner's PF VTA setups script (Asia breakout, Stop limit 9) draws the same signal on M15."],
+   demo:["Quorum books this as a paper trade automatically; the MTF Scalper research tab shows each trade.","In TradingView the owner's PF setups script (Asia breakout, Stop limit 9) draws the same signal on M15."],
    caveats:["Most of the profit came in 2025-26; earlier years were flat.","A $9 stop is 1.5% of a $600 account: the maximum risk per trade.","Quorum's gold candles are an aggregate feed, not Exness prices."]},
-  {id:"vta_momentum_stall",market:"XAUUSD",name:"Momentum stall (VTA)",ruleId:null,status:"WATCH",
-   verdict:"Paper test running. +42.7R over 139 trades (PF 1.46, max drawdown 9.8R), positive in both halves (2023-24 +21.7R, 2025-26 +20.9R). The strongest VTA result, but only about 0.7 trades a week.",
+  {id:"vta_momentum_stall",market:"XAUUSD",name:"Momentum stall (MTF Scalper research)",ruleId:null,status:"WATCH",
+   verdict:"Paper test running. +42.7R over 139 trades (PF 1.46, max drawdown 9.8R), positive in both halves (2023-24 +21.7R, 2025-26 +20.9R). The strongest of these research results, but only about 0.7 trades a week.",
    rules:{entry:"M5: three strong candles (body at least 0.6 ATR), then 1-3 small candles (body under 0.3 ATR), then a candle the other way that closes beyond the small ones. Trade against the stalled move, only in the H1 EMA 50/200 direction. Not in the London or New York opening half-hour.",
      stop:"0.1 ATR beyond the extreme of the stalled move.",exit:"Target 3x the stop; close after 8 hours.",size:"0.01 lot.",clock:"Any gold trading hour except 07:00-07:30 and 14:30-15:00 UTC."},
-   evidence:[],pine:null,demo:["Quorum books this as a paper trade automatically.","TradingView: PF VTA setups script, setup C, on M5."],
+   evidence:[],pine:null,demo:["Quorum books this as a paper trade automatically; see the MTF Scalper research tab.","TradingView: PF setups script, setup C, on M5."],
    caveats:["Picked from 6 variants: some of the result may be selection.","About one trade every week and a half: judge it only after 15-30 trades."]},
-  {id:"vta_hypershot",market:"XAUUSD",name:"HYP3RSHOT EMA 5/20 at a key level (VTA)",ruleId:null,status:"WATCH",
+  {id:"vta_hypershot",market:"XAUUSD",name:"HYP3RSHOT EMA 5/20 at a key level (MTF Scalper research)",ruleId:null,status:"WATCH",
    verdict:"Paper test running. +28.4R over 345 trades (PF 1.13, max drawdown 22R), mostly in 2025-26 (+26.4R; 2023-24 +2.0R). Borderline.",
    rules:{entry:"M5, 15:00-18:00 and 20:00-00:00 Manila: EMA 5 crosses EMA 20 with price and EMA 20 on the same side of EMA 200, in the H1 trend, at a key level (previous-day or Asia high/low, recent swing) and closing beyond the last 5 candles.",
      stop:"Beyond the last 10 candles' extreme +0.1 ATR (0.5-3 ATR, else 1.5 ATR).",exit:"Target 3x the stop; close after 4 hours.",size:"0.01 lot.",clock:"07:00-10:00 and 12:00-16:00 UTC."},
-   evidence:[],pine:null,demo:["Quorum books this as a paper trade automatically.","TradingView: PF VTA setups script, setup O, on M5."],
+   evidence:[],pine:null,demo:["Quorum books this as a paper trade automatically; see the MTF Scalper research tab.","TradingView: PF setups script, setup O, on M5."],
    caveats:["Picked from 12 variants.","Thin edge: a small cost increase removes it."]},
-  {id:"vta_other_setups",market:"XAUUSD",name:"Other VTA academy setups",ruleId:null,status:"NO_EDGE",
+  {id:"vta_other_setups",market:"XAUUSD",name:"Other MTF Scalper research setups",ruleId:null,status:"NO_EDGE",
    verdict:"Tested on Exness gold 2023-2026 and rejected: Bollinger/RSI/Stochastic reversal (A), SNRC1 base-rally (B), Fibonacci golden zone (D), 14:14 Manila gold box (G), US30 New York open (H), Hyper Striker look-alike (S), Wyckoff spring of the Asia range (K, -21R), inducement sweep + structure shift (P, -73R; no edge even without costs) and the S/R + candle + EMA 9/21 cross checklist (Q, small raw edge that costs remove).",
    rules:{entry:"See the MTF Scalper research notes for each setup.",stop:"Per setup.",exit:"Per setup.",size:"0.01 lot.",clock:"M5 and M15."},
-   evidence:[],pine:null,demo:["Nothing to run: these lost after costs. Their analysis ideas (sessions, levels, confirmation) stay in the VTA playbook."],
+   evidence:[],pine:null,demo:["Nothing to run: these lost after costs. Their analysis ideas (sessions, levels, confirmation) stay in the playbook (docs/MTF_SCALPER_RESEARCH_PLAYBOOK.md)."],
    caveats:["Rejected on one broker's history; a different cost model could change borderline cases."]},
   {id:"step_q",market:"STEP_INDEX",name:"PF STEP Q (your rule)",ruleId:"step_q",status:"NO_EDGE",
    verdict:"Step Index is a synthetic random walk, so by construction no directional rule can be expected to beat its costs. 14 pre-registered ideas found nothing, and your Step Q rule shows no edge either. Quorum does not suggest trading it for profit. It runs your rule live for evidence only.",
@@ -1668,7 +1668,7 @@ return {labRoute};
 const {labRoute}=LabCore;
 // ---- inlined from app.mjs ----
 const AppCore=(()=>{
-// Unified Quorum AI dashboard (preview route /app). No imports: the Worker bundle inlines this file.
+// Unified Quorum AI dashboard (preview route /app). Its only import (vta-runner.mjs) is stripped by the bundler, which defines it at module scope.
 // Read-only. Every figure comes from stored production data or an existing endpoint; nothing here places an order,
 // and no credential, token, OAuth code or internal account identifier is ever read or returned.
 
@@ -1752,10 +1752,14 @@ const CSP="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inl
 const MEMO={v:null,at:0};
 async function appRoute(request,env,ctx,{authorizeOwner,budget=async()=>null,now=()=>Math.floor(Date.now()/1000)}){
   const path=new URL(request.url).pathname;
-  if(path!=="/app"&&path!=="/app/"&&path!=="/api/app/summary")return null;
+  if(path!=="/app"&&path!=="/app/"&&path!=="/api/app/summary"&&path!=="/api/app/mtf")return null;
   if(request.method!=="GET")return new Response("Method not allowed",{status:405});
   if(!await authorizeOwner(request,env,ctx)){
-    return path==="/api/app/summary"?Response.json({error:"OWNER_AUTH_REQUIRED"},{status:403,headers:HEAD}):new Response("Forbidden",{status:403,headers:HEAD});
+    return path.startsWith("/api/")?Response.json({error:"OWNER_AUTH_REQUIRED"},{status:403,headers:HEAD}):new Response("Forbidden",{status:403,headers:HEAD});
+  }
+  if(path==="/api/app/mtf"){   // MTF Scalper research paper tests: two small reads, only when that tab is open
+    try{return Response.json({asOf:now(),tests:await vtaSummary(env.RESEARCH_DB),trading_enabled:false},{headers:HEAD});}
+    catch{return Response.json({error:"MTF_RESEARCH_UNAVAILABLE"},{status:503,headers:HEAD});}
   }
   if(path!=="/api/app/summary")return new Response(APP_PAGE,{headers:{...HEAD,"Content-Type":"text/html; charset=utf-8","Content-Security-Policy":CSP}});
   const t=now();
@@ -1767,7 +1771,7 @@ async function appRoute(request,env,ctx,{authorizeOwner,budget=async()=>null,now
 
 // ---- page script (a real function so it can be tested, then serialised into the page) --------------------------------------
 function appMain(){
-  const TABS=[["overview","Overview"],["markets","Markets"],["discovery","Discovery"],["lab","Strategy Lab"],["reports","Reports"],["system","System"]];
+  const TABS=[["overview","Overview"],["markets","Markets"],["discovery","Discovery"],["lab","Strategy Lab"],["mtf","MTF Scalper research"],["reports","Reports"],["system","System"]];
   const MANILA={timeZone:"Asia/Manila",month:"short",day:"numeric",hour:"2-digit",minute:"2-digit",hour12:false};
   const STALE_AFTER=300;
   const PROVIDERS={BIQUOTE_AGGREGATE:"Biquote (aggregated)",DERIV_PUBLIC:"Deriv public feed",DERIV_CTRADER_DEMO:"Deriv cTrader demo (native)",CTRADER_DERIV_DEMO_NATIVE:"cTrader desktop export (native snapshot)"};
@@ -1981,14 +1985,6 @@ function appMain(){
     if(!ru.available){out.append(note("Real-rule tables are not installed.","warn"));return;}
     out.append(note("Observational signals only. They come from fixed rules whatever the data quality; they are not data-qualified, not paper tests, and cannot become a champion. A signal is not evidence of profitability.","warn"));
     out.append(details("Rule state",(ru.state||[]).length?table(["Stream","Rule","Bars","Gaps","Status","Last candle","Last signal"],ru.state.map(x=>[clean(x.symbol)+" M"+x.timeframe_seconds/60+" · "+prov(x.provider),clean(x.rule),String(x.bars),String(x.gap_count),clean(x.status),when(x.last_epoch),when(x.last_signal_epoch)])):note("Not evaluated yet."),true));
-    if(Array.isArray(ru.vta)){
-      const usd=v=>(v>=0?"+$":"-$")+fmt(Math.abs(v)),tot=x=>x.trades?String(x.trades)+" · "+x.wins+" wins · "+(x.netR>=0?"+":"")+fmt(x.netR)+"R · "+usd(x.netUsd):"none yet";
-      out.append(details("VTA paper tests · XAUUSD (from the MTF Scalper research)",el("div",null,
-        note("Paper only: entries at the signal candle's close, stop before target, $0.25 cost, 0.01 lot ($1 per $1). Compare with the backtest line; judge after 15-30 trades.","muted"),
-        table(["Test","Within $9 cap","All trades","Open trade","Backtest"],ru.vta.map(x=>[x.label+" M"+x.timeframe/60,tot(x.withinCap),tot(x.all),
-          x.open?(x.open.side>0?"Buy ":"Sell ")+fmt(x.open.entry)+" · SL "+fmt(x.open.stop)+" · TP "+fmt(x.open.target)+" · $"+fmt(x.open.risk_usd):"—",x.backtest])),
-        ru.vta.some(x=>x.recent.length)?table(["Test","Entry","Side","Exit","Result"],ru.vta.flatMap(x=>x.recent.map(t=>[x.label,when(t.entry_epoch),t.side>0?"Buy":"Sell",clean(t.status)+" · "+when(t.exit_epoch),(t.r>=0?"+":"")+fmt(t.r)+"R · "+usd(t.pnl_usd)+(t.fits_cap?"":" (over cap)")]))):note("No closed paper trade yet.")),true));
-    }
     out.append(details("Recent signals",(ru.signals||[]).length?table(["Candle","Stream","Side","Rule","Entry","Stop","First target","Timed exit"],ru.signals.map(x=>[when(x.epoch),clean(x.symbol)+" M"+x.timeframe_seconds/60,x.side>0?"Buy":"Sell",clean(x.rule),fmt(x.entry),fmt(x.stop),x.tp1>0?fmt(x.tp1):"—",x.exit_epoch?when(x.exit_epoch):"—"])):note("No signal recorded yet.")));
   }
 
@@ -2180,6 +2176,30 @@ function appMain(){
     catch(e){box.replaceChildren(unavailable("Strategy history"));}
   }
 
+  // MTF Scalper research: paper tests ported from the owner's MTF Scalper study (cloud/vta.mjs). Paper only.
+  async function renderMtf(root){
+    root.append(loading());
+    await get("mtf","/api/app/mtf");
+    root.replaceChildren();
+    const M=S.mtf;
+    if(!M||!Array.isArray(M.tests)){root.append(unavailable("MTF Scalper research"));if(S.err.mtf)root.append(note(S.err.mtf,"warn"));return;}
+    const fr=freshness(["mtf"]);if(fr)root.append(fr);
+    const money=v=>Number.isFinite(v)?(v>=0?"+$":"-$")+Math.abs(v).toFixed(2):"—",rr=v=>Number.isFinite(v)?(v>=0?"+":"")+v.toFixed(2)+"R":"—";
+    const tot=x=>x&&x.trades?x.trades+" trades · "+x.wins+" wins · "+rr(x.netR)+" · "+money(x.netUsd):"None yet";
+    const STATE={EVALUATED:["Running","green"],OUT_OF_WINDOW:["Waiting for its window","grey"],WARMING_UP:["Warming up","amber"]};
+    root.append(card("About these tests",el("div",null,
+      note("Gold (XAUUSD) paper tests from your MTF Scalper research, run online by Quorum on its own gold candles. Entry at the signal candle's close, stop checked before target, $0.25 cost per trade, 0.01 lot ($1 per $1 move). No orders are ever placed.","muted"),
+      note("Judge each test only after 15 to 30 closed trades, and compare it with its backtest line. Do not change the rules while a test is running.","muted")),"span2","live"));
+    for(const x of M.tests){
+      const st=x.status&&STATE[x.status.status]||["Not evaluated yet","grey"],o=x.open;
+      root.append(card(x.label+" · M"+x.timeframe/60,el("div",null,
+        kv([["Status",badge(st[0],st[1])],["Last candle checked",x.status?when(x.status.last):"—"],["Last signal",x.status&&x.status.lastSignal?when(x.status.lastSignal):"None yet"],
+          ["Within your $9 risk cap",tot(x.withinCap)],["All trades",tot(x.all)],
+          ["Open paper trade",o?(o.side>0?"BUY ":"SELL ")+o.entry.toFixed(2)+" · SL "+o.stop.toFixed(2)+" · TP "+o.target.toFixed(2)+" · risk $"+o.risk_usd.toFixed(2)+" · since "+when(o.entry_epoch):"None"]]),
+        (x.recent||[]).length?table(["Entry","Side","Exit","Result"],x.recent.map(t=>[when(t.entry_epoch),t.side>0?"Buy":"Sell",clean(t.status)+" · "+when(t.exit_epoch),rr(t.r)+" · "+money(t.pnl_usd)+(t.fits_cap?"":" (over cap)")])):note("No closed paper trade yet."),
+        note("Backtest: "+x.backtest,"muted")),"","live"));
+    }
+  }
   async function renderReports(root){
     root.append(loading());
     await Promise.all([get("sum","/api/app/summary"),get("lab","/api/lab/overview"),get("daily","/api/lab/report/daily"),get("files","/api/lab/files")]);
@@ -2247,7 +2267,7 @@ function appMain(){
   // ---- router: #/tab/sub, deep links, back/forward, refresh persistence --------------------------------------------------------
   function parseHash(){const p=location.hash.replace(/^#\/?/,"").split("/").filter(Boolean);const t=TABS.some(x=>x[0]===p[0])?p[0]:"overview";return [t,p[1]?decodeURIComponent(p[1]):null];}
   function setRoute(tab,sub,silent){const h="#/"+tab+(sub?"/"+encodeURIComponent(sub):"");if(location.hash!==h){if(silent)history.replaceState(null,"",h);else location.hash=h;}}
-  const RENDER={overview:renderOverview,markets:renderMarkets,discovery:renderDiscovery,lab:renderLab,reports:renderReports,system:renderSystem};
+  const RENDER={overview:renderOverview,markets:renderMarkets,discovery:renderDiscovery,lab:renderLab,mtf:renderMtf,reports:renderReports,system:renderSystem};
   let seq=0,lastTab=null;
   async function route(){
     const [tab,sub]=parseHash();const switched=lastTab!==null&&lastTab!==tab,keepY=!switched&&lastTab!==null?window.scrollY:null;lastTab=tab;S.tab=tab;S.sub=sub;const my=++seq;
@@ -4379,7 +4399,6 @@ async function dashboardData(db,url){
       db.prepare("SELECT symbol,provider,timeframe_seconds,rule,epoch,side,source,entry,stop,tp1,tp1_share,trail_mult,exit_epoch FROM quorum_rule_signals ORDER BY epoch DESC LIMIT 30").all()]);
     rules={classification:"OBSERVATIONAL_UNQUALIFIED",state:rs.results,signals:sg.results,available:true};
   }catch{rules.available=false;}
-  try{rules.vta=await vtaSummary(db);}catch{rules.vta=null;}  // VTA paper tests: absent until vta-schema.sql is applied
   return {rules,streams:streams.results,workers:workers.results,candles:rows,trials:trials.results,paper:paper.results,events:events.results,registry:registry.results,discoveries:discoveries.results,jobs:jobs.results,provider,v12:{policy:V12.V12_POLICY,review:Accept.reviewEvidence(v12jobs.results,tf),jobs:v12jobs.results.slice(0,6).map(j=>({...j,scores_json:undefined,hypotheses_json:undefined,progress:JSON.parse(j.scores_json).done.length,phase:JSON.parse(j.scores_json).parts.length,decision_json:j.decision_json?JSON.stringify(Object.fromEntries(Object.entries(JSON.parse(j.decision_json)).filter(([k])=>k!=="forwardSnapshot"))):null})),coverage:V12.coverageStats(coverage.results[0],tf,Math.floor(Date.now()/1000)),history:history.results[0]??null,portfolio:Accept.portfolioSummary(book.results),regime:rows.length>=66&&V12.validSample(rows.slice(-66),tf)?V12.features(rows,rows.length-1):null,m15:symbol==="XAUUSD"&&tf===300?V12.confirmedM15(rows,rows.length-1):null,book:book.results.map(x=>({symbol:x.symbol,provider:x.provider,tf:x.timeframe_seconds,state:x.state,riskReserve:.125,open:!!JSON.parse(x.account_json).position,equity:JSON.parse(x.account_json).equity}))},quality:researchQuality(rows,tf),providerComparison:compareProviders(rows,comparison.results,tf),gateway:gateway.results[0]??null,calendar:calendar.results,shadow:shadow.results,statistics:statisticalAudit(evidence.results.flatMap(t=>{try{const r=JSON.parse(t.result_json);return r.adaptive?.netR!==undefined?[r.adaptive.netR]:[]}catch{return[]}}),registry.results.length),leaderboard:v8Leaderboard(evidence.results),crossTimeframe:symbol==="XAUUSD"?compareTimeframes(tf===300?rows:cross.results,tf===900?rows:cross.results):null,analysis:marketAnalysis(rows,tf),asOf:Math.floor(Date.now()/1000),policy:V8,costModel:"V8_HYPOTHETICAL_0.10_ATR_STRESS_0.25_ATR_PLUS_SLIPPAGE",trading_enabled:false};
 }
 

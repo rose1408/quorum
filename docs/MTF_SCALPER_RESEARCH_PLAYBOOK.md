@@ -1,4 +1,4 @@
-# VTA analysis playbook for Quorum
+# MTF Scalper research playbook for Quorum
 
 Source: every lesson of the Vanguard / Top Gun Trading Academy classroom (Beginner 22, Intermediate 12, Advanced 18,
 Masterclass 24), read from slides, storyboard frames and caption tracks (Dec 2026), and tested in the owner's MTF Scalper

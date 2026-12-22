@@ -1,6 +1,7 @@
-// Unified Quorum AI dashboard (preview route /app). No imports: the Worker bundle inlines this file.
+// Unified Quorum AI dashboard (preview route /app). Its only import (vta-runner.mjs) is stripped by the bundler, which defines it at module scope.
 // Read-only. Every figure comes from stored production data or an existing endpoint; nothing here places an order,
 // and no credential, token, OAuth code or internal account identifier is ever read or returned.
+import {vtaSummary} from "./vta-runner.mjs";
 
 // Plain-language explanations for diagnostic codes. The original code is always kept next to the explanation.
 export const REASONS={
@@ -82,10 +83,14 @@ const CSP="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inl
 const MEMO={v:null,at:0};
 export async function appRoute(request,env,ctx,{authorizeOwner,budget=async()=>null,now=()=>Math.floor(Date.now()/1000)}){
   const path=new URL(request.url).pathname;
-  if(path!=="/app"&&path!=="/app/"&&path!=="/api/app/summary")return null;
+  if(path!=="/app"&&path!=="/app/"&&path!=="/api/app/summary"&&path!=="/api/app/mtf")return null;
   if(request.method!=="GET")return new Response("Method not allowed",{status:405});
   if(!await authorizeOwner(request,env,ctx)){
-    return path==="/api/app/summary"?Response.json({error:"OWNER_AUTH_REQUIRED"},{status:403,headers:HEAD}):new Response("Forbidden",{status:403,headers:HEAD});
+    return path.startsWith("/api/")?Response.json({error:"OWNER_AUTH_REQUIRED"},{status:403,headers:HEAD}):new Response("Forbidden",{status:403,headers:HEAD});
+  }
+  if(path==="/api/app/mtf"){   // MTF Scalper research paper tests: two small reads, only when that tab is open
+    try{return Response.json({asOf:now(),tests:await vtaSummary(env.RESEARCH_DB),trading_enabled:false},{headers:HEAD});}
+    catch{return Response.json({error:"MTF_RESEARCH_UNAVAILABLE"},{status:503,headers:HEAD});}
   }
   if(path!=="/api/app/summary")return new Response(APP_PAGE,{headers:{...HEAD,"Content-Type":"text/html; charset=utf-8","Content-Security-Policy":CSP}});
   const t=now();
@@ -97,7 +102,7 @@ export async function appRoute(request,env,ctx,{authorizeOwner,budget=async()=>n
 
 // ---- page script (a real function so it can be tested, then serialised into the page) --------------------------------------
 function appMain(){
-  const TABS=[["overview","Overview"],["markets","Markets"],["discovery","Discovery"],["lab","Strategy Lab"],["reports","Reports"],["system","System"]];
+  const TABS=[["overview","Overview"],["markets","Markets"],["discovery","Discovery"],["lab","Strategy Lab"],["mtf","MTF Scalper research"],["reports","Reports"],["system","System"]];
   const MANILA={timeZone:"Asia/Manila",month:"short",day:"numeric",hour:"2-digit",minute:"2-digit",hour12:false};
   const STALE_AFTER=300;
   const PROVIDERS={BIQUOTE_AGGREGATE:"Biquote (aggregated)",DERIV_PUBLIC:"Deriv public feed",DERIV_CTRADER_DEMO:"Deriv cTrader demo (native)",CTRADER_DERIV_DEMO_NATIVE:"cTrader desktop export (native snapshot)"};
@@ -311,14 +316,6 @@ function appMain(){
     if(!ru.available){out.append(note("Real-rule tables are not installed.","warn"));return;}
     out.append(note("Observational signals only. They come from fixed rules whatever the data quality; they are not data-qualified, not paper tests, and cannot become a champion. A signal is not evidence of profitability.","warn"));
     out.append(details("Rule state",(ru.state||[]).length?table(["Stream","Rule","Bars","Gaps","Status","Last candle","Last signal"],ru.state.map(x=>[clean(x.symbol)+" M"+x.timeframe_seconds/60+" · "+prov(x.provider),clean(x.rule),String(x.bars),String(x.gap_count),clean(x.status),when(x.last_epoch),when(x.last_signal_epoch)])):note("Not evaluated yet."),true));
-    if(Array.isArray(ru.vta)){
-      const usd=v=>(v>=0?"+$":"-$")+fmt(Math.abs(v)),tot=x=>x.trades?String(x.trades)+" · "+x.wins+" wins · "+(x.netR>=0?"+":"")+fmt(x.netR)+"R · "+usd(x.netUsd):"none yet";
-      out.append(details("VTA paper tests · XAUUSD (from the MTF Scalper research)",el("div",null,
-        note("Paper only: entries at the signal candle's close, stop before target, $0.25 cost, 0.01 lot ($1 per $1). Compare with the backtest line; judge after 15-30 trades.","muted"),
-        table(["Test","Within $9 cap","All trades","Open trade","Backtest"],ru.vta.map(x=>[x.label+" M"+x.timeframe/60,tot(x.withinCap),tot(x.all),
-          x.open?(x.open.side>0?"Buy ":"Sell ")+fmt(x.open.entry)+" · SL "+fmt(x.open.stop)+" · TP "+fmt(x.open.target)+" · $"+fmt(x.open.risk_usd):"—",x.backtest])),
-        ru.vta.some(x=>x.recent.length)?table(["Test","Entry","Side","Exit","Result"],ru.vta.flatMap(x=>x.recent.map(t=>[x.label,when(t.entry_epoch),t.side>0?"Buy":"Sell",clean(t.status)+" · "+when(t.exit_epoch),(t.r>=0?"+":"")+fmt(t.r)+"R · "+usd(t.pnl_usd)+(t.fits_cap?"":" (over cap)")]))):note("No closed paper trade yet.")),true));
-    }
     out.append(details("Recent signals",(ru.signals||[]).length?table(["Candle","Stream","Side","Rule","Entry","Stop","First target","Timed exit"],ru.signals.map(x=>[when(x.epoch),clean(x.symbol)+" M"+x.timeframe_seconds/60,x.side>0?"Buy":"Sell",clean(x.rule),fmt(x.entry),fmt(x.stop),x.tp1>0?fmt(x.tp1):"—",x.exit_epoch?when(x.exit_epoch):"—"])):note("No signal recorded yet.")));
   }
 
@@ -510,6 +507,30 @@ function appMain(){
     catch(e){box.replaceChildren(unavailable("Strategy history"));}
   }
 
+  // MTF Scalper research: paper tests ported from the owner's MTF Scalper study (cloud/vta.mjs). Paper only.
+  async function renderMtf(root){
+    root.append(loading());
+    await get("mtf","/api/app/mtf");
+    root.replaceChildren();
+    const M=S.mtf;
+    if(!M||!Array.isArray(M.tests)){root.append(unavailable("MTF Scalper research"));if(S.err.mtf)root.append(note(S.err.mtf,"warn"));return;}
+    const fr=freshness(["mtf"]);if(fr)root.append(fr);
+    const money=v=>Number.isFinite(v)?(v>=0?"+$":"-$")+Math.abs(v).toFixed(2):"—",rr=v=>Number.isFinite(v)?(v>=0?"+":"")+v.toFixed(2)+"R":"—";
+    const tot=x=>x&&x.trades?x.trades+" trades · "+x.wins+" wins · "+rr(x.netR)+" · "+money(x.netUsd):"None yet";
+    const STATE={EVALUATED:["Running","green"],OUT_OF_WINDOW:["Waiting for its window","grey"],WARMING_UP:["Warming up","amber"]};
+    root.append(card("About these tests",el("div",null,
+      note("Gold (XAUUSD) paper tests from your MTF Scalper research, run online by Quorum on its own gold candles. Entry at the signal candle's close, stop checked before target, $0.25 cost per trade, 0.01 lot ($1 per $1 move). No orders are ever placed.","muted"),
+      note("Judge each test only after 15 to 30 closed trades, and compare it with its backtest line. Do not change the rules while a test is running.","muted")),"span2","live"));
+    for(const x of M.tests){
+      const st=x.status&&STATE[x.status.status]||["Not evaluated yet","grey"],o=x.open;
+      root.append(card(x.label+" · M"+x.timeframe/60,el("div",null,
+        kv([["Status",badge(st[0],st[1])],["Last candle checked",x.status?when(x.status.last):"—"],["Last signal",x.status&&x.status.lastSignal?when(x.status.lastSignal):"None yet"],
+          ["Within your $9 risk cap",tot(x.withinCap)],["All trades",tot(x.all)],
+          ["Open paper trade",o?(o.side>0?"BUY ":"SELL ")+o.entry.toFixed(2)+" · SL "+o.stop.toFixed(2)+" · TP "+o.target.toFixed(2)+" · risk $"+o.risk_usd.toFixed(2)+" · since "+when(o.entry_epoch):"None"]]),
+        (x.recent||[]).length?table(["Entry","Side","Exit","Result"],x.recent.map(t=>[when(t.entry_epoch),t.side>0?"Buy":"Sell",clean(t.status)+" · "+when(t.exit_epoch),rr(t.r)+" · "+money(t.pnl_usd)+(t.fits_cap?"":" (over cap)")])):note("No closed paper trade yet."),
+        note("Backtest: "+x.backtest,"muted")),"","live"));
+    }
+  }
   async function renderReports(root){
     root.append(loading());
     await Promise.all([get("sum","/api/app/summary"),get("lab","/api/lab/overview"),get("daily","/api/lab/report/daily"),get("files","/api/lab/files")]);
@@ -577,7 +598,7 @@ function appMain(){
   // ---- router: #/tab/sub, deep links, back/forward, refresh persistence --------------------------------------------------------
   function parseHash(){const p=location.hash.replace(/^#\/?/,"").split("/").filter(Boolean);const t=TABS.some(x=>x[0]===p[0])?p[0]:"overview";return [t,p[1]?decodeURIComponent(p[1]):null];}
   function setRoute(tab,sub,silent){const h="#/"+tab+(sub?"/"+encodeURIComponent(sub):"");if(location.hash!==h){if(silent)history.replaceState(null,"",h);else location.hash=h;}}
-  const RENDER={overview:renderOverview,markets:renderMarkets,discovery:renderDiscovery,lab:renderLab,reports:renderReports,system:renderSystem};
+  const RENDER={overview:renderOverview,markets:renderMarkets,discovery:renderDiscovery,lab:renderLab,mtf:renderMtf,reports:renderReports,system:renderSystem};
   let seq=0,lastTab=null;
   async function route(){
     const [tab,sub]=parseHash();const switched=lastTab!==null&&lastTab!==tab,keepY=!switched&&lastTab!==null?window.scrollY:null;lastTab=tab;S.tab=tab;S.sub=sub;const my=++seq;
