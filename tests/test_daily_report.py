@@ -2,7 +2,7 @@ import json, unittest
 from quorum.d1 import SqliteD1
 from quorum import lab_outbox
 from quorum.lab_runner import Runner, shared_schema
-from quorum.daily_report import is_stale, market_note, gather, render, blockers, enqueue_if_due, report_day, KIND
+from quorum.daily_report import is_stale, market_note, gather, render, blockers, enqueue_if_due, report_day, KIND, valid_aggregation_evidence
 from quorum.notify_email import compose, deliver, config
 
 T = 1_800_000_000 - (1_800_000_000 % 86400) + 3600     # 01:00 UTC = 09:00 PHT
@@ -143,6 +143,132 @@ class EmailRedesignTests(unittest.TestCase):
     def gold(self, tf, q, classes):
         return {"symbol": "XAUUSD", "provider": "BIQUOTE_AGGREGATE", "tf": tf, "last_candle": _utc(2026, 12, 18, 21, 55), "qualified": q, "bars": q,
                 "verdict": "NOT_QUALIFIED", "reason": "x", "gaps": 3, "unresolved": sum(classes.values()), "classes": classes}
+
+    EVID = {"method": "M5_TO_M15_ALL_CONSTITUENTS_REQUIRED", "source_bars": 9000, "incomplete_buckets": 0, "digest": "d", "interpolated": 0}
+
+    def step(self, tf, collector, last=True, q=2500, evidence=None, qualified_ok=True):
+        return {"symbol": "STEP_INDEX", "provider": "DERIV_PUBLIC", "tf": tf, "last_candle": _utc(2026, 12, 20, 8, 0) if last else None, "qualified": q, "bars": q,
+                "verdict": "QUALIFIED" if qualified_ok else "NOT_QUALIFIED", "reason": "x", "gaps": 0, "unresolved": 0, "classes": {}, "kinds": {}, "collector": collector,
+                "agg_evidence": evidence}
+
+    def _flag(self, streams):
+        """The same rule as gather(): derived only from verified aggregation evidence recorded in the chart's own quality report."""
+        by = {(s["symbol"], s["provider"], s["tf"]): s for s in streams}
+        for x in streams:
+            ev = x.get("agg_evidence") if isinstance(x.get("agg_evidence"), dict) else None
+            ok = bool(valid_aggregation_evidence(ev, 300, x["tf"]) and x["collector"] == "NONE" and x["last_candle"] is None and x["tf"] > 300)
+            base = by.get((x["symbol"], x["provider"], 300))
+            x["derived_from"] = 300 if ok else None
+            x["stale_ref"] = base["last_candle"] if ok and base is not None else None
+        return streams
+
+    def test_verified_aggregation_evidence_allows_the_derived_wording_and_no_invented_latest_price(self):
+        text = render(self.facts(self._flag([self.step(300, "ONLINE"), self.step(900, "NONE", last=False, evidence=self.EVID)])))
+        line = [l for l in text.splitlines() if l.startswith("- Step Index - 15-minute")][0]
+        self.assertIn("built it from the 5-minute chart", line)
+        self.assertIn("verified, nothing interpolated", line)
+        self.assertNotIn("Latest price", line)
+        self.assertNotIn("No collector status is recorded", text)
+        att = text.split("WHAT NEEDS ATTENTION")[1].split("WHAT YOU NEED TO DO")[0]
+        self.assertNotIn("15-minute chart", att)
+
+    def test_an_m5_collector_alone_is_not_evidence_that_m15_exists(self):
+        text = render(self.facts(self._flag([self.step(300, "ONLINE"), self.step(900, "NONE", last=False, evidence=None)])))
+        line = [l for l in text.splitlines() if l.startswith("- Step Index - 15-minute")][0]
+        self.assertNotIn("built it from", line)
+        self.assertIn("No independent collector and no stored candles exist for this chart", line)
+        self.assertIn("no verified aggregation from another chart is on record", line)
+        att = text.split("WHAT NEEDS ATTENTION")[1].split("WHAT YOU NEED TO DO")[0]
+        self.assertIn("no independent collector, no stored candles and no verified aggregation", att)
+
+    def test_interpolated_or_methodless_evidence_is_rejected(self):
+        for ev in (dict(self.EVID, interpolated=True), dict(self.EVID, method=""), {}, "garbage"):
+            streams = self._flag([self.step(300, "ONLINE"), self.step(900, "NONE", last=False, evidence=ev)])
+            self.assertIsNone(streams[1]["derived_from"], ev)
+
+    def test_evidence_must_be_exact_explicit_and_for_this_source_and_target(self):
+        good = dict(self.EVID)
+        self.assertTrue(valid_aggregation_evidence(good, 300, 900))
+        bad = [dict(good, method="M5_TO_M30_ALL_CONSTITUENTS_REQUIRED"), dict(good, method="M1_TO_M15_ALL_CONSTITUENTS_REQUIRED"), dict(good, method="m5-aggregate"),
+               dict(good, method="M5_TO_M15_ALL_CONSTITUENTS_REQUIRED "), dict(good, method=None), {k: v for k, v in good.items() if k != "method"},
+               {k: v for k, v in good.items() if k != "interpolated"}, dict(good, interpolated=None), dict(good, interpolated=False), dict(good, interpolated=True),
+               dict(good, interpolated=0.0), dict(good, interpolated="0"), dict(good, interpolated=3), dict(good, interpolated=-1), [], "x", None, 0]
+        for ev in bad:
+            self.assertFalse(valid_aggregation_evidence(ev, 300, 900), ev)
+        self.assertFalse(valid_aggregation_evidence(good, 300, 300))        # not a longer chart
+        self.assertFalse(valid_aggregation_evidence(good, 300, 600))        # evidence is for M15, not M10
+        self.assertFalse(valid_aggregation_evidence(good, 900, 300))
+        self.assertFalse(valid_aggregation_evidence(good, 300, 1000))       # not a whole multiple
+        self.assertFalse(valid_aggregation_evidence(good, 300, True))
+        self.assertTrue(valid_aggregation_evidence({"method": "M5_TO_M60_ALL_CONSTITUENTS_REQUIRED", "interpolated": 0}, 300, 3600))
+
+    def test_malformed_evidence_never_produces_the_derived_wording(self):
+        for ev in (dict(self.EVID, interpolated=False), dict(self.EVID, interpolated=None), dict(self.EVID, method="M5_TO_M30_ALL_CONSTITUENTS_REQUIRED"), "x"):
+            text = render(self.facts(self._flag([self.step(300, "ONLINE"), self.step(900, "NONE", last=False, evidence=ev)])))
+            line = [l for l in text.splitlines() if l.startswith("- Step Index - 15-minute")][0]
+            self.assertNotIn("built it from", line)
+            self.assertIn("no verified aggregation from another chart is on record", line)
+
+    def test_derived_chart_does_not_hide_a_stalled_base_or_a_failed_qualification(self):
+        base = self.step(300, "ONLINE")
+        base["last_candle"] = _utc(2026, 12, 16, 10, 0)                                    # 4 days old on Sunday 20 Dec: a weekday outage
+        drv = self.step(900, "NONE", last=False, q=400, evidence=self.EVID, qualified_ok=False)
+        text = render(self.facts(self._flag([base, drv])))
+        line = [l for l in text.splitlines() if l.startswith("- Step Index - 15-minute")][0]
+        self.assertIn("Still building clean history: 400 of 1,000", line)                  # a genuine qualification shortfall is still shown
+        self.assertIn("source chart looks stalled", line)
+        self.assertIn("price updates look stalled", text.split("WHAT NEEDS ATTENTION")[1])
+
+    def test_gather_reads_aggregation_evidence_from_the_stored_quality_report(self):
+        d = db()
+        from quorum.lab_runner import STRATEGY_SCHEMA
+        for ddl in STRATEGY_SCHEMA:
+            d.query(ddl)
+        rep = {"bars": 2486, "qualified_bars": 2486, "verdict": "QUALIFIED", "reason": "ALL_GAPS_EXPLAINED", "gap_total": 0, "unresolved_total": 0, "classes": {},
+               "derived_from": dict(self.EVID)}
+        d.query("INSERT INTO lab_quality_reports(dataset_key,bucket,report_json,created_at) VALUES (?,?,?,?)", ["STEP_INDEX:DERIV_PUBLIC:900", 1, json.dumps(rep), 1])
+        d.query("CREATE TABLE IF NOT EXISTS quorum_collectors(symbol TEXT,provider TEXT,timeframe_seconds INTEGER,last_candle_epoch INTEGER,last_success_at INTEGER,"
+                "last_attempt_at INTEGER,status TEXT,failure_count INTEGER)")
+        d.query("INSERT INTO quorum_collectors(symbol,provider,timeframe_seconds,last_candle_epoch,last_success_at,last_attempt_at,status,failure_count) "
+                "VALUES ('STEP_INDEX','DERIV_PUBLIC',300,1,1,1,'ONLINE',0)")
+        f = gather(d, self.SUN)
+        m15 = [s for s in f["streams"] if (s["symbol"], s["provider"], s["tf"]) == ("STEP_INDEX", "DERIV_PUBLIC", 900)][0]
+        self.assertEqual(m15["agg_evidence"]["method"], "M5_TO_M15_ALL_CONSTITUENTS_REQUIRED")
+        self.assertEqual((m15["collector"], m15["last_candle"], m15["derived_from"]), ("NONE", None, 300))
+        m5 = [s for s in f["streams"] if (s["symbol"], s["provider"], s["tf"]) == ("STEP_INDEX", "DERIV_PUBLIC", 300)][0]
+        self.assertIsNone(m5["derived_from"])
+
+    def test_unconfigured_collector_with_no_derivable_base_needs_a_look(self):
+        text = render(self.facts(self._flag([self.step(900, "NONE", last=False)])))
+        self.assertIn("No independent collector and no stored candles exist for this chart", text)
+        self.assertIn("no independent collector, no stored candles and no verified aggregation", text)
+        self.assertIn("Needs a look", text)
+
+    def test_unreadable_base_status_never_makes_a_derived_claim(self):
+        text = render(self.facts(self._flag([self.step(300, "UNAVAILABLE"), self.step(900, "NONE", last=False)])))
+        self.assertNotIn("built it from", text)
+        self.assertIn("could not be read", text)
+        self.assertIn("Needs a look", text)
+
+    def test_genuine_collector_failure_is_reported_as_a_failure_not_as_missing(self):
+        for status in ("DERIV_UPGRADE_HTTP_429", "FAILED_HTTP_500", "COLLECTOR_ERROR"):
+            text = render(self.facts(self._flag([self.step(300, status)])))
+            self.assertIn("The collector is failing", text, status)
+            self.assertIn("the collector is failing", text, status)
+            self.assertNotIn("No independent collector", text, status)
+        stale = render(self.facts(self._flag([self.step(300, "STALE_OR_MARKET_CLOSED_UNVERIFIED")])))
+        self.assertNotIn("The collector is failing", stale)                                   # stale/unverified is a report, judged by the staleness rules
+
+    def test_healthy_collector_adds_no_collector_remark(self):
+        text = render(self.facts(self._flag([self.step(300, "ONLINE")])))
+        for w in ("collector is failing", "No collector is configured", "could not be read", "built it from"):
+            self.assertNotIn(w, text)
+
+    def test_gather_marks_derived_from_production_shaped_rows(self):
+        d = db()
+        f = gather(d, self.SUN)
+        for s in f["streams"]:
+            self.assertIn("derived_from", s)
 
     def test_each_group_lists_a_market_once_and_weekend_is_not_called_stalled(self):
         text = render(self.facts([self.gold(300, 404, {"PROVIDER_HAS_NO_DATA": 3, "UNEXPLAINED_MISSING": 1}), self.gold(900, 919, {"UNEXPLAINED_MISSING": 2})]))
