@@ -54,7 +54,7 @@ function pageMain(){
     const s=el("section",undefined,"panel");s.append(el("h2","Has Quorum researched a strategy for this pair?"));
     const t=el("table"),hd=el("tr");["Pair","Strategies researched","Result","Ready to test on a demo?",""].forEach(h=>hd.append(el("th",h)));t.append(hd);
     DATA.markets.forEach(m=>{const r=el("tr");
-      const res=m.candidates?m.candidates+" candidate"+(m.candidates>1?"s":"")+(m.watch?", "+m.watch+" to watch":"")+", "+m.noEdge+" with no edge":m.watch?"No proven edge. "+m.watch+" idea to watch, "+m.noEdge+" with no edge":m.researched?"None found: all "+m.noEdge+" tested show no edge":"Nothing researched yet";
+      const res=m.candidates?m.candidates+" candidate"+(m.candidates>1?"s":"")+(m.watch?", "+m.watch+" to watch":"")+", "+m.noEdge+" with no edge":m.watch?"No proven edge. "+m.watch+" idea"+(m.watch>1?"s":"")+" to watch, "+m.noEdge+" with no edge":m.researched?"None found: all "+m.noEdge+" tested show no edge":"Nothing researched yet";
       const strategies=DATA.strategies.filter(x=>x.market===m.symbol),ready=strategies.filter(x=>x.pine&&x.status==="CANDIDATE").length;
       const demo=ready?"Yes: script and steps on the card":strategies.some(x=>x.status==="WATCH")?"Manual forward test only: steps on the card":strategies.some(x=>x.pine)?"Only for curiosity (no edge)":"Nothing to run: no rule worth testing";
       const go=el("button","Open "+m.label,"link");go.addEventListener("click",()=>show(m.symbol));
@@ -68,7 +68,7 @@ function pageMain(){
       const l=m.live;
       c.append(el("div",l?clean(l.regime)+" volatility · "+(l.range_ratio_24h==null?"—":l.range_ratio_24h+"x normal")+" · 24h "+(l.change_24h_pct==null?"—":l.change_24h_pct+"%"):"Live conditions not computed yet","muted"));
       c.append(el("div",(m.fresh?"Data live":"Data stale")+" · "+m.bars+" bars stored"+(m.last_epoch?" · last "+when(m.last_epoch):""),m.fresh?"good":"warn"));
-      const b=el("button",m.candidates?m.candidates+" candidate strategy":m.watch?m.watch+" idea to watch":"No strategy with an edge","link");b.addEventListener("click",()=>show(m.symbol));c.append(b);w.append(c)});
+      const b=el("button",m.candidates?m.candidates+" candidate strategy":m.watch?m.watch+" idea"+(m.watch>1?"s":"")+" to watch":"No strategy with an edge","link");b.addEventListener("click",()=>show(m.symbol));c.append(b);w.append(c)});
     return w;}
   function strategyCard(s){
     const d=el("details",undefined,"strat"),sm=el("summary");
@@ -95,7 +95,7 @@ function pageMain(){
     cur=sym;const tabs=$("tabs");tabs.replaceChildren();
     DATA.markets.forEach(m=>{const b=el("button",m.label);b.setAttribute("aria-current",String(m.symbol===sym));b.addEventListener("click",()=>show(m.symbol));tabs.append(b)});
     const m=DATA.markets.find(x=>x.symbol===sym),v=$("view");v.replaceChildren();
-    const ban=el("div",undefined,"banner "+(m.candidates||m.watch?"cand":"none"));ban.append(el("strong",m.label+" · "+(m.candidates?"one researched candidate":m.watch?"no proven edge, one idea to watch":"no strategy with an edge found")),el("div",m.headline||""));v.append(ban);
+    const ban=el("div",undefined,"banner "+(m.candidates||m.watch?"cand":"none"));ban.append(el("strong",m.label+" · "+(m.candidates?"one researched candidate":m.watch?"no proven edge, "+(m.watch>1?m.watch+" ideas":"one idea")+" to watch":"no strategy with an edge found")),el("div",m.headline||""));v.append(ban);
     const p=el("section",undefined,"panel");p.append(el("h2","Strategies Quorum has researched for "+m.label),el("p","Open a strategy to see its rules, how to test it on a demo account, and what Quorum is seeing now.","muted"));
     const list=DATA.strategies.filter(x=>x.market===sym);
     if(!list.length)p.append(el("p","Nothing researched yet.","muted"));
