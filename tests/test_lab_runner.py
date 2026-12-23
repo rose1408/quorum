@@ -199,7 +199,7 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual((x["verification_status"], x["execution_eligible"], x["window"]), ("UNVERIFIED_ASSUMPTION", False, "TRAIN_ONLY"))
             self.assertIn("metrics", x)
             d = x["interpreter_diagnostics"]
-            self.assertEqual(set(d), {"entry_calls", "entry_fills", "exit_calls", "close_calls", "bars", "zero_qty_exit_bars"})
+            self.assertEqual(set(d), {"entry_calls", "entry_fills", "exit_calls", "close_calls", "bars", "zero_qty_exit_bars", "zero_qty_entries"})
             self.assertGreaterEqual(d["entry_calls"], d["entry_fills"])
         self.assertEqual((a["qty_step_assumption"], b["qty_step_assumption"]), (0.01, 0.01))
         self.assertIn("NOT assigned", a["matches_verified_profile"])

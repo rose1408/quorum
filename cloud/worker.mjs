@@ -3,6 +3,7 @@ import {ctraderRoute,configured as ctConfigured,withVault,demoSession} from "./c
 import * as V12 from "./research-v12.mjs";
 import * as Accept from "./v12-acceptance.mjs";
 import {evaluateRules} from "./rule-runner.mjs";
+import {evaluateVta} from "./vta-runner.mjs";
 import {run as runNews} from "./news-core.mjs";
 import {advisoryData,answerQuestion,ADVISORY_PAGE,refreshLive} from "./advisory.mjs";
 import {STRATEGIES,strategyPine} from "./strategies.mjs";
@@ -950,7 +951,7 @@ export default {
         budget:async()=>{const n=Math.floor(Date.now()/1000);return {...(await readBudgetLevel(env.RESEARCH_DB,n)),softBudget:READ_BUDGET.daily,day:budgetDay(n)};}});
       return lab??new Response("Not found",{status:404});
     }
-    if(path==="/app"||path==="/app/"||path==="/api/app/summary"){   // unified dashboard preview; /dashboard, /dashboard/classic, /advisory and /lab are unchanged
+    if(path==="/app"||path==="/app/"||path==="/api/app/summary"||path==="/api/app/mtf"){   // unified dashboard preview; /dashboard, /dashboard/classic, /advisory and /lab are unchanged
       const app=await appRoute(request,env,ctx,{authorizeOwner:authorizeOwnerRequest,budget:async()=>{const n=Math.floor(Date.now()/1000);return {...(await readBudgetLevel(env.RESEARCH_DB,n)),softBudget:READ_BUDGET.daily,day:budgetDay(n)};}});
       return app??new Response("Not found",{status:404});
     }
@@ -1034,6 +1035,7 @@ export default {
     if(budget.level!=="CRITICAL"){try{await feedWatchdog(db,started);}catch{console.warn("Quorum feed watchdog deferred");}}
     if(budget.level==="NORMAL"){try{await refreshLive(db,started);}catch{console.warn("Quorum live conditions deferred");}}
     try{await evaluateRules(db,started);}catch{console.warn("Quorum rule evaluation deferred: schema or data not ready");}
+    try{await evaluateVta(db,started);}catch{console.warn("Quorum VTA paper tests deferred: schema or data not ready");}
     await db.prepare(`INSERT INTO quorum_workers(worker_id,worker_type,status,heartbeat_at)
       VALUES ('cloud-market-collector','MARKET_COLLECTOR','RUNNING',?)
       ON CONFLICT(worker_id) DO UPDATE SET status='RUNNING',heartbeat_at=excluded.heartbeat_at`).bind(started).run();

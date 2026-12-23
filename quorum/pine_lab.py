@@ -332,10 +332,16 @@ def research_round(ledger, store, *, source, candles, tf, symbol, provider, now,
         parsed = parse(source)
     except PineError as exc:
         return {"status": "UNSUPPORTED", "reason": str(exc), "next": "simplify the script to the supported Pine subset"}
+    ps = (instrument or {}).get("parity_status")
+    if ps is not None and ps != "REVIEWED":
+        # Enforced where a holdout is consumed, so no caller (cloud runner, lab CLI, local research) can open it for an owner-bound profile whose execution parity is not
+        # reviewed. Nothing is registered, recorded or read.
+        return {"status": "EXECUTION_PARITY_PENDING", "parity_status": str(ps)[:40], "holdout_read": False, "orders_enabled": False}
     train, hold = split(candles)
     if len(train) < 400 or len(hold) < 200:
         return {"status": "INSUFFICIENT_DATA", "bars": len(candles)}
-    base = register_strategy(source=source, language="pine", symbol=symbol, provider=provider, timeframe=tf, settings=({"instrument": dict(instrument)} if instrument else {}))
+    ident = {k: v for k, v in (instrument or {}).items() if k != "parity_status"}      # the review state is not part of the strategy's identity
+    base = register_strategy(source=source, language="pine", symbol=symbol, provider=provider, timeframe=tf, settings=({"instrument": ident} if ident else {}))
     store.save(base)
     if ledger.state(base.artifact_id) is None:
         ledger.open(base.artifact_id, now=now)
@@ -360,7 +366,7 @@ def research_round(ledger, store, *, source, candles, tf, symbol, provider, now,
     _, mut, m_train = scored[0]
     text = to_pine(mut.program)
     child = register_strategy(source=text, language="pine", symbol=symbol, provider=provider, timeframe=tf,
-                              settings={"mutation": mut.label(), **({"instrument": dict(instrument)} if instrument else {})}, parent_id=base.artifact_id)
+                              settings={"mutation": mut.label(), **({"instrument": ident} if ident else {})}, parent_id=base.artifact_id)
     store.save(child)
     cid = child.artifact_id
     if ledger.state(cid) is not None:
