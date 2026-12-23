@@ -55,3 +55,8 @@ crowd positioning often reverses).
 ## Limits of the source
 Many live sessions are spoken in Tagalog; their automatic English captions are sparse or looped, so those lessons were
 read from slides and storyboard frames. Rules taught only verbally in Tagalog may be missing.
+
+## US30 overnight hold (paper test since 2026-12-23)
+Rule: long at the 16:00 New York close, flat at the next weekday's 09:30 New York open; no stop; 3-point cost. Backtest (Exness US30m
+2024-2026): +7,783 points over 760 nights, 2024 +2,038 / 2025 -1,061 / 2026 +6,806. Judge only after 30+ nights; one losing year means
+the edge may be the 2024-2026 bull market rather than a time-of-day effect.
