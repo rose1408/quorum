@@ -2701,7 +2701,7 @@ async function evaluateOvernight(db,now){
 // ---- US30 stretch fade (Dec 23 research: Exness US30m 2024-2026) ----
 // A trading day runs 22:00 UTC -> 22:00 UTC (the futures day). At each weekday's close, z = (close - mean of the previous 20 day closes) / their
 // sample standard deviation. z >= 2: short; z <= -2: long. Entry at that close, exit at the next weekday's close. No stop, 3-point cost, points kept.
-// Live-only: a day is used only if this run happens at most 20 minutes after that day ended. One position at a time; the exit is booked first.
+// Live-only: a day is used only if it is first read within 20 minutes of ending (reads start 5 minutes after the end). One position at a time; the exit is booked first.
 const STRETCH={rule:"us30_stretch_fade",label:"US30 stretch fade (20-day, 2 sigma)",tf:M5,cost:3,symbol:"US30",window:20,z:2,live:1200,
   backtest:"Exness US30m 2024-2026, fade a daily close 2 standard deviations from its 20-day average, hold to the next close, 3-point cost, no stop: +5,558 points over 139 trades (51% winners; 2024 +1,052, 2025 +728, 2026 +3,778; worst day -2,130). All 15 tested lookback/threshold settings were profitable, but each alone is weak (t about 0.8-2)."};
 const DAYK=t=>Math.floor((t+7200)/86400); // futures-day key, same boundary as the study
@@ -2713,16 +2713,22 @@ function stretchSignal(closes,cfg=STRETCH){ // closes: oldest -> newest weekday 
   const sd=Math.sqrt(prev.reduce((a,x)=>a+(x-m)**2,0)/(prev.length-1));if(!(sd>0))return null;
   const z=(c-m)/sd;return {z,side:z>=cfg.z?-1:z<=-cfg.z?1:0};
 }
-async function dayCloses(db,fromK,toK){ // last stored candle of each weekday futures day with at least 100 candles
-  const r=(await db.prepare(`SELECT c.epoch,c.close FROM quorum_candles c JOIN (SELECT MAX(epoch) AS e FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? AND epoch>=? AND epoch<? GROUP BY (epoch+7200)/86400 HAVING COUNT(*)>=100) m ON c.epoch=m.e WHERE c.symbol=? AND c.provider=? AND c.timeframe_seconds=? ORDER BY c.epoch`)
-    .bind(STRETCH.symbol,VTA_PROVIDER,M5,dayEnd(fromK-1),dayEnd(toK),STRETCH.symbol,VTA_PROVIDER,M5).all()).results??[];
-  return r.map(x=>({k:DAYK(x.epoch),epoch:x.epoch,close:x.close})).filter(x=>isWeekdayKey(x.k));
-}
+// Day closes are cached in quorum_vta_state ("stretch"): each futures day is read once, shortly after it ends, with two
+// primary-key lookups (first and last candle, ~2 rows). Every other run reads only the cached state. Never join quorum_candles to itself here:
+// a join version read 48.6 million rows in one query on 2026-12-23.
+const DAY_SQL="SELECT (SELECT epoch FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? AND epoch>=? AND epoch<? ORDER BY epoch LIMIT 1) AS f,(SELECT epoch||':'||close FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? AND epoch>=? AND epoch<? ORDER BY epoch DESC LIMIT 1) AS l";
+// A day counts when its stored candles span at least 8 hours (the study kept days with 100+ M5 candles); holidays drop out.
+async function dayClose(db,k){const a=[STRETCH.symbol,VTA_PROVIDER,M5,dayEnd(k-1),dayEnd(k)];
+  const r=await db.prepare(DAY_SQL).bind(...a,...a).first();if(!r||r.f==null||r.l==null)return null;
+  const [e,c]=String(r.l).split(":").map(Number);return e-r.f>=8*3600?{k,epoch:e,close:c}:null;}
+const STRETCH_GRACE=300; // wait 5 minutes after a day ends so its last candle is stored before the close is read
 async function evaluateStretch(db,now){
-  const R=STRETCH.rule,out=[],kNow=DAYK(now),done=kNow-1; // the newest completed futures day
-  const latest=(await db.prepare("SELECT MAX(epoch) AS e FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=?").bind(STRETCH.symbol,VTA_PROVIDER,M5).first())?.e??null;
-  if(!latest)return "NO_DATA";
-  const days=await dayCloses(db,done-45,done);let pos=await openTradeOf(db,R),last=null,status="EVALUATED";
+  const R=STRETCH.rule,done=DAYK(now-STRETCH_GRACE)-1; // newest futures day that ended at least 5 minutes ago
+  const st=(await getState(db,"stretch"))??{lastK:null,days:[]};
+  if(st.lastK!==null&&st.lastK>=done)return "UNCHANGED";
+  const out=[],from=st.lastK===null?done-40:st.lastK+1,fresh=[];
+  for(let k=Math.max(from,done-40);k<=done;k++){if(!isWeekdayKey(k))continue;const d=await dayClose(db,k);if(d)fresh.push(d);}
+  const days=[...st.days,...fresh].slice(-60);let pos=await openTradeOf(db,R),last=null,status="EVALUATED";
   if(pos){const nx=days.find(d=>d.k>DAYK(pos.entry_epoch)); // exit at the next weekday close after entry
     if(nx){const pts=pos.side*(nx.close-pos.entry)-STRETCH.cost;
       out.push(db.prepare(TRADE_PUT).bind(...tradeRow({...pos,status:"EXIT_NEXT_CLOSE",exit_epoch:nx.epoch,exit_price:nx.close,r:pts,pnl_usd:null,bars:Math.round((nx.epoch-pos.entry_epoch)/M5),checked_epoch:nx.epoch},now)));pos=null;}}
@@ -2733,7 +2739,9 @@ async function evaluateStretch(db,now){
     if(s&&s.side){const already=await db.prepare("SELECT 1 AS x FROM quorum_vta_trades WHERE rule=? AND entry_epoch=?").bind(R,today.epoch).first();
       if(!already){out.push(db.prepare(SIGNAL).bind(R,today.epoch,M5,s.side,today.close,0,0,1,null,now));
         out.push(db.prepare(TRADE_PUT).bind(...tradeRow({rule:R,entry_epoch:today.epoch,side:s.side,entry:today.close,stop:0,target:0,risk:1,cost:STRETCH.cost,risk_usd:0,fits_cap:true,capped_from:null,bars:0,status:"OPEN",checked_epoch:today.epoch,created_at:now},now)));last=today.epoch;}}}
-  out.push(ruleStatus(db,R,days.length,latest,status,last,now));
+  if(days.length<STRETCH.window+1&&status==="EVALUATED")status="WARMING_UP";
+  out.push(putState(db,"stretch",{lastK:done,days},now));
+  out.push(ruleStatus(db,R,days.length,today?today.epoch:null,status,last,now));
   await db.batch(out);return status;
 }
 

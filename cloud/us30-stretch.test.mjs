@@ -47,3 +47,15 @@ test("live-only and warm-up: a late run or short history never opens a trade",as
   const raw2=world(),db2=d1(raw2),short=weekdays("2026-11-02",10);short.forEach(d=>day(raw2,d,50000));
   assert.equal(await evaluateStretch(db2,end(short[9])+300),"WARMING_UP");
 });
+
+test("read cost: one cached-state read per run, candle range queries only once per new day",async()=>{
+  const raw=world(),base=d1(raw),ds=weekdays("2026-11-02",23);let q=[];
+  const db={prepare:sql=>{q.push(sql);return base.prepare(sql);},batch:base.batch};
+  ds.slice(0,22).forEach((d,i)=>day(raw,d,50000+(i%2?10:-10)));
+  await evaluateStretch(db,end(ds[21])+300);                       // first run: fills the cache
+  assert.ok(q.every(s=>!/JOIN/i.test(s)),"never joins quorum_candles");
+  q=[];await evaluateStretch(db,end(ds[21])+900);                  // same day again
+  assert.equal(q.length,1);assert.match(q[0],/quorum_vta_state/);
+  day(raw,ds[22],50005);q=[];await evaluateStretch(db,end(ds[22])+300); // next day: exactly one candle query
+  assert.equal(q.filter(s=>/FROM quorum_candles/.test(s)).length,1);
+});
