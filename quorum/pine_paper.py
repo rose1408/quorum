@@ -86,8 +86,9 @@ class PaperWatch:
         if w is None:
             raise KeyError(artifact_id)
         symbol, provider, tf, spread, frozen, hist_hash, session, state = w
-        if state != "ACTIVE":
+        if state not in ("ACTIVE", "REVIEW_ELIGIBLE"):      # HALTED and SUSPENDED are terminal; an eligible watch keeps being observed
             return state
+        eligible = state == "REVIEW_ELIGIBLE"
         closed = [c for c in candles if c.ts + tf <= now]          # only fully closed bars
         if _hash([c for c in closed if c.ts + tf <= frozen]) != hist_hash:
             return self._halt(artifact_id, "HISTORY_REVISED", now, {"frozen_at": frozen})
@@ -122,7 +123,20 @@ class PaperWatch:
                 streak += 1
             else:
                 break
-        if m["max_drawdown"] >= MAX_DRAWDOWN or streak >= MAX_LOSS_STREAK or (m["trades"] >= 10 and m["avg"] <= 0):
+        deteriorated = m["max_drawdown"] >= MAX_DRAWDOWN or streak >= MAX_LOSS_STREAK or (m["trades"] >= 10 and m["avg"] <= 0)
+        if eligible:
+            # Eligibility is never permanent: the same deterioration tests, plus a non-positive net or stress net, withdraw it. The research ledger is
+            # append-only and keeps the REVIEW_ELIGIBLE record; the effective status is pp_watch.state, which every dashboard and notice reads.
+            sm = metrics([{"ret": r[1]} for r in rows])
+            if deteriorated or m["net"] <= 0 or sm["net"] <= 0:
+                detail = {**jsonable(m), "stress_net": sm["net"], "loss_streak": streak}
+                self.db.execute("UPDATE pp_watch SET state='SUSPENDED',reason='ELIGIBILITY_WITHDRAWN',updated=? WHERE artifact_id=?", (now, artifact_id))
+                self.ledger.record_experiment(artifact_id, "eligibility_withdrawn", "SUSPENDED", detail, now=now)
+                self.db.commit()
+                return "SUSPENDED"
+            self.db.commit()
+            return "REVIEW_ELIGIBLE"
+        if deteriorated:
             return self._halt(artifact_id, "PROSPECTIVE_HALT", now, {**jsonable(m), "loss_streak": streak})
         if m["trades"] >= MIN_PROSPECTIVE_TRADES:
             sm = metrics([{"ret": r[1]} for r in rows])

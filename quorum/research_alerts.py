@@ -57,6 +57,9 @@ def from_watch(db, artifact_id, result, status, *, now):
         return emit(db, "DEMO_REVIEW_ELIGIBLE", artifact_id,
                     f"{status['trades']} prospective paper trades after the freeze were positive after costs and stress. "
                     "A human must review the evidence before any supervised demo test.", now=now, key="eligible")
+    if result == "SUSPENDED":
+        return emit(db, "CRITICAL_RESEARCH_BLOCKER", artifact_id, "Demo eligibility withdrawn: the prospective record deteriorated after the candidate had become eligible. "
+                    "Do not start or continue a demo test of this strategy version.", now=now, key="suspended")
     if result == "HALTED":
         return emit(db, "CRITICAL_RESEARCH_BLOCKER", artifact_id, f"Prospective watch halted: {status.get('reason')}.", now=now, key=str(status.get("reason")))
     return False
