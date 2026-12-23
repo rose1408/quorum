@@ -11,6 +11,8 @@ import json
 import os
 import re
 import stat
+import subprocess
+import tempfile
 
 SCHEMA = 1
 MANIFEST_NAME = "MANIFEST.json"
@@ -89,6 +91,118 @@ def symlinked_entries(package_dir: str) -> list:
             if os.path.islink(full):
                 out.append(os.path.relpath(full, package_dir).replace(os.sep, "/"))
     return sorted(out)
+
+
+_CLOSURE_SCRIPT = (
+    "const vm=require('vm'),fs=require('fs');const src=fs.readFileSync(process.argv[1],'utf8');"
+    "try{const m=new vm.SourceTextModule(src,{identifier:'bundle'});"
+    "process.stdout.write(JSON.stringify({ok:true,static:m.moduleRequests.map(r=>r.specifier)}));}"
+    "catch(e){process.stdout.write(JSON.stringify({ok:false,error:String(e&&e.message||e).slice(0,200)}));}")
+_DYNAMIC_IMPORT = re.compile(r"(?<![\w$.])import\s*\(")
+
+
+def _code_only(text: str) -> str:
+    """The text with comments and the contents of string and template literals blanked, so words inside prose or embedded pages cannot trigger the dynamic-
+    import scan, while code inside template substitutions (`${...}`) is still scanned. A regular-expression literal holding a quote can confuse it; when
+    that happens the scan errs towards reporting a problem, never towards hiding one."""
+    out, i, n, tmpl = [], 0, len(text), []          # tmpl: stack of brace depths for open template substitutions
+    depth = 0
+    while i < n:
+        c = text[i]
+        two = text[i:i + 2]
+        if two == "//":
+            j = text.find("\n", i)
+            i = n if j < 0 else j
+        elif two == "/*":
+            j = text.find("*/", i + 2)
+            i = n if j < 0 else j + 2
+        elif c in "\"'":
+            j = i + 1
+            while j < n and text[j] != c and text[j] != "\n":
+                j += 2 if text[j] == "\\" else 1
+            out.append(c + c)
+            i = j + 1
+        elif c == "`":
+            j = i + 1
+            while j < n and text[j] != "`":
+                if text[j] == "\\":
+                    j += 2
+                elif text[j:j + 2] == "${":
+                    break
+                else:
+                    j += 1
+            if text[j:j + 2] == "${":
+                tmpl.append(depth)
+                depth += 1
+                out.append("`${")
+                i = j + 2
+            else:
+                out.append("``")
+                i = j + 1
+        elif c == "{":
+            depth += 1
+            out.append(c)
+            i += 1
+        elif c == "}":
+            depth -= 1
+            out.append(c)
+            i += 1
+            if tmpl and depth == tmpl[-1]:           # closing a template substitution: the template string continues
+                tmpl.pop()
+                j = i
+                while j < n and text[j] != "`":
+                    if text[j] == "\\":
+                        j += 2
+                    elif text[j:j + 2] == "${":
+                        break
+                    else:
+                        j += 1
+                if text[j:j + 2] == "${":
+                    tmpl.append(depth)
+                    depth += 1
+                    out.append("${")
+                    i = j + 2
+                else:
+                    out.append("`")
+                    i = j + 1
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
+def closure_problems(bundle_path: str, allowed_specifiers=()) -> list:
+    """Dependency closure of a Worker bundle that must be deployed as ONE file. Every static import or re-export is read by Node's own module parser (not a
+    regular expression), and any specifier that is not explicitly allowed is a problem, so a bundle that still points at `./ctrader.mjs` can never pass.
+    Dynamic `import(` and `require("...")` are refused outright. If the parser cannot run, the answer is a problem (fail closed)."""
+    try:
+        with open(bundle_path, "rb") as f:
+            raw = f.read()
+        text = raw.decode("utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        return [f"bundle unreadable for the dependency check ({type(exc).__name__})"]
+    why = []
+    try:
+        with tempfile.TemporaryDirectory() as d:                       # a private copy, so nothing beside the bundle can influence the parser
+            p = os.path.join(d, "bundle.mjs")
+            with open(p, "wb") as f:
+                f.write(raw)
+            r = subprocess.run(["node", "--experimental-vm-modules", "--no-warnings", "-e", _CLOSURE_SCRIPT, p], capture_output=True, text=True, timeout=60, cwd=d)
+        res = json.loads(r.stdout) if r.returncode == 0 and r.stdout else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        res = None
+    if not isinstance(res, dict):
+        return ["dependency closure could not be checked (node module parser unavailable)"]
+    if not res.get("ok"):
+        return [f"bundle is not a valid ES module: {res.get('error')}"]
+    allowed = set(allowed_specifiers)
+    why += [f"unresolved module dependency {spec!r}: the bundle is not self-contained" for spec in res["static"] if spec not in allowed]
+    code = _code_only(text)
+    if _DYNAMIC_IMPORT.search(code):
+        why.append("bundle contains a dynamic import(...)")
+    if re.search(r"(?<![\w$.])require\s*\(", code):
+        why.append("bundle contains a require(...) call")
+    return why
 
 
 def build(package_dir: str, *, package_version: str, public_commit: str, private_commit: str, tests: dict, bundle_path: str | None = None,
@@ -199,6 +313,8 @@ def verify_bytes(package_dir: str, manifest_bytes: bytes, *, expected_version: s
             why.append("bundle is missing from disk")
         elif sha256_file(bundle_path) != b["sha256"]:
             why.append("bundle SHA-256 differs from the manifest")
+        if os.path.isfile(bundle_path):
+            why += closure_problems(bundle_path)                       # a hash only proves which bytes; closure proves those bytes can run alone
     return why
 
 
