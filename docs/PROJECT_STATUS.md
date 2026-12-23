@@ -292,3 +292,12 @@ See docs/COMPLETION_LEDGER.md (last section): Premium Fusion M5 round died on a 
 - To activate: apply `cloud/vta-schema.sql` in the D1 console, then deploy `dist/worker.single.mjs` (rebuilt) or `worker.mjs` with `vta.mjs` and `vta-runner.mjs` beside it.
 - 2026-12-22 (later): owner asked for an own tab and a name without "VTA". New dashboard tab "MTF Scalper research" (`renderMtf` in `cloud/app.mjs`, data from owner-only `GET /api/app/mtf`, two reads, only when the tab is open). The panel was removed from the System tab and from `/api/research` (native-access count back to 21). Strategy names now say "MTF Scalper research"; playbook renamed `docs/MTF_SCALPER_RESEARCH_PLAYBOOK.md`. Internal ids stay `vta_*` (database rows already exist under them).
 - 2026-12-23: owner asked for a strictly live-only record. The runner now takes a signal only if its candle closed at most 15 min (M5) / 20 min (M15) before the run (`LIVE` in `cloud/vta-runner.mjs`); no back-fill on a first run, after an outage or from a late feed; open trades are still managed on every stored candle. The one back-filled Asia trade of 2026-12-22 (09:45 UTC signal booked at 15:13 UTC) was deleted from D1 with its signal. Tab fixes: "Last signal" now read from `quorum_vta_signals`; "1 trade" / "1 win" wording.
+
+## 2026-12-23 — US30 overnight hold paper test (owner-approved)
+- New live-only paper test `us30_overnight` in `cloud/vta-runner.mjs`, shown as a fourth card on the MTF Scalper research tab:
+  buy US30 (BIQUOTE_AGGREGATE M5) at the 15:55-16:00 New York candle close, Mon-Fri; sell at the open of the first candle at or after the
+  next weekday's 09:30 New York. No stop/target, as researched; results in index points after a 3-point cost. Same tables as the gold
+  tests (no schema change), same live-only rule (entry only if the 16:00 candle closed <= 15 min before the run).
+- Evidence (local Exness US30m 2024-2026, not committed): +7,783 points over 760 nights, but 2025 lost 1,061 points; t = 1.1 (weak).
+  Session/news research the same day (NFP/CPI/FOMC rules, ORBs, gold session drift, Gemini ideas) found no rule that passed.
+- Advisory/paper only; no orders.

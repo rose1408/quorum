@@ -110,11 +110,49 @@ export async function evaluateAsia(db,now,trend){
   await db.batch(out);return warming?"WARMING_UP":"EVALUATED";
 }
 
+// ---- US30 overnight hold (Dec 23 research: Exness US30m 2024-2026) ----
+// Buy US30 at the close of the 15:55-16:00 New York M5 candle (Mon-Fri), sell at the open of the next weekday's 09:30 New York candle.
+// No stop and no target, exactly as tested: the result is kept in index points (r = points after a 3-point cost) and percent.
+// Live-only like the gold tests: a night is entered only if the 15:55 candle closed at most 15 minutes before this run.
+export const OVERNIGHT={rule:"us30_overnight",label:"US30 overnight hold",tf:M5,cost:3,symbol:"US30",
+  backtest:"Exness US30m 2024-2026, long 16:00 -> 09:30 New York, 3-point cost, no stop: +7,783 points over 760 nights (53% up; 2024 +2,038, 2025 -1,061, 2026 +6,806). Weak evidence (t=1.1): one losing year."};
+const usDst=t=>{const d=new Date(t*1000),y=d.getUTCFullYear(),day=Date.UTC(y,d.getUTCMonth(),d.getUTCDate());
+  const mar=Date.UTC(y,2,1),s=mar+(((7-new Date(mar).getUTCDay())%7)+7)*86400000,nov=Date.UTC(y,10,1),e=nov+((7-new Date(nov).getUTCDay())%7)*86400000;
+  return day>=s&&day<e;};
+// epoch of hh:mm New York on the UTC calendar day of t (New York trading hours never cross UTC midnight here)
+export const nyAt=(t,hh,mm)=>{const day=Math.floor(t/86400)*86400;return day+(hh+(usDst(day)?4:5))*3600+mm*60;};
+const nextWeekday=t=>{let d=Math.floor(t/86400)*86400+86400;while([0,6].includes(new Date(d*1000).getUTCDay()))d+=86400;return d;};
+const usCandle=(db,sql,...a)=>db.prepare(`SELECT epoch,open,high,low,close FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? ${sql}`).bind(OVERNIGHT.symbol,VTA_PROVIDER,M5,...a).first();
+
+export async function evaluateOvernight(db,now){
+  const R=OVERNIGHT.rule,out=[];
+  const latest=(await db.prepare("SELECT MAX(epoch) AS e FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=?").bind(OVERNIGHT.symbol,VTA_PROVIDER,M5).first())?.e??null;
+  if(!latest)return "NO_DATA";
+  let pos=await openTradeOf(db,R),last=null,status="EVALUATED";
+  if(pos){ // exit at the open of the first stored candle at or after the next weekday's 09:30 New York
+    const ex=nyAt(nextWeekday(pos.entry_epoch),9,30),c=await usCandle(db,"AND epoch>=? ORDER BY epoch LIMIT 1",ex);
+    if(c){const pts=c.open-pos.entry-OVERNIGHT.cost;
+      pos={...pos,status:"EXIT_0930",exit_epoch:c.epoch,exit_price:c.open,r:pts,pnl_usd:null,bars:Math.round((c.epoch-pos.entry_epoch)/M5),checked_epoch:c.epoch};
+      out.push(db.prepare(TRADE_PUT).bind(...tradeRow(pos,now)));pos=null;}
+  }
+  const wd=new Date(now*1000).getUTCDay(),t0=nyAt(now,15,55);
+  if(!pos&&wd>=1&&wd<=5&&now>=t0+M5){
+    const c=await usCandle(db,"AND epoch=?",t0);
+    if(c&&now-(c.epoch+M5)<=LIVE[M5]){
+      const already=await db.prepare("SELECT 1 AS x FROM quorum_vta_trades WHERE rule=? AND entry_epoch=?").bind(R,c.epoch).first();
+      if(!already){out.push(db.prepare(SIGNAL).bind(R,c.epoch,M5,1,c.close,0,0,1,null,now));
+        out.push(db.prepare(TRADE_PUT).bind(...tradeRow({rule:R,entry_epoch:c.epoch,side:1,entry:c.close,stop:0,target:0,risk:1,cost:OVERNIGHT.cost,risk_usd:0,fits_cap:true,capped_from:null,bars:0,status:"OPEN",checked_epoch:c.epoch,created_at:now},now)));last=c.epoch;}
+    }
+  }else if(!pos&&!(wd>=1&&wd<=5))status="OUT_OF_WINDOW";
+  out.push(ruleStatus(db,R,0,latest,status,last,now));
+  await db.batch(out);return status;
+}
+
 // One scheduled pass. A failure in one part never stops the others or the worker.
 export async function evaluateVta(db,now){
   const done=[];let trend=null;
   try{trend=await updateTrend(db,now);done.push(["trend",trend?.n??0]);}catch(e){done.push(["trend","ERROR"]);console.warn("Quorum VTA trend failed: "+String(e?.message??e).slice(0,200));}
-  for(const [name,fn] of [["m5",evaluateM5],["asia",evaluateAsia]]){
+  for(const [name,fn] of [["m5",evaluateM5],["asia",evaluateAsia],["us30_overnight",(d,n)=>evaluateOvernight(d,n)]]){
     try{done.push([name,await fn(db,now,trend)]);}catch(e){done.push([name,"ERROR"]);console.warn("Quorum VTA "+name+" failed: "+String(e?.message??e).slice(0,200));}
   }
   return done;
@@ -129,5 +167,8 @@ export async function vtaSummary(db){
   return Object.entries(VTA_TESTS).map(([rule,cfg])=>{const mine=rows.filter(t=>t.rule===rule),closed=mine.filter(t=>t.status!=="OPEN");
     const st=status[rule]?{...status[rule],lastSignal:lastSig[rule]??null}:null;
     return {rule,label:cfg.label,timeframe:cfg.tf,status:st,all:tot(closed),withinCap:tot(closed.filter(t=>t.fits_cap)),open:mine.find(t=>t.status==="OPEN")??null,
-      recent:closed.slice(0,5),backtest:cfg.backtest};});
+      recent:closed.slice(0,5),backtest:cfg.backtest};}).concat([(()=>{const R=OVERNIGHT.rule,mine=rows.filter(t=>t.rule===R),closed=mine.filter(t=>t.status!=="OPEN");
+    const pts=closed.reduce((a,t)=>a+t.r,0),pct=closed.reduce((a,t)=>a+(t.r/t.entry)*100,0);
+    return {rule:R,label:OVERNIGHT.label,timeframe:M5,kind:"points",status:status[R]?{...status[R],lastSignal:lastSig[R]??null}:null,
+      all:{trades:closed.length,wins:closed.filter(t=>t.r>0).length,netPoints:pts,netPct:pct},open:mine.find(t=>t.status==="OPEN")??null,recent:closed.slice(0,5),backtest:OVERNIGHT.backtest};})()]);
 }
