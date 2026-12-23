@@ -7,7 +7,11 @@
 import {VTA_TESTS,VTA_DAILY_LOSS_STOP,asiaSignals,stallSignals,hypershotSignals,h1TrendStep,trendAt,openTrade,stepTrade} from "./vta.mjs";
 
 export const VTA_SYMBOL="XAUUSD",VTA_PROVIDER="BIQUOTE_AGGREGATE";
-const M5=300,M15=900,FRESH=2*3600,PENDING=600;
+const M5=300,M15=900,PENDING=600;
+// Live-only: a signal counts only if its candle closed at most LIVE seconds before this run. Candles found later (first run,
+// an outage, a late feed) are never back-filled into trades; an already-open trade is still managed on every stored candle.
+export const LIVE={[M5]:15*60,[M15]:20*60};
+const isLive=(c,tf,now)=>now-(c.ts+tf)<=LIVE[tf];
 const STATE_GET="SELECT json FROM quorum_vta_state WHERE key=?";
 const STATE_PUT="INSERT INTO quorum_vta_state(key,json,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET json=excluded.json,updated_at=excluded.updated_at";
 const SIGNAL="INSERT OR IGNORE INTO quorum_vta_signals(rule,epoch,timeframe_seconds,side,entry,stop,target,risk,capped_from,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)";
@@ -70,8 +74,8 @@ export async function evaluateM5(db,now,trend){
   const latest=await latestEpoch(db,M5);if(!latest)return "NO_DATA";
   const st=(await getState(db,"m5"))||{last:0};
   if(latest<=st.last)return "UNCHANGED";
-  const from=Math.max(st.last,latest-FRESH);
-  const W=inHyperWindow(latest)||inHyperWindow(from+M5)?1000:300;
+  const from=st.last;
+  const W=inHyperWindow(latest)||(from&&inHyperWindow(from+M5))?1000:300;
   const rows=(await candles(db,M5,"ORDER BY epoch DESC LIMIT ?",W)).reverse();
   const warming=!trend||trend.n<200||rows.length<300;
   // H1 trend for a candle opened at t is the hour that closed at floor(t)-0; while that hour's M15 is still due, wait (max 10 min).
@@ -80,7 +84,7 @@ export async function evaluateM5(db,now,trend){
     if(trend&&trend.lastOpen+3600<need&&now-(c.ts+M5)<PENDING){upto=c.ts-M5;break;}}
   const out=[],feed=rows.filter(c=>c.ts>st.last&&c.ts<=upto);
   for(const [rule,fn] of [["vta_momentum_stall",stallSignals],["vta_hypershot",hypershotSignals]]){
-    const sigs=warming?[]:fn(rows,trend).filter(s=>rows[s.i].ts>from&&rows[s.i].ts<=upto);
+    const sigs=warming?[]:fn(rows,trend).filter(s=>rows[s.i].ts>from&&rows[s.i].ts<=upto&&isLive(rows[s.i],M5,now));
     const by=new Map(sigs.map(s=>[rows[s.i].ts,s]));
     for(const s of sigs)out.push(signalStmt(db,rule,M5,rows[s.i],s,now));
     if(!warming)await advance(db,now,rule,M5,feed,by,out);
@@ -98,7 +102,7 @@ export async function evaluateAsia(db,now,trend){
   if(!open&&!(hour>=7&&hour<17)){await db.batch([putState(db,"asia",{last:latest},now),ruleStatus(db,rule,0,latest,"OUT_OF_WINDOW",null,now)]);return "OUT_OF_WINDOW";}
   const day0=utcDay(latest)*86400,rows=await candles(db,M15,"AND epoch>=? ORDER BY epoch",day0);
   const warming=!trend||trend.n<200;
-  const sigs=warming?[]:asiaSignals(rows,trend).filter(s=>rows[s.i].ts>st.last);
+  const sigs=warming?[]:asiaSignals(rows,trend).filter(s=>rows[s.i].ts>st.last&&isLive(rows[s.i],M15,now));
   const out=[];for(const s of sigs)out.push(signalStmt(db,rule,M15,rows[s.i],s,now));
   if(!warming)await advance(db,now,rule,M15,rows.filter(c=>c.ts>st.last),new Map(sigs.map(s=>[rows[s.i].ts,s])),out);
   out.push(ruleStatus(db,rule,rows.length,latest,warming?"WARMING_UP":"EVALUATED",sigs.length?rows[sigs[sigs.length-1].i].ts:null,now));
@@ -119,9 +123,11 @@ export async function evaluateVta(db,now){
 // Dashboard summary: per test, closed trades split by whether the $9 cap could take them, the open trade and the study's figures.
 export async function vtaSummary(db){
   const rows=(await db.prepare(`SELECT ${TRADE_COLS} FROM quorum_vta_trades ORDER BY entry_epoch DESC LIMIT 600`).all()).results??[];
+  const lastSig=Object.fromEntries(((await db.prepare("SELECT rule,MAX(epoch) AS e FROM quorum_vta_signals GROUP BY rule").all()).results??[]).map(r=>[r.rule,r.e]));
   const status=Object.fromEntries(((await db.prepare("SELECT key,json FROM quorum_vta_state WHERE key LIKE 'status:%'").all()).results??[]).map(r=>{try{return [r.key.slice(7),JSON.parse(r.json)];}catch{return [r.key.slice(7),null];}}));
   const tot=ts=>({trades:ts.length,wins:ts.filter(t=>t.r>0).length,netR:ts.reduce((a,t)=>a+t.r,0),netUsd:ts.reduce((a,t)=>a+t.pnl_usd,0)});
   return Object.entries(VTA_TESTS).map(([rule,cfg])=>{const mine=rows.filter(t=>t.rule===rule),closed=mine.filter(t=>t.status!=="OPEN");
-    return {rule,label:cfg.label,timeframe:cfg.tf,status:status[rule]??null,all:tot(closed),withinCap:tot(closed.filter(t=>t.fits_cap)),open:mine.find(t=>t.status==="OPEN")??null,
+    const st=status[rule]?{...status[rule],lastSignal:lastSig[rule]??null}:null;
+    return {rule,label:cfg.label,timeframe:cfg.tf,status:st,all:tot(closed),withinCap:tot(closed.filter(t=>t.fits_cap)),open:mine.find(t=>t.status==="OPEN")??null,
       recent:closed.slice(0,5),backtest:cfg.backtest};});
 }

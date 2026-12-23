@@ -51,3 +51,45 @@ test("the scheduled runner books the same paper trades as a full replay (candles
   // read budget: average rows read per scheduled run stays small
   console.log("rows read per run",(db.tally.reads/m5.length).toFixed(0));assert.ok(db.tally.reads/m5.length<700,`rows read per run: ${db.tally.reads/m5.length}`);
 });
+
+test("live only: a first run on stored history books no signal and no trade",async()=>{
+  const m5=m5all.slice(0,40*288),m15=toM15(m5),raw=world(),db=d1(raw);
+  const ins=raw.prepare("INSERT OR REPLACE INTO quorum_candles VALUES ('XAUUSD','BIQUOTE_AGGREGATE',?,?,?,?,?,?)");
+  for(const c of m5)ins.run(300,c.ts,c.open,c.high,c.low,c.close);for(const x of m15)ins.run(900,x.ts,x.open,x.high,x.low,x.close);
+  const last=m5[m5.length-1].ts;
+  await evaluateVta(db,last+300+3600);   // one hour after the last candle closed
+  assert.equal(raw.prepare("SELECT COUNT(*) n FROM quorum_vta_signals").get().n,0);
+  assert.equal(raw.prepare("SELECT COUNT(*) n FROM quorum_vta_trades").get().n,0);
+});
+
+test("live only: candles that arrive after an outage open nothing, but an open trade is still closed on them",async()=>{
+  const m5=m5all.slice(0,40*288),m15=toM15(m5),raw=world(),db=d1(raw);
+  const ins=raw.prepare("INSERT OR REPLACE INTO quorum_candles VALUES ('XAUUSD','BIQUOTE_AGGREGATE',?,?,?,?,?,?)");
+  let q=0,outageFrom=null,booked=null;
+  const trend=h1Trend(h1Bars(m5)),sigTimes=new Set(stallSignals(m5,trend).concat(hypershotSignals(m5,trend)).map(s=>m5[s.i].ts));
+  for(let k=0;k<m5.length;k++){
+    const c=m5[k];ins.run(300,c.ts,c.open,c.high,c.low,c.close);
+    while(q<m15.length&&m15[q].ts+900<=c.ts+300){const x=m15[q++];ins.run(900,x.ts,x.open,x.high,x.low,x.close);}
+    if(outageFrom===null){
+      await evaluateVta(db,c.ts+360);
+      const open=raw.prepare("SELECT rule,entry_epoch FROM quorum_vta_trades WHERE status='OPEN'").get();
+      if(open&&k>20*288){outageFrom=k;booked=open;}   // a trade is open: the worker now goes down for 6 hours
+    }else if(k===outageFrom+72){await evaluateVta(db,c.ts+360);break;}
+  }
+  assert.ok(booked,"an open trade should occur in the fixture");
+  const after=raw.prepare("SELECT status FROM quorum_vta_trades WHERE rule=? AND entry_epoch=?").get(booked.rule,booked.entry_epoch);
+  assert.notEqual(after.status,"OPEN","the open trade is managed on the candles stored during the outage");
+  const gapStart=m5[outageFrom].ts,gapEnd=m5[outageFrom+72].ts-900;  // all but the last 15 minutes were missed
+  const late=raw.prepare("SELECT COUNT(*) n FROM quorum_vta_signals WHERE epoch>? AND epoch<?").get(gapStart,gapEnd).n;
+  const lateTrades=raw.prepare("SELECT COUNT(*) n FROM quorum_vta_trades WHERE entry_epoch>? AND entry_epoch<?").get(gapStart,gapEnd).n;
+  assert.equal(late,0);assert.equal(lateTrades,0);
+  const missed=[...sigTimes].filter(t=>t>gapStart&&t<gapEnd).length;
+  assert.ok(missed>0,"the outage window must contain signals for this test to mean anything");
+});
+
+test("summary shows the last signal from the signal record",async()=>{
+  const raw=world(),db=d1(raw);
+  raw.prepare("INSERT INTO quorum_vta_signals VALUES ('vta_asia_breakout',1797932700,900,-1,1,2,0,1,NULL,1)").run();
+  raw.prepare("INSERT INTO quorum_vta_state VALUES ('status:vta_asia_breakout','{\"bars\":4,\"last\":1797950700,\"status\":\"EVALUATED\",\"lastSignal\":null}',1)").run();
+  const s=await vtaSummary(db);assert.equal(s[0].status.lastSignal,1797932700);assert.equal(s[1].status,null);
+});
