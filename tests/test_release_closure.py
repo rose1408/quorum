@@ -49,6 +49,41 @@ class Closure(unittest.TestCase):
         self.assertTrue(any("dynamic" in x for x in rm.closure_problems(self.bundle('const m = `${ import("./x.mjs") }`;\n' + GOOD))))
         self.assertTrue(any("require" in x for x in rm.closure_problems(self.bundle('const m = require("./x.js");\n' + GOOD))))
 
+    def test_regex_literals_holding_quotes_cannot_hide_a_later_dynamic_import_or_require(self):
+        # a text scanner that mishandles a regular-expression literal containing a quote loses track of what is code; the syntax tree does not
+        for prefix in ("const r = /[\"']/;", "const r = /'/;", 'const r = /"/;', "const r = /`/;", "const r = /['\"`]+/g;", "const r = /\\//;",
+                       "const r = /[/'\"]/;", "const t = x.replace(/'/g, \"\"), u = y.replace(/\"/g, '');"):
+            self.assertTrue(any("dynamic" in w for w in rm.closure_problems(self.bundle(prefix + '\nasync function f(){ return import("./x.mjs"); }\n' + GOOD))), prefix)
+            self.assertTrue(any("require" in w for w in rm.closure_problems(self.bundle(prefix + '\nconst m = require("./x.js");\n' + GOOD))), prefix)
+
+    def test_template_substitutions_nested_templates_and_comments(self):
+        self.assertTrue(any("dynamic" in w for w in rm.closure_problems(self.bundle('const a = `x ${ `y ${ import("./z.mjs") }` } z`;\n' + GOOD))))
+        self.assertTrue(any("require" in w for w in rm.closure_problems(self.bundle('const a = `${ {a:1}.a + require("./z.js") }`;\n' + GOOD))))
+        self.assertTrue(any("dynamic" in w for w in rm.closure_problems(self.bundle('/* ` */ // \'\nconst q = import("./x.mjs");\n' + GOOD))))
+        self.assertEqual(rm.closure_problems(self.bundle('/* import("a") require("b") */ // import("c")\nconst s = `import("d") require("e")`;\n' + GOOD)), [])
+
+    def test_escaped_identifiers_and_spacing_do_not_evade_the_scan(self):
+        self.assertTrue(any("require" in w for w in rm.closure_problems(self.bundle('const m = r\\u0065quire("./x.js");\n' + GOOD))))
+        self.assertTrue(any("require" in w for w in rm.closure_problems(self.bundle('const m = require /* c */ ( "./x.js" );\n' + GOOD))))
+        self.assertTrue(any("dynamic" in w for w in rm.closure_problems(self.bundle('const m = import /* c */\n( "./x.mjs" );\n' + GOOD))))
+        self.assertTrue(any("dynamic" in w for w in rm.closure_problems(self.bundle('const m = import(`./${name}.mjs`);\n' + GOOD))))
+
+    def test_member_calls_and_plain_words_are_not_false_positives(self):
+        text = 'const o = { import(x){ return x; }, require(x){ return x; } };\no.import("a"); o.require("b");\nconst typeOfRequire = typeof require;\nexport const n = "require(x) import(y)";\n'
+        self.assertEqual(rm.closure_problems(self.bundle(text + GOOD.replace("export default", "export const d2 =").replace("};\n", "};\n"))), [])
+
+    def test_static_forms_are_still_reported_by_the_module_parser_alongside_the_tree_scan(self):
+        w = rm.closure_problems(self.bundle('import {a} from "./s.mjs";\nconst d = import("./d.mjs");\nconst r = require("./r.js");\n' + GOOD))
+        self.assertEqual(sum("unresolved module dependency" in x for x in w), 1)
+        self.assertTrue(any("dynamic" in x for x in w) and any("require" in x for x in w))
+
+    def test_parser_failure_or_disagreement_fails_closed(self):
+        with mock.patch.object(rm, "_CLOSURE_SCRIPT", "process.stdout.write('not json')"):
+            self.assertTrue(any("could not be checked" in x for x in rm.closure_problems(self.bundle(GOOD))))
+        with mock.patch.object(rm, "_CLOSURE_SCRIPT", rm._CLOSURE_SCRIPT.replace("internal/deps/acorn/acorn/dist/acorn", "internal/deps/acorn/missing")):
+            w = rm.closure_problems(self.bundle(GOOD))
+        self.assertTrue(w and any("could not be validated" in x for x in w))
+
     def test_words_in_comments_strings_and_pages_are_not_dependencies(self):
         text = '// the only import (vta-runner.mjs) is stripped\n/* import("x") */\nconst a = "import(y)";\nconst b = `<script>import(z)</script>`;\n' + GOOD
         self.assertEqual(rm.closure_problems(self.bundle(text)), [])
