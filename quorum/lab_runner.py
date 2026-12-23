@@ -712,8 +712,12 @@ class Runner:
         return import_file(self.backend, conn, row[0], self.clock())
 
     def h_alerts(self, job, conn):
-        from .lab_outbox import collect_alerts
-        res = collect_alerts(self.backend, self.clock())
+        from .lab_outbox import collect_alerts, AlertPathError
+        alert_error = None
+        try:
+            res = collect_alerts(self.backend, self.clock())
+        except AlertPathError as e:
+            res, alert_error = {"alerts_error": str(e)}, e      # still send the daily report and deliver pending mail, then fail the job visibly
         import os
         from .notify_email import deliver
         try:
@@ -724,6 +728,8 @@ class Runner:
         except Exception as e:
             res["daily_report"] = f"ERROR_{type(e).__name__}"                  # a report failure never blocks alerts or delivery
         res["email"] = deliver(self.backend, self.clock(), os.environ)   # disabled (rows stay PENDING) until the owner sets the secrets
+        if alert_error is not None:
+            raise alert_error
         return res
 
     def h_paper(self, job, conn):

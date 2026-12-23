@@ -28,6 +28,13 @@ SLIPPAGE_PIPS_PER_SIDE = (0.5, 1.0)        # HYPOTHETICAL adverse slippage scena
 MIN_STOP_PIPS = 8
 MIN_STOP_PRICE = round(MIN_STOP_PIPS * PIP, 10)   # 0.8 price units
 REQUIRED_VERIFICATIONS = ("account_specifications", "volume_step", "swap_convention_and_timezone", "spread_distribution", "feed_identity")
+# Any other instrument needs at least these verified before a discovery or demo-eligibility notice may be sent. No such rows exist yet for
+# XAUUSD, US30 or BTCUSD, so their notices stay blocked (fail closed) until the owner records verified evidence.
+GENERIC_REQUIRED_VERIFICATIONS = ("account_specifications", "volume_step", "spread_distribution", "feed_identity")
+
+
+def required_for(symbol):
+    return REQUIRED_VERIFICATIONS if symbol == SYMBOL else GENERIC_REQUIRED_VERIFICATIONS
 
 OBSERVED = {
     "broker": "Deriv", "execution_platform": "cTrader", "standard_symbol_name": "Step Index", "base_asset": "stpRNG", "quote_asset": "USD",
@@ -201,7 +208,7 @@ def execution_status(backend, symbol=SYMBOL):
     except Exception:
         rows = []
     have = {r["field"] for r in rows}
-    missing = [f for f in REQUIRED_VERIFICATIONS if f not in have]
+    missing = [f for f in required_for(symbol) if f not in have]
     return {"verified": not missing, "provisional": bool(missing), "missing": missing}
 
 
