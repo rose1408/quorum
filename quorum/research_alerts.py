@@ -12,12 +12,21 @@ import hashlib
 import sqlite3
 
 KINDS = ("VERIFIED_RESEARCH_DISCOVERY", "DEMO_REVIEW_ELIGIBLE", "CRITICAL_RESEARCH_BLOCKER")
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS rl_alerts(
-  id TEXT PRIMARY KEY, kind TEXT NOT NULL, artifact_id TEXT, message TEXT NOT NULL, created INTEGER NOT NULL);
-CREATE TRIGGER IF NOT EXISTS rl_alerts_no_update BEFORE UPDATE ON rl_alerts BEGIN SELECT RAISE(ABORT,'alerts are append-only'); END;
-CREATE TRIGGER IF NOT EXISTS rl_alerts_no_delete BEFORE DELETE ON rl_alerts BEGIN SELECT RAISE(ABORT,'alerts are append-only'); END;
-"""
+SCHEMA_STATEMENTS = (
+    "CREATE TABLE IF NOT EXISTS rl_alerts(id TEXT PRIMARY KEY, kind TEXT NOT NULL, artifact_id TEXT, message TEXT NOT NULL, created INTEGER NOT NULL)",
+    "CREATE TRIGGER IF NOT EXISTS rl_alerts_no_update BEFORE UPDATE ON rl_alerts BEGIN SELECT RAISE(ABORT,'alerts are append-only'); END",
+    "CREATE TRIGGER IF NOT EXISTS rl_alerts_no_delete BEFORE DELETE ON rl_alerts BEGIN SELECT RAISE(ABORT,'alerts are append-only'); END",
+)
+SCHEMA = ";\n".join(SCHEMA_STATEMENTS) + ";\n"        # for executescript on a sqlite-style connection
+# Rollback (only if ever needed): DROP TRIGGER rl_alerts_no_update; DROP TRIGGER rl_alerts_no_delete; DROP TABLE rl_alerts;
+
+
+def ensure_schema(backend):
+    """Explicit, idempotent creation of the alert table through any object with query(sql). Raises on failure: a missing alert table is never ignored."""
+    for stmt in SCHEMA_STATEMENTS:
+        backend.query(stmt)
+
+
 NOTE = " Research evidence only: this is not a profit claim, and real trading stays disabled."
 
 

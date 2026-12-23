@@ -148,10 +148,27 @@ export function emailSection(statusJson,rows,now){
   return {configured,configuredNote:configured===null?"Not reported yet: the runner has not checked delivery settings.":configured?"Email delivery is configured (secrets present in the runner).":"Email delivery is NOT configured: add the GitHub Actions secrets listed in docs/EMAIL_NOTIFICATIONS.md.",
     checkedAt,stale:checkedAt!==null&&now-checkedAt>3*3600,lastDelivered,lastTest,lastError:lastError?{at:lastError.createdAt,error:lastError.error,status:lastError.status}:null,recent:list};
 }
+// Job totals without a full-table aggregate on every build: the live statuses use the (status, lease_until) index, and the lifetime DONE
+// total (which only grows) is cached for DONE_TTL seconds against the stable raw database handle. Only the DONE figure can be that stale.
+const DONE_TTL=600,DONE_MEMO=new WeakMap(),rawKey=db=>db?.[Symbol.for("quorum.rawdb")]??db;
+export async function jobStatusCounts(db,now,all){
+  const live=await all("SELECT status,COUNT(*) AS n FROM lab_jobs WHERE status IN ('PENDING','RUNNING','DEAD') GROUP BY status");
+  const k=rawKey(db);let m=typeof k==="object"&&k?DONE_MEMO.get(k):null;
+  if(!(m&&now-m.at<DONE_TTL)){const d=await all("SELECT COUNT(*) AS n FROM lab_jobs WHERE status='DONE'");m={at:now,n:d[0]?.n??0};if(typeof k==="object"&&k)DONE_MEMO.set(k,m);}
+  return m.n?[...live,{status:"DONE",n:m.n}]:live;
+}
+// Latest data-quality report of EVERY enabled dataset (one primary-key seek each). The previous query took only reports in the single newest
+// bucket, which silently dropped any dataset whose latest report sits in an earlier bucket and scanned the whole table on every call.
+export async function latestQuality(db,all){
+  const keys=await all("SELECT symbol||':'||provider||':'||timeframe_seconds AS k FROM quorum_markets WHERE enabled=1 ORDER BY 1");
+  if(!keys.length)return all("SELECT dataset_key,bucket,report_json FROM lab_quality_reports WHERE bucket=(SELECT MAX(bucket) FROM lab_quality_reports) ORDER BY dataset_key");
+  const rows=await Promise.all(keys.map(x=>all("SELECT dataset_key,bucket,report_json FROM lab_quality_reports WHERE dataset_key=? ORDER BY bucket DESC LIMIT 1",[x.k])));
+  return rows.flat();
+}
 export async function overview(db,now,budget){
   const all=async(sql,p=[])=>(await safe(()=>db.prepare(sql).bind(...p).all(),{results:[]})).results??[];
   const [jobs,uploads,strategies,states,rejections,experiments,watches,outbox,datasets,quality,runner,control,mails]=await Promise.all([
-    all("SELECT status,COUNT(*) AS n FROM lab_jobs GROUP BY status"),
+    jobStatusCounts(db,now,all),
     all("SELECT upload_id,filename,language,symbol,status,reason,artifact_id,uploaded_at FROM lab_uploads ORDER BY uploaded_at DESC LIMIT 30"),
     all("SELECT artifact_id,root_id,parent_id,filename,symbol,provider,timeframe_seconds,source_sha256,uploaded_at FROM lab_strategies ORDER BY uploaded_at DESC LIMIT 50"),
     all("SELECT s.artifact_id,s.state,s.at,s.evidence FROM rl_states s JOIN (SELECT artifact_id,MAX(seq) AS m FROM rl_states GROUP BY artifact_id) x ON x.m=s.seq ORDER BY s.at DESC LIMIT 100"),
@@ -160,7 +177,7 @@ export async function overview(db,now,budget){
     all("SELECT w.artifact_id,w.symbol,w.state,w.reason,w.frozen_at,w.last_ts,w.last_issue,(SELECT COUNT(*) FROM pp_trades t WHERE t.artifact_id=w.artifact_id) AS trades FROM pp_watch w ORDER BY w.updated DESC LIMIT 30"),
     all("SELECT status,COUNT(*) AS n FROM lab_outbox GROUP BY status"),
     all("SELECT dataset_id,symbol,provider,timeframe_seconds,bars,first_ts,last_ts,raw_sha256,imported_at FROM lab_datasets ORDER BY imported_at DESC LIMIT 20"),
-    all("SELECT dataset_key,bucket,report_json FROM lab_quality_reports WHERE bucket=(SELECT MAX(bucket) FROM lab_quality_reports) ORDER BY dataset_key"),
+    latestQuality(db,all),
     all("SELECT status,heartbeat_at FROM quorum_workers WHERE worker_id='lab-runner'"),
     all("SELECT k,v FROM lab_control WHERE k IN ('research_paused','email_status')"),
     all("SELECT kind,status,attempts,created_at,delivered_at,last_error FROM lab_outbox ORDER BY created_at DESC LIMIT 6")]);

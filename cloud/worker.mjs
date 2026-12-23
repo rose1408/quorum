@@ -886,7 +886,7 @@ export function meteredDb(db,tally,source="worker"){
       const r=await real.all();add(r?.meta,sql);const row=r?.results?.[0]??null;return col===undefined?row:(row?row[col]:null);};
     const v=real[k];return typeof v==="function"?v.bind(real):v;}});
   return {prepare:sql=>wrap(db.prepare(sql),sql),batch:async list=>{const out=await db.batch(list.map(x=>x?.[RAW]??x));out.forEach((r,i)=>add(r?.meta,list[i]?.[SQL]));return out;},
-    exec:(...a)=>db.exec(...a)};
+    exec:(...a)=>db.exec(...a),[Symbol.for("quorum.rawdb")]:db};   // the raw handle is a stable key for caches: each request gets a new metered wrapper
 }
 // Flushes the heaviest statements into quorum_query_profile (additive table in cloud/lab-schema.sql; a missing table is ignored).
 export async function flushQueryProfile(rawDb,now,force=false){
@@ -920,19 +920,59 @@ export async function recordReads(db,now,tally,source="worker-scheduled"){
 }
 // HTTP requests (dashboard polling, APIs) are metered too, but flushed in batches so metering never adds a write per request.
 const HTTP_PENDING={reads:0,writes:0,flushedAt:0};
+// Route and caller-category diagnostics (privacy-safe): the route is matched against a fixed allow-list (unknown paths collapse to "other",
+// so scanners cannot create keys), and the caller is only a coarse class derived from header PRESENCE (never the identity, token, cookie or any
+// parameter). The class is a hint, not an authentication result. Written into quorum_query_profile as ROUTE|route|caller, at most ROUTE_TOP rows
+// per flush, so it needs no new table and no migration.
+export const ROUTE_TOP=24,ROUTE_FLUSH_SECONDS=600,ROUTE_MAX=80;
+const ROUTE_EXACT=new Set(["/","/app","/lab","/advisory","/dashboard","/dashboard/home","/dashboard/classic","/api/health","/api/home","/api/research","/api/advisory","/api/advisory/explain","/api/evolution/status","/api/app/summary","/api/app/mtf","/api/lab/overview","/api/lab/strategy","/api/lab/export","/api/lab/files","/api/lab/outbox/pending","/api/lab/outbox/ack","/api/lab/outbox/test","/api/lab/report/daily","/api/lab/upload","/api/lab/control"]);
+const ROUTE_PREFIX=[["/api/lab/file/","/api/lab/file/*"],["/api/strategy/","/api/strategy/*"],["/api/ctrader/","/api/ctrader/*"],["/api/lab/","/api/lab/*"]];
+export function routeClass(path){
+  const p=String(path||"/").replace(/\/+$/,"")||"/";
+  if(ROUTE_EXACT.has(p))return p;
+  for(const [pre,label] of ROUTE_PREFIX)if(p.startsWith(pre))return label;
+  return "other";
+}
+export function callerClass(headers){
+  const h=n=>{try{return headers?.get?.(n)??null;}catch{return null;}};
+  const auth=h("cf-access-client-id")?"service-token":(h("cf-access-jwt-assertion")?"access-jwt":"none");
+  const ua=String(h("user-agent")||""),agent=/^Mozilla\//.test(ua)?"browser":(ua?"tool":"unknown");
+  return auth+"/"+agent;
+}
+const ROUTES={map:new Map(),flushedAt:0};
+export function noteRoute(request,reads){
+  try{
+    const key=routeClass(new URL(request.url).pathname)+"|"+callerClass(request.headers),e=ROUTES.map.get(key)??{calls:0,rows:0};
+    if(!ROUTES.flushedAt)ROUTES.flushedAt=Math.floor(Date.now()/1000);   // first flush one interval after the isolate's first request, never on it
+    e.calls++;e.rows+=Number(reads)||0;ROUTES.map.set(key,e);
+    if(ROUTES.map.size>ROUTE_MAX)ROUTES.map=new Map([...ROUTES.map].sort((a,b)=>b[1].rows-a[1].rows).slice(0,Math.floor(ROUTE_MAX/2)));
+  }catch{}
+}
+export async function flushRouteProfile(rawDb,now,force=false){
+  if(!force&&now-ROUTES.flushedAt<ROUTE_FLUSH_SECONDS)return 0;
+  ROUTES.flushedAt=now;
+  const top=[...ROUTES.map].sort((a,b)=>b[1].calls-a[1].calls).slice(0,ROUTE_TOP);
+  ROUTES.map=new Map();
+  if(!top.length)return 0;
+  try{
+    await rawDb.batch(top.map(([k,e])=>rawDb.prepare("INSERT INTO quorum_query_profile(day,sig,calls,rows_read,updated_at) VALUES (?,?,?,?,?) ON CONFLICT(day,sig) DO UPDATE SET calls=calls+excluded.calls,rows_read=rows_read+excluded.rows_read,updated_at=excluded.updated_at").bind(budgetDay(now),"ROUTE|"+k,e.calls,e.rows,now)));
+    return top.length;
+  }catch{return 0;}
+}
 export async function noteHttpUsage(rawDb,t,now=Math.floor(Date.now()/1000)){
   HTTP_PENDING.reads+=t.reads;HTTP_PENDING.writes+=t.writes;
   if(HTTP_PENDING.reads>=300&&now-HTTP_PENDING.flushedAt>=60){
     const out={reads:HTTP_PENDING.reads,writes:HTTP_PENDING.writes};HTTP_PENDING.reads=0;HTTP_PENDING.writes=0;HTTP_PENDING.flushedAt=now;
     await recordReads(rawDb,now,out,"worker-http");
   }
+  await flushRouteProfile(rawDb,now);
   await flushReadCategories(rawDb,now);   // hourly-throttled; an HTTP isolate keeps its own counters and would otherwise never write them
 }
 export function withHttpMeter(handler){
   return async (request,env,ctx)=>{
     const t={reads:0,writes:0},raw=env?.RESEARCH_DB;
     const metered=raw&&typeof raw.prepare==="function"?{...env,RESEARCH_DB:meteredDb(raw,t,"http")}:env;
-    try{return await handler(request,metered,ctx);}finally{if(raw&&typeof raw.prepare==="function")await noteHttpUsage(raw,t);}
+    try{return await handler(request,metered,ctx);}finally{noteRoute(request,t.reads);if(raw&&typeof raw.prepare==="function")await noteHttpUsage(raw,t);}
   };
 }
 

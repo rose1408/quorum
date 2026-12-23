@@ -45,8 +45,9 @@ const COUNT_TTL=900,COUNT_CAP=5000,COUNT_MEMO=new WeakMap();
 // Bounded (LIMIT) count, deliberately not a full-table COUNT(*). Stored-candle count for streams that no quality assessment covers (the live native cTrader stream). Bounded to the newest COUNT_CAP rows and cached
 // 15 minutes per isolate, so it never costs a full-table count and at most about COUNT_CAP rows per stream every 15 minutes.
 async function boundedCount(db,s,now){
-  let m=COUNT_MEMO.get(db);if(!m){m=new Map();COUNT_MEMO.set(db,m);}
-  const key=s.symbol+":"+s.provider+":"+s.tf,hit=m.get(key);if(hit&&now-hit.at<COUNT_TTL)return hit.v;
+  const base=db?.[Symbol.for("quorum.rawdb")]??db;   // each request gets a new metered wrapper, so key the cache on the raw handle
+  let m=COUNT_MEMO.get(base);if(!m){m=new Map();COUNT_MEMO.set(base,m);}
+  const key=s.symbol+":"+s.provider+":"+s.tf,hit=m.get(key);if(hit&&now-hit.at<COUNT_TTL)return hit;   // the cached value is the count object itself
   let v=null;
   try{const r=(await db.prepare("SELECT COUNT(epoch) AS n,MIN(epoch) AS first FROM (SELECT epoch FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? ORDER BY epoch DESC LIMIT ?)").bind(s.symbol,s.provider,s.tf,COUNT_CAP).all()).results?.[0];
     if(r)v={n:r.n,first:r.first,capped:r.n>=COUNT_CAP,at:now};}catch{v=null;}
@@ -56,13 +57,27 @@ const DEAD_NOTES=[[/mintick|instrument metadata/i,"The job needed verified instr
 const deadNote=e=>{for(const [re,t,a] of DEAD_NOTES)if(re.test(e||""))return [t,a];return ["The job used up its retries. The error is kept as evidence.","Review the error text. The runner will not retry this job by itself."];};
 
 // One lean read-only summary. A failed query yields null for that section so the page can say "unavailable" instead of guessing.
+// Same idea as lab.mjs: live statuses by index, lifetime DONE per kind cached for DONE_TTL seconds; rounds read per kind from the end of the index.
+const DONE_TTL=600,DONE_MEMO=new WeakMap();
+async function jobCounts(db,now,q){
+  const live=await q("SELECT kind,status,COUNT(*) AS n FROM lab_jobs WHERE status IN ('PENDING','RUNNING','DEAD') GROUP BY kind,status");
+  if(live===null)return null;
+  const base=db?.[Symbol.for("quorum.rawdb")]??db;let m=typeof base==="object"&&base?DONE_MEMO.get(base):null;
+  if(!(m&&now-m.at<DONE_TTL)){const d=await q("SELECT kind,COUNT(*) AS n FROM lab_jobs WHERE status='DONE' GROUP BY kind");if(d===null)return live;m={at:now,rows:d.map(r=>({kind:r.kind,status:"DONE",n:r.n}))};if(typeof base==="object"&&base)DONE_MEMO.set(base,m);}
+  return [...live,...m.rows];
+}
+async function recentRounds(q){
+  const parts=await Promise.all(["DISCOVERY_ROUND","RESEARCH_ROUND"].map(k=>q("SELECT kind,status,updated_at,result_json FROM lab_jobs WHERE kind=? AND result_json IS NOT NULL ORDER BY updated_at DESC LIMIT 24",k)));
+  if(parts.some(x=>x===null))return null;
+  return parts.flat().sort((a,b)=>b.updated_at-a.updated_at).slice(0,24);
+}
 export async function appData(db,now,budget=null){
   const q=async(sql,...p)=>{try{return (await db.prepare(sql).bind(...p).all()).results??[];}catch{return null;}};
   const [streams,gateway,jobs,rounds,events,workers,vault,rej,dead]=await Promise.all([
     q("SELECT m.symbol,m.provider,m.timeframe_seconds AS tf,c.status,c.last_candle_epoch,c.last_attempt_at,c.last_success_at,c.failure_count FROM quorum_markets m LEFT JOIN quorum_collectors c ON c.symbol=m.symbol AND c.provider=m.provider AND c.timeframe_seconds=m.timeframe_seconds WHERE m.enabled=1 ORDER BY m.symbol,m.provider,m.timeframe_seconds"),
     q("SELECT provider,status,reason,failures,next_probe_at,updated_at FROM quorum_provider_gateway"),
-    q("SELECT kind,status,COUNT(*) AS n FROM lab_jobs GROUP BY kind,status"),
-    q("SELECT kind,status,updated_at,result_json FROM lab_jobs WHERE kind IN ('DISCOVERY_ROUND','RESEARCH_ROUND') AND result_json IS NOT NULL ORDER BY updated_at DESC LIMIT 24"),
+    jobCounts(db,now,q),
+    recentRounds(q),
     q("SELECT severity,event_type,COUNT(*) AS n,MAX(created_at) AS last_at FROM quorum_system_events WHERE created_at>? GROUP BY severity,event_type ORDER BY n DESC LIMIT 20",now-86400),
     q("SELECT worker_id,status,heartbeat_at FROM quorum_workers ORDER BY heartbeat_at DESC LIMIT 40"),
     q("SELECT status,updated_at FROM quorum_ct_vault WHERE id=1"),
