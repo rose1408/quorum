@@ -43,7 +43,7 @@ class El{constructor(t){this.tag=t;this.children=[];this.attrs={};this.dataset={
   setAttribute(k,v){this.attrs[k]=v;} addEventListener(e,f){this.listeners[e]=f;}}
 test("the page script runs: matrix, per-market strategy cards, rules, demo steps and downloads",async()=>{
   const byId={};["sub","error","top","tabs","view","foot","refresh"].forEach(i=>byId[i]=new El(i));
-  const doc={getElementById:i=>byId[i],createElement:t=>new El(t)};
+  const doc={hidden:false,addEventListener(){},getElementById:i=>byId[i],createElement:t=>new El(t)};
   const data=await homeData(DB(),NOW,STRATEGIES,ADV);
   const fetch=async()=>({ok:true,status:200,json:async()=>data});
   const sandbox={document:doc,fetch,location:{hash:"#US30"},history:{replaceState(){}},navigator:{clipboard:{writeText:async()=>{}}},setTimeout,setInterval:()=>0,Intl,Date,Math,Number,String,Object,Array,JSON,Error};

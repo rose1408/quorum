@@ -839,3 +839,21 @@ PR #87 squash-merged 1ee44ce92ec46938db2ee1c5da9882450d933161 (runner counters b
 CI-verified (GitHub checks, owner agent): PRs #85 to #89 merged with six green checks each; Worker version 79 deployment verified by the owner's connected agent.
 Production-verified by this session through read-only D1 queries: 12 `CAT|http|…` rows after version 79; scheduled category rows; budget rows by source. Not yet verified in production: runner per-category counters (table `quorum_runner_profile` absent at 08:55 UTC).
 Runner status at 08:54 UTC: the run that started the active research process (id 50204238771, checkout of commit 480ffc3, created 01:48 UTC, its research job began 04:24:37 UTC) is still running and idle on the daily budget; its loop and job timeout end it at about 09:14 UTC (loop) and no later than 09:44 UTC. A scheduled run (id 50247158349, source commit 278318a, created 07:19 UTC) is pending behind it in the single-run concurrency group; 278318a does not contain PR #87, so that run alone would not create the diagnostics table. The runner's own restart job dispatches a new run from the head of `main` (d9f3839, which includes PR #87) about four minutes after the research job ends, and that newer pending run replaces the older pending one, as the two cancelled runs at 04:24 and 04:25 UTC show. No manual start was made. The expected first run with the table is therefore at about 09:20 UTC; this is to be confirmed, not assumed.
+
+
+## 2026-12-23 final completion execution (Batches 1, 2, 8)
+
+Baseline: public main e2ca514 (PR #107, US30 stretch-fade paper test, merged 17:51 Manila). Production Worker modified 09:52:24Z (17:52 Manila), one minute after that merge: the deployed version must be recorded by the deployer; the earlier rollback target 219809bf predates #107.
+
+Batch 2 (read efficiency), IMPLEMENTED, tested locally, NOT DEPLOYED:
+- Route and caller-class diagnostics (`ROUTE|route|caller` rows in `quorum_query_profile`; allow-listed routes, header-presence classes only; no identities, tokens or parameters).
+- Lab and app summaries: live job statuses by index, lifetime DONE total cached 600 s; latest rounds read per kind from the end of a new additive index `lab_jobs_kind_updated` (created idempotently by the runner; rollback `DROP INDEX`); latest quality report read per enabled dataset by primary-key seek (also fixes a display defect: datasets whose newest report was not in the globally newest bucket were omitted).
+- Latent defect fixed: the native stored-count cache keyed on a per-request wrapper and returned `hit.v` (undefined) on a hit; it now keys on the raw handle and returns the cached value.
+- Classic dashboard page polls politely (hidden tab, no overlapping loads, exponential back-off on failure).
+- Savings are NOT yet measured in production. Verification plan: after deployment compare `ROUTE|` rows and `quorum_read_budget` on a comparable workload; synthetic tests only prove identical output and fewer rows per call.
+
+Batch 8 (alert path), IMPLEMENTED, tested locally, NOT DEPLOYED:
+- `rl_alerts` creation is explicit and idempotent (`research_alerts.ensure_schema`), run by every alert check; a failure raises `AlertPathError`, the job fails visibly after the daily report and mail delivery still run.
+- Owner policy enforced in code: VERIFIED_RESEARCH_DISCOVERY is recorded, not sent; DEMO_REVIEW_ELIGIBLE needs verified execution evidence for its instrument (all instruments now fail closed when unverified or unresolved) and a complete manual demo package (`quorum/demo_package.py`), otherwise it is blocked and counted in the job result.
+- Isolated synthetic drill (`tests/test_alert_pipeline.py`) covers schema, failure visibility, policy, package completeness, dedupe, retry and dead-letter, and email rendering; it cannot send mail or create production evidence.
+- Test changes that encode the old policy were updated deliberately (documented in the PR); no test was deleted or skipped.

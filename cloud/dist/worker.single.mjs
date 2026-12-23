@@ -1278,7 +1278,17 @@ function pageMain(){
     const top=$("top");top.replaceChildren(marketCards(),matrix());
     const h=location.hash.replace("#","");show(DATA.markets.some(m=>m.symbol===h)?h:cur);
     $("foot").replaceChildren(health());}
-  $("refresh").addEventListener("click",load);load();setInterval(load,120000);
+  // Polite polling: nothing is requested while the tab is hidden, requests never overlap, and a failed load backs off (2 min, 4 min, 8 min, capped).
+  let busy=false,lastAt=0,fails=0;
+  async function poll(force){
+    if(busy||(!force&&document.hidden))return;
+    if(!force&&Date.now()-lastAt<120000*Math.min(4,Math.pow(2,fails)))return;
+    busy=true;lastAt=Date.now();
+    try{await load();fails=$("error").hidden?0:Math.min(fails+1,2);}finally{busy=false;}
+  }
+  $("refresh").addEventListener("click",()=>poll(true));poll(true);
+  setInterval(()=>poll(false),30000);
+  document.addEventListener("visibilitychange",()=>{if(!document.hidden)poll(false);});
 }
 
 const CSS=":root{color-scheme:dark;--bg:#0b1220;--panel:#131f31;--border:#283a52;--muted:#a8b9cf;--teal:#55dfc4;--gold:#f4c77b;--red:#ff8d93}*{box-sizing:border-box}body{margin:0;color:#edf4ff;background:var(--bg);font:15px/1.5 system-ui,sans-serif}main{max-width:1180px;margin:0 auto;padding:22px}header{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:flex-start}h1{font-size:28px;margin:2px 0}h2{font-size:18px;margin:0 0 10px}h3{font-size:14px;margin:16px 0 6px;color:var(--teal)}.eyebrow{color:var(--teal);font-size:11px;letter-spacing:.13em;text-transform:uppercase}.muted{color:var(--muted)}.good{color:var(--teal)}.warn{color:var(--gold)}a,button.link{color:var(--teal)}button,a.btn{font:inherit;color:inherit;background:#182a40;border:1px solid var(--border);border-radius:8px;padding:8px 12px;cursor:pointer}button:hover{border-color:var(--teal)}button:focus-visible,a:focus-visible,summary:focus-visible{outline:2px solid var(--teal)}button.link{background:none;border:0;padding:4px 0;text-decoration:underline}.chip{font-size:12px;color:var(--teal);border:1px solid #36535b;border-radius:30px;padding:6px 12px}.cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:16px 0}.card,.panel{background:var(--panel);border:1px solid var(--border);border-radius:14px;padding:16px;margin-bottom:14px;min-width:0}.card{margin:0}.card.sel{border-color:var(--teal)}.value{font-size:26px;font-weight:750;font-variant-numeric:tabular-nums}table{border-collapse:collapse;width:100%;font-size:14px;text-align:left}th,td{border-bottom:1px solid var(--border);padding:9px 8px;vertical-align:top}th{color:var(--muted);font-size:12px}#tabs{display:flex;gap:8px;flex-wrap:wrap;margin:6px 0 12px}#tabs button[aria-current=true]{border-color:var(--teal);color:var(--teal)}.banner{border:1px solid var(--border);border-radius:12px;padding:12px 14px;margin-bottom:14px}.banner.cand{border-color:#36535b;background:#12302f}.banner.none{background:#241f12;border-color:#4b4126}.badge{font-size:12px;border-radius:20px;padding:3px 10px;border:1px solid var(--border);margin-right:6px}.badge.cand{color:var(--teal);border-color:var(--teal)}.badge.watch{color:#9ec5ff;border-color:#40608f}.badge.none{color:var(--gold);border-color:#6a5a30}.strat{border:1px solid var(--border);border-radius:10px;padding:10px 14px;margin:10px 0;background:#0f1a2b}summary{cursor:pointer;padding:4px 0}.row{display:flex;justify-content:space-between;gap:14px;border-bottom:1px solid var(--border);padding:8px 0}.row strong{text-align:right;overflow-wrap:anywhere}.actions{display:flex;gap:10px;flex-wrap:wrap;margin:12px 0}.actions a{color:var(--teal);border:1px solid var(--border);border-radius:8px;padding:8px 12px;text-decoration:none}.ev{border-left:3px solid var(--border);padding:4px 10px;margin:8px 0}.notice{padding:12px;border:1px solid #6a5a30;background:#24291e;border-radius:10px;color:#f2d69c}@media(max-width:800px){.cards{grid-template-columns:1fr}.row{flex-direction:column;gap:2px}.row strong{text-align:left}main{padding:14px}}";
@@ -1443,10 +1453,27 @@ function emailSection(statusJson,rows,now){
   return {configured,configuredNote:configured===null?"Not reported yet: the runner has not checked delivery settings.":configured?"Email delivery is configured (secrets present in the runner).":"Email delivery is NOT configured: add the GitHub Actions secrets listed in docs/EMAIL_NOTIFICATIONS.md.",
     checkedAt,stale:checkedAt!==null&&now-checkedAt>3*3600,lastDelivered,lastTest,lastError:lastError?{at:lastError.createdAt,error:lastError.error,status:lastError.status}:null,recent:list};
 }
+// Job totals without a full-table aggregate on every build: the live statuses use the (status, lease_until) index, and the lifetime DONE
+// total (which only grows) is cached for DONE_TTL seconds against the stable raw database handle. Only the DONE figure can be that stale.
+const DONE_TTL=600,DONE_MEMO=new WeakMap(),rawKey=db=>db?.[Symbol.for("quorum.rawdb")]??db;
+async function jobStatusCounts(db,now,all){
+  const live=await all("SELECT status,COUNT(*) AS n FROM lab_jobs WHERE status IN ('PENDING','RUNNING','DEAD') GROUP BY status");
+  const k=rawKey(db);let m=typeof k==="object"&&k?DONE_MEMO.get(k):null;
+  if(!(m&&now-m.at<DONE_TTL)){const d=await all("SELECT COUNT(*) AS n FROM lab_jobs WHERE status='DONE'");m={at:now,n:d[0]?.n??0};if(typeof k==="object"&&k)DONE_MEMO.set(k,m);}
+  return m.n?[...live,{status:"DONE",n:m.n}]:live;
+}
+// Latest data-quality report of EVERY enabled dataset (one primary-key seek each). The previous query took only reports in the single newest
+// bucket, which silently dropped any dataset whose latest report sits in an earlier bucket and scanned the whole table on every call.
+async function latestQuality(db,all){
+  const keys=await all("SELECT symbol||':'||provider||':'||timeframe_seconds AS k FROM quorum_markets WHERE enabled=1 ORDER BY 1");
+  if(!keys.length)return all("SELECT dataset_key,bucket,report_json FROM lab_quality_reports WHERE bucket=(SELECT MAX(bucket) FROM lab_quality_reports) ORDER BY dataset_key");
+  const rows=await Promise.all(keys.map(x=>all("SELECT dataset_key,bucket,report_json FROM lab_quality_reports WHERE dataset_key=? ORDER BY bucket DESC LIMIT 1",[x.k])));
+  return rows.flat();
+}
 async function overview(db,now,budget){
   const all=async(sql,p=[])=>(await safe(()=>db.prepare(sql).bind(...p).all(),{results:[]})).results??[];
   const [jobs,uploads,strategies,states,rejections,experiments,watches,outbox,datasets,quality,runner,control,mails]=await Promise.all([
-    all("SELECT status,COUNT(*) AS n FROM lab_jobs GROUP BY status"),
+    jobStatusCounts(db,now,all),
     all("SELECT upload_id,filename,language,symbol,status,reason,artifact_id,uploaded_at FROM lab_uploads ORDER BY uploaded_at DESC LIMIT 30"),
     all("SELECT artifact_id,root_id,parent_id,filename,symbol,provider,timeframe_seconds,source_sha256,uploaded_at FROM lab_strategies ORDER BY uploaded_at DESC LIMIT 50"),
     all("SELECT s.artifact_id,s.state,s.at,s.evidence FROM rl_states s JOIN (SELECT artifact_id,MAX(seq) AS m FROM rl_states GROUP BY artifact_id) x ON x.m=s.seq ORDER BY s.at DESC LIMIT 100"),
@@ -1455,7 +1482,7 @@ async function overview(db,now,budget){
     all("SELECT w.artifact_id,w.symbol,w.state,w.reason,w.frozen_at,w.last_ts,w.last_issue,(SELECT COUNT(*) FROM pp_trades t WHERE t.artifact_id=w.artifact_id) AS trades FROM pp_watch w ORDER BY w.updated DESC LIMIT 30"),
     all("SELECT status,COUNT(*) AS n FROM lab_outbox GROUP BY status"),
     all("SELECT dataset_id,symbol,provider,timeframe_seconds,bars,first_ts,last_ts,raw_sha256,imported_at FROM lab_datasets ORDER BY imported_at DESC LIMIT 20"),
-    all("SELECT dataset_key,bucket,report_json FROM lab_quality_reports WHERE bucket=(SELECT MAX(bucket) FROM lab_quality_reports) ORDER BY dataset_key"),
+    latestQuality(db,all),
     all("SELECT status,heartbeat_at FROM quorum_workers WHERE worker_id='lab-runner'"),
     all("SELECT k,v FROM lab_control WHERE k IN ('research_paused','email_status')"),
     all("SELECT kind,status,attempts,created_at,delivered_at,last_error FROM lab_outbox ORDER BY created_at DESC LIMIT 6")]);
@@ -1714,8 +1741,9 @@ const COUNT_TTL=900,COUNT_CAP=5000,COUNT_MEMO=new WeakMap();
 // Bounded (LIMIT) count, deliberately not a full-table COUNT(*). Stored-candle count for streams that no quality assessment covers (the live native cTrader stream). Bounded to the newest COUNT_CAP rows and cached
 // 15 minutes per isolate, so it never costs a full-table count and at most about COUNT_CAP rows per stream every 15 minutes.
 async function boundedCount(db,s,now){
-  let m=COUNT_MEMO.get(db);if(!m){m=new Map();COUNT_MEMO.set(db,m);}
-  const key=s.symbol+":"+s.provider+":"+s.tf,hit=m.get(key);if(hit&&now-hit.at<COUNT_TTL)return hit.v;
+  const base=db?.[Symbol.for("quorum.rawdb")]??db;   // each request gets a new metered wrapper, so key the cache on the raw handle
+  let m=COUNT_MEMO.get(base);if(!m){m=new Map();COUNT_MEMO.set(base,m);}
+  const key=s.symbol+":"+s.provider+":"+s.tf,hit=m.get(key);if(hit&&now-hit.at<COUNT_TTL)return hit;   // the cached value is the count object itself
   let v=null;
   try{const r=(await db.prepare("SELECT COUNT(epoch) AS n,MIN(epoch) AS first FROM (SELECT epoch FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? ORDER BY epoch DESC LIMIT ?)").bind(s.symbol,s.provider,s.tf,COUNT_CAP).all()).results?.[0];
     if(r)v={n:r.n,first:r.first,capped:r.n>=COUNT_CAP,at:now};}catch{v=null;}
@@ -1725,13 +1753,27 @@ const DEAD_NOTES=[[/mintick|instrument metadata/i,"The job needed verified instr
 const deadNote=e=>{for(const [re,t,a] of DEAD_NOTES)if(re.test(e||""))return [t,a];return ["The job used up its retries. The error is kept as evidence.","Review the error text. The runner will not retry this job by itself."];};
 
 // One lean read-only summary. A failed query yields null for that section so the page can say "unavailable" instead of guessing.
+// Same idea as lab.mjs: live statuses by index, lifetime DONE per kind cached for DONE_TTL seconds; rounds read per kind from the end of the index.
+const DONE_TTL=600,DONE_MEMO=new WeakMap();
+async function jobCounts(db,now,q){
+  const live=await q("SELECT kind,status,COUNT(*) AS n FROM lab_jobs WHERE status IN ('PENDING','RUNNING','DEAD') GROUP BY kind,status");
+  if(live===null)return null;
+  const base=db?.[Symbol.for("quorum.rawdb")]??db;let m=typeof base==="object"&&base?DONE_MEMO.get(base):null;
+  if(!(m&&now-m.at<DONE_TTL)){const d=await q("SELECT kind,COUNT(*) AS n FROM lab_jobs WHERE status='DONE' GROUP BY kind");if(d===null)return live;m={at:now,rows:d.map(r=>({kind:r.kind,status:"DONE",n:r.n}))};if(typeof base==="object"&&base)DONE_MEMO.set(base,m);}
+  return [...live,...m.rows];
+}
+async function recentRounds(q){
+  const parts=await Promise.all(["DISCOVERY_ROUND","RESEARCH_ROUND"].map(k=>q("SELECT kind,status,updated_at,result_json FROM lab_jobs WHERE kind=? AND result_json IS NOT NULL ORDER BY updated_at DESC LIMIT 24",k)));
+  if(parts.some(x=>x===null))return null;
+  return parts.flat().sort((a,b)=>b.updated_at-a.updated_at).slice(0,24);
+}
 async function appData(db,now,budget=null){
   const q=async(sql,...p)=>{try{return (await db.prepare(sql).bind(...p).all()).results??[];}catch{return null;}};
   const [streams,gateway,jobs,rounds,events,workers,vault,rej,dead]=await Promise.all([
     q("SELECT m.symbol,m.provider,m.timeframe_seconds AS tf,c.status,c.last_candle_epoch,c.last_attempt_at,c.last_success_at,c.failure_count FROM quorum_markets m LEFT JOIN quorum_collectors c ON c.symbol=m.symbol AND c.provider=m.provider AND c.timeframe_seconds=m.timeframe_seconds WHERE m.enabled=1 ORDER BY m.symbol,m.provider,m.timeframe_seconds"),
     q("SELECT provider,status,reason,failures,next_probe_at,updated_at FROM quorum_provider_gateway"),
-    q("SELECT kind,status,COUNT(*) AS n FROM lab_jobs GROUP BY kind,status"),
-    q("SELECT kind,status,updated_at,result_json FROM lab_jobs WHERE kind IN ('DISCOVERY_ROUND','RESEARCH_ROUND') AND result_json IS NOT NULL ORDER BY updated_at DESC LIMIT 24"),
+    jobCounts(db,now,q),
+    recentRounds(q),
     q("SELECT severity,event_type,COUNT(*) AS n,MAX(created_at) AS last_at FROM quorum_system_events WHERE created_at>? GROUP BY severity,event_type ORDER BY n DESC LIMIT 20",now-86400),
     q("SELECT worker_id,status,heartbeat_at FROM quorum_workers ORDER BY heartbeat_at DESC LIMIT 40"),
     q("SELECT status,updated_at FROM quorum_ct_vault WHERE id=1"),
@@ -3642,7 +3684,7 @@ export function meteredDb(db,tally,source="worker"){
       const r=await real.all();add(r?.meta,sql);const row=r?.results?.[0]??null;return col===undefined?row:(row?row[col]:null);};
     const v=real[k];return typeof v==="function"?v.bind(real):v;}});
   return {prepare:sql=>wrap(db.prepare(sql),sql),batch:async list=>{const out=await db.batch(list.map(x=>x?.[RAW]??x));out.forEach((r,i)=>add(r?.meta,list[i]?.[SQL]));return out;},
-    exec:(...a)=>db.exec(...a)};
+    exec:(...a)=>db.exec(...a),[Symbol.for("quorum.rawdb")]:db};   // the raw handle is a stable key for caches: each request gets a new metered wrapper
 }
 // Flushes the heaviest statements into quorum_query_profile (additive table in cloud/lab-schema.sql; a missing table is ignored).
 export async function flushQueryProfile(rawDb,now,force=false){
@@ -3676,19 +3718,59 @@ export async function recordReads(db,now,tally,source="worker-scheduled"){
 }
 // HTTP requests (dashboard polling, APIs) are metered too, but flushed in batches so metering never adds a write per request.
 const HTTP_PENDING={reads:0,writes:0,flushedAt:0};
+// Route and caller-category diagnostics (privacy-safe): the route is matched against a fixed allow-list (unknown paths collapse to "other",
+// so scanners cannot create keys), and the caller is only a coarse class derived from header PRESENCE (never the identity, token, cookie or any
+// parameter). The class is a hint, not an authentication result. Written into quorum_query_profile as ROUTE|route|caller, at most ROUTE_TOP rows
+// per flush, so it needs no new table and no migration.
+export const ROUTE_TOP=24,ROUTE_FLUSH_SECONDS=600,ROUTE_MAX=80;
+const ROUTE_EXACT=new Set(["/","/app","/lab","/advisory","/dashboard","/dashboard/home","/dashboard/classic","/api/health","/api/home","/api/research","/api/advisory","/api/advisory/explain","/api/evolution/status","/api/app/summary","/api/app/mtf","/api/lab/overview","/api/lab/strategy","/api/lab/export","/api/lab/files","/api/lab/outbox/pending","/api/lab/outbox/ack","/api/lab/outbox/test","/api/lab/report/daily","/api/lab/upload","/api/lab/control"]);
+const ROUTE_PREFIX=[["/api/lab/file/","/api/lab/file/*"],["/api/strategy/","/api/strategy/*"],["/api/ctrader/","/api/ctrader/*"],["/api/lab/","/api/lab/*"]];
+export function routeClass(path){
+  const p=String(path||"/").replace(/\/+$/,"")||"/";
+  if(ROUTE_EXACT.has(p))return p;
+  for(const [pre,label] of ROUTE_PREFIX)if(p.startsWith(pre))return label;
+  return "other";
+}
+export function callerClass(headers){
+  const h=n=>{try{return headers?.get?.(n)??null;}catch{return null;}};
+  const auth=h("cf-access-client-id")?"service-token":(h("cf-access-jwt-assertion")?"access-jwt":"none");
+  const ua=String(h("user-agent")||""),agent=/^Mozilla\//.test(ua)?"browser":(ua?"tool":"unknown");
+  return auth+"/"+agent;
+}
+const ROUTES={map:new Map(),flushedAt:0};
+export function noteRoute(request,reads){
+  try{
+    const key=routeClass(new URL(request.url).pathname)+"|"+callerClass(request.headers),e=ROUTES.map.get(key)??{calls:0,rows:0};
+    if(!ROUTES.flushedAt)ROUTES.flushedAt=Math.floor(Date.now()/1000);   // first flush one interval after the isolate's first request, never on it
+    e.calls++;e.rows+=Number(reads)||0;ROUTES.map.set(key,e);
+    if(ROUTES.map.size>ROUTE_MAX)ROUTES.map=new Map([...ROUTES.map].sort((a,b)=>b[1].rows-a[1].rows).slice(0,Math.floor(ROUTE_MAX/2)));
+  }catch{}
+}
+export async function flushRouteProfile(rawDb,now,force=false){
+  if(!force&&now-ROUTES.flushedAt<ROUTE_FLUSH_SECONDS)return 0;
+  ROUTES.flushedAt=now;
+  const top=[...ROUTES.map].sort((a,b)=>b[1].calls-a[1].calls).slice(0,ROUTE_TOP);
+  ROUTES.map=new Map();
+  if(!top.length)return 0;
+  try{
+    await rawDb.batch(top.map(([k,e])=>rawDb.prepare("INSERT INTO quorum_query_profile(day,sig,calls,rows_read,updated_at) VALUES (?,?,?,?,?) ON CONFLICT(day,sig) DO UPDATE SET calls=calls+excluded.calls,rows_read=rows_read+excluded.rows_read,updated_at=excluded.updated_at").bind(budgetDay(now),"ROUTE|"+k,e.calls,e.rows,now)));
+    return top.length;
+  }catch{return 0;}
+}
 export async function noteHttpUsage(rawDb,t,now=Math.floor(Date.now()/1000)){
   HTTP_PENDING.reads+=t.reads;HTTP_PENDING.writes+=t.writes;
   if(HTTP_PENDING.reads>=300&&now-HTTP_PENDING.flushedAt>=60){
     const out={reads:HTTP_PENDING.reads,writes:HTTP_PENDING.writes};HTTP_PENDING.reads=0;HTTP_PENDING.writes=0;HTTP_PENDING.flushedAt=now;
     await recordReads(rawDb,now,out,"worker-http");
   }
+  await flushRouteProfile(rawDb,now);
   await flushReadCategories(rawDb,now);   // hourly-throttled; an HTTP isolate keeps its own counters and would otherwise never write them
 }
 export function withHttpMeter(handler){
   return async (request,env,ctx)=>{
     const t={reads:0,writes:0},raw=env?.RESEARCH_DB;
     const metered=raw&&typeof raw.prepare==="function"?{...env,RESEARCH_DB:meteredDb(raw,t,"http")}:env;
-    try{return await handler(request,metered,ctx);}finally{if(raw&&typeof raw.prepare==="function")await noteHttpUsage(raw,t);}
+    try{return await handler(request,metered,ctx);}finally{noteRoute(request,t.reads);if(raw&&typeof raw.prepare==="function")await noteHttpUsage(raw,t);}
   };
 }
 

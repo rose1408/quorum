@@ -254,7 +254,7 @@ test("overview is memoised for 60 s, refreshed by writes, and the page polls pol
   resetOverviewCache();
   const db=d1();db.exec(schema());
   let calls=0;const raw=db.prepare.bind(db);
-  const spy={prepare:sql=>{if(/FROM lab_jobs GROUP BY status/.test(sql))calls++;return raw(sql);}};
+  const spy={prepare:sql=>{if(/FROM lab_jobs WHERE status IN \('PENDING','RUNNING','DEAD'\) GROUP BY status/.test(sql))calls++;return raw(sql);}};
   const env={RESEARCH_DB:spy};
   const get=async(u,t)=>labRoute(new Request("https://x"+u),env,{}, {authorizeOwner:async()=>true,now:()=>t});
   await get("/api/lab/overview",1000);await get("/api/lab/overview",1030);assert.equal(calls,1);
