@@ -13,7 +13,7 @@ test("MTF Scalper research data route returns the four paper tests (three gold, 
   raw.prepare("INSERT INTO quorum_vta_state VALUES ('status:vta_asia_breakout','{\"bars\":60,\"last\":1797950700,\"status\":\"EVALUATED\",\"lastSignal\":1797932700}',1)").run();
   const r=await appRoute(req("/api/app/mtf"),{RESEARCH_DB:d1(raw)},{},{authorizeOwner:allow});
   assert.equal(r.status,200);const j=await r.json();
-  assert.equal(j.trading_enabled,false);assert.deepEqual(j.tests.map(t=>t.label),["Asia breakout","Momentum stall","HYP3RSHOT","US30 overnight hold"]);
+  assert.equal(j.trading_enabled,false);assert.deepEqual(j.tests.map(t=>t.label),["Asia breakout","Momentum stall","HYP3RSHOT","US30 overnight hold","US30 stretch fade (20-day, 2 sigma)"]);
   const a=j.tests[0];assert.equal(a.all.trades,1);assert.equal(a.withinCap.netR,1.5);assert.equal(a.status.status,"EVALUATED");assert.equal(a.recent.length,1);
 });
 test("the dashboard has its own MTF Scalper research tab and no VTA wording",()=>{

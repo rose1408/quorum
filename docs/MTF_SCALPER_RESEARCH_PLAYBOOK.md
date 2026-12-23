@@ -60,3 +60,9 @@ read from slides and storyboard frames. Rules taught only verbally in Tagalog ma
 Rule: long at the 16:00 New York close, flat at the next weekday's 09:30 New York open; no stop; 3-point cost. Backtest (Exness US30m
 2024-2026): +7,783 points over 760 nights, 2024 +2,038 / 2025 -1,061 / 2026 +6,806. Judge only after 30+ nights; one losing year means
 the edge may be the 2024-2026 bull market rather than a time-of-day effect.
+
+## US30 stretch fade (paper test since 2026-12-23)
+- Source: owner-supplied research on overreaction reversals; tested on the owner's Exness US30m data 2024-2026.
+- Rule: if a daily close is 2 standard deviations above its 20-day average, sell; 2 below, buy; exit at the next daily close. No stop, 3-point cost.
+- Study: +5,558 points over 139 trades, 51% winners, every year positive; all 15 lookback/threshold variations profitable, each weak alone (t about 0.8-2). The research paper's own definition (abnormal one-day return) did not hold up.
+- Judge it after about 30 live trades (2-4 signals a month, so several months).

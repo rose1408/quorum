@@ -301,3 +301,10 @@ See docs/COMPLETION_LEDGER.md (last section): Premium Fusion M5 round died on a 
 - Evidence (local Exness US30m 2024-2026, not committed): +7,783 points over 760 nights, but 2025 lost 1,061 points; t = 1.1 (weak).
   Session/news research the same day (NFP/CPI/FOMC rules, ORBs, gold session drift, Gemini ideas) found no rule that passed.
 - Advisory/paper only; no orders.
+
+## 2026-12-23 — US30 stretch fade paper test (owner-approved)
+- New live-only paper test `us30_stretch_fade` in `cloud/vta-runner.mjs`, shown as a fifth card on the MTF Scalper research tab.
+- Rule: futures day 22:00 UTC -> 22:00 UTC. At each weekday close, z = (close - mean of the previous 20 day closes) / sample standard deviation. z >= 2 sells, z <= -2 buys; exit at the next weekday close. No stop, 3-point cost, results in index points.
+- Live-only: a day is used only if the run happens within 20 minutes of that day ending. Warm-up: needs 21 completed weekday days of BiQuote US30 M5 candles (feed starts 2026-11-27), so the first possible signal is in late December 2026.
+- Owner chose the 20-day window because Quorum's US30 history is too short for 100 days. Study (owner's local Exness data, not stored here): +5,558 points over 139 trades 2024-2026, every year positive, weak per-setting evidence.
+- No schema change. Tests: `cloud/us30-stretch.test.mjs`.
