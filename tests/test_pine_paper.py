@@ -58,7 +58,26 @@ class PaperTests(unittest.TestCase):
         self.assertGreaterEqual(w.status(cid)["trades"], 20)
         evidence = db.execute("SELECT evidence FROM rl_states WHERE state='REVIEW_ELIGIBLE'").fetchone()[0]
         self.assertIn('"human_review_required":true', evidence)
-        self.assertEqual(w.step(cid, self.data, now=self.data[-1].ts + 600), "REVIEW_ELIGIBLE")   # terminal; no further changes
+        self.assertEqual(w.step(cid, self.data, now=self.data[-1].ts + 600), "REVIEW_ELIGIBLE")   # still observed and still eligible while the evidence holds
+
+    def test_eligibility_is_withdrawn_when_the_evidence_deteriorates(self):
+        from unittest import mock
+        from quorum import pine_paper
+        db, L, S, cid = passed_candidate(self, self.data[:self.cut])
+        w = PaperWatch(db, L, S)
+        w.start(cid, self.data[:self.cut + 1], now=self.freeze, spread=0.5)
+        self.assertEqual(w.step(cid, self.data, now=self.data[-1].ts + 300), "REVIEW_ELIGIBLE")
+        n_trades = w.status(cid)["trades"]
+        with mock.patch.object(pine_paper, "MAX_LOSS_STREAK", 1), mock.patch.object(pine_paper, "MAX_DRAWDOWN", 0.0):
+            self.assertEqual(w.step(cid, self.data, now=self.data[-1].ts + 900), "SUSPENDED")
+        self.assertEqual(w.status(cid)["state"], "SUSPENDED")
+        self.assertEqual(w.status(cid)["trades"], n_trades, "no trade is rewritten or removed")
+        self.assertEqual(L.state(cid), "REVIEW_ELIGIBLE", "the append-only research ledger keeps its history")
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM rl_experiments WHERE kind='eligibility_withdrawn'").fetchone()[0], 1)
+        self.assertEqual(w.step(cid, self.data, now=self.data[-1].ts + 1200), "SUSPENDED")     # terminal: a changed strategy is a new version
+        from quorum.research_alerts import from_watch
+        self.assertTrue(from_watch(db, cid, "SUSPENDED", w.status(cid), now=self.data[-1].ts + 1300))
+        self.assertEqual(db.execute("SELECT kind FROM rl_alerts").fetchone()[0], "CRITICAL_RESEARCH_BLOCKER")
 
     def test_edge_that_disappears_after_freeze_is_not_eligible(self):
         db, L, S, cid = passed_candidate(self, self.data[:self.cut])

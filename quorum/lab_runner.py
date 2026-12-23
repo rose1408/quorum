@@ -458,7 +458,7 @@ class Runner:
     def _paper_targets(self):
         out = []
         try:
-            out += [r["artifact_id"] for r in self.backend.query("SELECT artifact_id FROM pp_watch WHERE state='ACTIVE'")]
+            out += [r["artifact_id"] for r in self.backend.query("SELECT artifact_id FROM pp_watch WHERE state IN ('ACTIVE','REVIEW_ELIGIBLE')")]
         except Exception:
             pass
         try:
