@@ -11,6 +11,8 @@ import json
 import os
 import re
 import stat
+import subprocess
+import tempfile
 
 SCHEMA = 1
 MANIFEST_NAME = "MANIFEST.json"
@@ -89,6 +91,69 @@ def symlinked_entries(package_dir: str) -> list:
             if os.path.islink(full):
                 out.append(os.path.relpath(full, package_dir).replace(os.sep, "/"))
     return sorted(out)
+
+
+_CLOSURE_SCRIPT = r"""
+const vm=require('vm'),fs=require('fs');
+const src=fs.readFileSync(process.argv[1],'utf8');
+const out={ok:false};
+try{
+  // 1. V8's own module parser: every static import and re-export specifier
+  const m=new vm.SourceTextModule(src,{identifier:'bundle'});
+  out.static=m.moduleRequests.map(r=>r.specifier);
+  // 2. a real JavaScript parser (the acorn that ships inside Node): dynamic import() and require() are found in the syntax tree, so comments, strings, regular-expression
+  //    literals, template substitutions and escaped identifiers cannot hide or fake them
+  const acorn=require('internal/deps/acorn/acorn/dist/acorn');
+  const ast=acorn.parse(src,{ecmaVersion:'latest',sourceType:'module',allowAwaitOutsideFunction:true,allowHashBang:true});
+  out.dynamic=0;out.require=0;out.staticSyntax=0;
+  const stack=[ast];
+  while(stack.length){
+    const n=stack.pop();
+    if(Array.isArray(n)){for(const x of n)stack.push(x);continue;}
+    if(!n||typeof n!=='object'||typeof n.type!=='string')continue;
+    if(n.type==='ImportExpression')out.dynamic++;
+    else if(n.type==='CallExpression'&&n.callee.type==='Identifier'&&n.callee.name==='require')out.require++;
+    else if(n.type==='ImportDeclaration'||n.type==='ExportAllDeclaration'||(n.type==='ExportNamedDeclaration'&&n.source))out.staticSyntax++;
+    for(const k of Object.keys(n)){const v=n[k];if(v&&typeof v==='object')stack.push(v);}
+  }
+  if(out.staticSyntax!==out.static.length)throw new Error('parser disagreement on static imports');
+  out.ok=true;
+}catch(e){out.error=String(e&&e.message||e).slice(0,200);}
+process.stdout.write(JSON.stringify(out));
+"""
+
+
+def closure_problems(bundle_path: str, allowed_specifiers=()) -> list:
+    """Dependency closure of a Worker bundle that must be deployed as ONE file. Static imports and re-exports are read by V8's module parser, and dynamic `import()` and
+    `require()` calls are found in the syntax tree produced by a real JavaScript parser (never by text matching). Any static specifier that is not explicitly allowed,
+    any dynamic import and any require call is a problem. If either parser cannot run or disagrees, the answer is a problem (fail closed)."""
+    try:
+        with open(bundle_path, "rb") as f:
+            raw = f.read()
+        raw.decode("utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        return [f"bundle unreadable for the dependency check ({type(exc).__name__})"]
+    why = []
+    try:
+        with tempfile.TemporaryDirectory() as d:                       # a private copy, so nothing beside the bundle can influence the parser
+            p = os.path.join(d, "bundle.mjs")
+            with open(p, "wb") as f:
+                f.write(raw)
+            r = subprocess.run(["node", "--experimental-vm-modules", "--expose-internals", "--no-warnings", "-e", _CLOSURE_SCRIPT, p], capture_output=True, text=True, timeout=60, cwd=d)
+        res = json.loads(r.stdout) if r.returncode == 0 and r.stdout else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        res = None
+    if not isinstance(res, dict):
+        return ["dependency closure could not be checked (node module parser unavailable)"]
+    if not res.get("ok"):
+        return [f"bundle could not be validated as a self-contained ES module: {res.get('error')}"]
+    allowed = set(allowed_specifiers)
+    why += [f"unresolved module dependency {spec!r}: the bundle is not self-contained" for spec in res["static"] if spec not in allowed]
+    if res.get("dynamic"):
+        why.append(f"bundle contains {res['dynamic']} dynamic import(...) expression(s)")
+    if res.get("require"):
+        why.append(f"bundle contains {res['require']} require(...) call(s)")
+    return why
 
 
 def build(package_dir: str, *, package_version: str, public_commit: str, private_commit: str, tests: dict, bundle_path: str | None = None,
@@ -199,6 +264,8 @@ def verify_bytes(package_dir: str, manifest_bytes: bytes, *, expected_version: s
             why.append("bundle is missing from disk")
         elif sha256_file(bundle_path) != b["sha256"]:
             why.append("bundle SHA-256 differs from the manifest")
+        if os.path.isfile(bundle_path):
+            why += closure_problems(bundle_path)                       # a hash only proves which bytes; closure proves those bytes can run alone
     return why
 
 
