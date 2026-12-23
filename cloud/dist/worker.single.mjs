@@ -2188,17 +2188,17 @@ function appMain(){
     const tot=x=>x&&x.trades?x.trades+(x.trades===1?" trade · ":" trades · ")+x.wins+(x.wins===1?" win · ":" wins · ")+rr(x.netR)+" · "+money(x.netUsd):"None yet";
     const STATE={EVALUATED:["Running","green"],OUT_OF_WINDOW:["Waiting for its window","grey"],WARMING_UP:["Warming up","amber"]};
     root.append(card("About these tests",el("div",null,
-      note("Paper tests from your MTF Scalper research: three gold (XAUUSD) tests and one US30 test, run online by Quorum on its own candles. Gold: entry at the signal candle's close, stop checked before target, $0.25 cost per trade, 0.01 lot ($1 per $1 move). No orders are ever placed.","muted"),
+      note("Paper tests from your MTF Scalper research: three gold (XAUUSD) tests and two US30 tests, run online by Quorum on its own candles. Gold: entry at the signal candle's close, stop checked before target, $0.25 cost per trade, 0.01 lot ($1 per $1 move). No orders are ever placed.","muted"),
       note("Live only: a trade is opened only when its signal candle has just closed (within 15 minutes for M5, 20 for M15). Signals found later, after an outage or a late feed, are never filled in afterwards.","muted"),
       note("Judge each test only after 15 to 30 closed trades, and compare it with its backtest line. Do not change the rules while a test is running.","muted")),"span2","live"));
     for(const x of M.tests){
       const st=x.status&&STATE[x.status.status]||["Not evaluated yet","grey"],o=x.open;
       if(x.kind==="points"){const p=v=>(v>=0?"+":"")+v.toFixed(1)+" pts",a=x.all||{};
         root.append(card(x.label+" · M5",el("div",null,
-          note("Buy US30 at the 16:00 New York close and sell at the next weekday's 09:30 New York open. No stop and no target, as tested. Results are in index points after a 3-point cost.","muted"),
+          note(x.rule==="us30_stretch_fade"?"At each day's close (22:00 UTC futures day): if US30 is 2 standard deviations above its 20-day average, sell; if 2 below, buy. Exit at the next day's close. No stop and no target, as tested. Results are in index points after a 3-point cost.":"Buy US30 at the 16:00 New York close and sell at the next weekday's 09:30 New York open. No stop and no target, as tested. Results are in index points after a 3-point cost.","muted"),
           kv([["Status",badge(st[0],st[1])],["Last candle checked",x.status?when(x.status.last):"—"],["Last entry",x.status&&x.status.lastSignal?when(x.status.lastSignal):"None yet"],
-            ["All nights",a.trades?a.trades+(a.trades===1?" night · ":" nights · ")+a.wins+" up · "+p(a.netPoints)+" · "+(a.netPct>=0?"+":"")+a.netPct.toFixed(2)+"%":"None yet"],
-            ["Open paper trade",o?"BUY "+o.entry.toFixed(1)+" · since "+when(o.entry_epoch):"None"]]),
+            [x.rule==="us30_stretch_fade"?"All trades":"All nights",a.trades?a.trades+(x.rule==="us30_stretch_fade"?(a.trades===1?" trade · ":" trades · ")+a.wins+" won · ":(a.trades===1?" night · ":" nights · ")+a.wins+" up · ")+p(a.netPoints)+" · "+(a.netPct>=0?"+":"")+a.netPct.toFixed(2)+"%":"None yet"],
+            ["Open paper trade",o?(o.side<0?"SELL ":"BUY ")+o.entry.toFixed(1)+" · since "+when(o.entry_epoch):"None"]]),
           (x.recent||[]).length?table(["Entry","Exit","Result"],x.recent.map(t=>[when(t.entry_epoch),when(t.exit_epoch),p(t.r)])):note("No closed paper trade yet."),
           note("Backtest: "+x.backtest,"muted")),"","live"));continue;}
       root.append(card(x.label+" · M"+x.timeframe/60,el("div",null,
@@ -2698,11 +2698,50 @@ async function evaluateOvernight(db,now){
   await db.batch(out);return status;
 }
 
+// ---- US30 stretch fade (Dec 23 research: Exness US30m 2024-2026) ----
+// A trading day runs 22:00 UTC -> 22:00 UTC (the futures day). At each weekday's close, z = (close - mean of the previous 20 day closes) / their
+// sample standard deviation. z >= 2: short; z <= -2: long. Entry at that close, exit at the next weekday's close. No stop, 3-point cost, points kept.
+// Live-only: a day is used only if this run happens at most 20 minutes after that day ended. One position at a time; the exit is booked first.
+const STRETCH={rule:"us30_stretch_fade",label:"US30 stretch fade (20-day, 2 sigma)",tf:M5,cost:3,symbol:"US30",window:20,z:2,live:1200,
+  backtest:"Exness US30m 2024-2026, fade a daily close 2 standard deviations from its 20-day average, hold to the next close, 3-point cost, no stop: +5,558 points over 139 trades (51% winners; 2024 +1,052, 2025 +728, 2026 +3,778; worst day -2,130). All 15 tested lookback/threshold settings were profitable, but each alone is weak (t about 0.8-2)."};
+const DAYK=t=>Math.floor((t+7200)/86400); // futures-day key, same boundary as the study
+const dayEnd=k=>(k+1)*86400-7200;
+const isWeekdayKey=k=>{const w=new Date(k*86400000).getUTCDay();return w>=1&&w<=5;};
+function stretchSignal(closes,cfg=STRETCH){ // closes: oldest -> newest weekday closes, last one is the signal day
+  if(closes.length<cfg.window+1)return null;
+  const prev=closes.slice(-cfg.window-1,-1),c=closes[closes.length-1],m=prev.reduce((a,x)=>a+x,0)/prev.length;
+  const sd=Math.sqrt(prev.reduce((a,x)=>a+(x-m)**2,0)/(prev.length-1));if(!(sd>0))return null;
+  const z=(c-m)/sd;return {z,side:z>=cfg.z?-1:z<=-cfg.z?1:0};
+}
+async function dayCloses(db,fromK,toK){ // last stored candle of each weekday futures day with at least 100 candles
+  const r=(await db.prepare(`SELECT c.epoch,c.close FROM quorum_candles c JOIN (SELECT MAX(epoch) AS e FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? AND epoch>=? AND epoch<? GROUP BY (epoch+7200)/86400 HAVING COUNT(*)>=100) m ON c.epoch=m.e WHERE c.symbol=? AND c.provider=? AND c.timeframe_seconds=? ORDER BY c.epoch`)
+    .bind(STRETCH.symbol,VTA_PROVIDER,M5,dayEnd(fromK-1),dayEnd(toK),STRETCH.symbol,VTA_PROVIDER,M5).all()).results??[];
+  return r.map(x=>({k:DAYK(x.epoch),epoch:x.epoch,close:x.close})).filter(x=>isWeekdayKey(x.k));
+}
+async function evaluateStretch(db,now){
+  const R=STRETCH.rule,out=[],kNow=DAYK(now),done=kNow-1; // the newest completed futures day
+  const latest=(await db.prepare("SELECT MAX(epoch) AS e FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=?").bind(STRETCH.symbol,VTA_PROVIDER,M5).first())?.e??null;
+  if(!latest)return "NO_DATA";
+  const days=await dayCloses(db,done-45,done);let pos=await openTradeOf(db,R),last=null,status="EVALUATED";
+  if(pos){const nx=days.find(d=>d.k>DAYK(pos.entry_epoch)); // exit at the next weekday close after entry
+    if(nx){const pts=pos.side*(nx.close-pos.entry)-STRETCH.cost;
+      out.push(db.prepare(TRADE_PUT).bind(...tradeRow({...pos,status:"EXIT_NEXT_CLOSE",exit_epoch:nx.epoch,exit_price:nx.close,r:pts,pnl_usd:null,bars:Math.round((nx.epoch-pos.entry_epoch)/M5),checked_epoch:nx.epoch},now)));pos=null;}}
+  const today=days.length?days[days.length-1]:null;
+  if(!today||today.k!==done||now-dayEnd(done)>STRETCH.live)status=isWeekdayKey(done)?"EVALUATED":"OUT_OF_WINDOW";
+  else if(days.length<STRETCH.window+1)status="WARMING_UP";
+  else if(!pos){const s=stretchSignal(days.map(d=>d.close));
+    if(s&&s.side){const already=await db.prepare("SELECT 1 AS x FROM quorum_vta_trades WHERE rule=? AND entry_epoch=?").bind(R,today.epoch).first();
+      if(!already){out.push(db.prepare(SIGNAL).bind(R,today.epoch,M5,s.side,today.close,0,0,1,null,now));
+        out.push(db.prepare(TRADE_PUT).bind(...tradeRow({rule:R,entry_epoch:today.epoch,side:s.side,entry:today.close,stop:0,target:0,risk:1,cost:STRETCH.cost,risk_usd:0,fits_cap:true,capped_from:null,bars:0,status:"OPEN",checked_epoch:today.epoch,created_at:now},now)));last=today.epoch;}}}
+  out.push(ruleStatus(db,R,days.length,latest,status,last,now));
+  await db.batch(out);return status;
+}
+
 // One scheduled pass. A failure in one part never stops the others or the worker.
 async function evaluateVta(db,now){
   const done=[];let trend=null;
   try{trend=await updateTrend(db,now);done.push(["trend",trend?.n??0]);}catch(e){done.push(["trend","ERROR"]);console.warn("Quorum VTA trend failed: "+String(e?.message??e).slice(0,200));}
-  for(const [name,fn] of [["m5",evaluateM5],["asia",evaluateAsia],["us30_overnight",(d,n)=>evaluateOvernight(d,n)]]){
+  for(const [name,fn] of [["m5",evaluateM5],["asia",evaluateAsia],["us30_overnight",(d,n)=>evaluateOvernight(d,n)],["us30_stretch_fade",(d,n)=>evaluateStretch(d,n)]]){
     try{done.push([name,await fn(db,now,trend)]);}catch(e){done.push([name,"ERROR"]);console.warn("Quorum VTA "+name+" failed: "+String(e?.message??e).slice(0,200));}
   }
   return done;
@@ -2717,10 +2756,10 @@ async function vtaSummary(db){
   return Object.entries(VTA_TESTS).map(([rule,cfg])=>{const mine=rows.filter(t=>t.rule===rule),closed=mine.filter(t=>t.status!=="OPEN");
     const st=status[rule]?{...status[rule],lastSignal:lastSig[rule]??null}:null;
     return {rule,label:cfg.label,timeframe:cfg.tf,status:st,all:tot(closed),withinCap:tot(closed.filter(t=>t.fits_cap)),open:mine.find(t=>t.status==="OPEN")??null,
-      recent:closed.slice(0,5),backtest:cfg.backtest};}).concat([(()=>{const R=OVERNIGHT.rule,mine=rows.filter(t=>t.rule===R),closed=mine.filter(t=>t.status!=="OPEN");
+      recent:closed.slice(0,5),backtest:cfg.backtest};}).concat([OVERNIGHT,STRETCH].map(cfg=>{const R=cfg.rule,mine=rows.filter(t=>t.rule===R),closed=mine.filter(t=>t.status!=="OPEN");
     const pts=closed.reduce((a,t)=>a+t.r,0),pct=closed.reduce((a,t)=>a+(t.r/t.entry)*100,0);
-    return {rule:R,label:OVERNIGHT.label,timeframe:M5,kind:"points",status:status[R]?{...status[R],lastSignal:lastSig[R]??null}:null,
-      all:{trades:closed.length,wins:closed.filter(t=>t.r>0).length,netPoints:pts,netPct:pct},open:mine.find(t=>t.status==="OPEN")??null,recent:closed.slice(0,5),backtest:OVERNIGHT.backtest};})()]);
+    return {rule:R,label:cfg.label,timeframe:M5,kind:"points",status:status[R]?{...status[R],lastSignal:lastSig[R]??null}:null,
+      all:{trades:closed.length,wins:closed.filter(t=>t.r>0).length,netPoints:pts,netPct:pct},open:mine.find(t=>t.status==="OPEN")??null,recent:closed.slice(0,5),backtest:cfg.backtest};}));
 }
 
 return {evaluateVta,vtaSummary};
