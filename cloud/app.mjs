@@ -516,10 +516,11 @@ function appMain(){
     if(!M||!Array.isArray(M.tests)){root.append(unavailable("MTF Scalper research"));if(S.err.mtf)root.append(note(S.err.mtf,"warn"));return;}
     const fr=freshness(["mtf"]);if(fr)root.append(fr);
     const money=v=>Number.isFinite(v)?(v>=0?"+$":"-$")+Math.abs(v).toFixed(2):"—",rr=v=>Number.isFinite(v)?(v>=0?"+":"")+v.toFixed(2)+"R":"—";
-    const tot=x=>x&&x.trades?x.trades+" trades · "+x.wins+" wins · "+rr(x.netR)+" · "+money(x.netUsd):"None yet";
+    const tot=x=>x&&x.trades?x.trades+(x.trades===1?" trade · ":" trades · ")+x.wins+(x.wins===1?" win · ":" wins · ")+rr(x.netR)+" · "+money(x.netUsd):"None yet";
     const STATE={EVALUATED:["Running","green"],OUT_OF_WINDOW:["Waiting for its window","grey"],WARMING_UP:["Warming up","amber"]};
     root.append(card("About these tests",el("div",null,
       note("Gold (XAUUSD) paper tests from your MTF Scalper research, run online by Quorum on its own gold candles. Entry at the signal candle's close, stop checked before target, $0.25 cost per trade, 0.01 lot ($1 per $1 move). No orders are ever placed.","muted"),
+      note("Live only: a trade is opened only when its signal candle has just closed (within 15 minutes for M5, 20 for M15). Signals found later, after an outage or a late feed, are never filled in afterwards.","muted"),
       note("Judge each test only after 15 to 30 closed trades, and compare it with its backtest line. Do not change the rules while a test is running.","muted")),"span2","live"));
     for(const x of M.tests){
       const st=x.status&&STATE[x.status.status]||["Not evaluated yet","grey"],o=x.open;

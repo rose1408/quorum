@@ -30,3 +30,6 @@ test("the Worker routes /api/app/mtf to the dashboard (owner auth required, neve
   const bundle=readFileSync(new URL("./dist/worker.single.mjs",import.meta.url),"utf8");
   assert.match(bundle,/path==="\/api\/app\/mtf"\)\{/);
 });
+test("counts read naturally and the tab says the record is live only",()=>{
+  assert.match(APP_PAGE,/" trade · ":" trades · "/);assert.match(APP_PAGE,/Live only:/);
+});
