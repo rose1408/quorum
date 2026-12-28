@@ -442,7 +442,9 @@ def _research_round(ledger, store, *, source, candles, tf, symbol, provider, now
         reasons.append("TOO_FEW_HOLDOUT_TRADES")
     if h_m["net"] <= 0:
         reasons.append("HOLDOUT_NOT_POSITIVE")
-    if not sig["significant"]:
+    if sig["validity_blockers"]:
+        reasons.append("STATISTICAL_VALIDITY_NOT_ESTABLISHED")      # the specific blockers are in report["multiple_testing"]["validity_blockers"]
+    elif not sig["significant"]:
         reasons.append("NOT_SIGNIFICANT_AFTER_MULTIPLE_TESTING")
     if h_m["net"] <= bh_m["net"] + (HOLDOUT_REL_MARGIN * bh_m["net"] if bh_m["net"] > 0 else 0.01):
         reasons.append("NOT_BETTER_THAN_PARENT")

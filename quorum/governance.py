@@ -164,7 +164,7 @@ def reconcile_report(db) -> dict:
 #   * Test: one-sided t-test of the mean whole-position return with an EFFECTIVE sample size n_eff = n(1-rho)/(1+rho), where rho is the UPPER 95% bound of the
 #     lag-1 autocorrelation (rho_hat + 1.645/sqrt(n), clipped to [0, 0.95]); n_eff >= 3; Student-t reference with n_eff-1 degrees of freedom.
 #     Positive autocorrelation (clustered regimes, overlapping holding periods) shrinks n_eff; the upper bound makes the test conservative even though rho is
-#     itself noisy at small n. Volatility clustering with symmetric shocks does not bias the mean test; skewness is covered only as far as simulated (below).
+#     itself noisy at small n. Volatility clustering with symmetric shocks does not bias the mean test. Skewness: POSITIVE skew was measured conservative (size 0.1-1.7% at skew 1.4 to 4); NEGATIVE skew below -1.5 inflates size (about 8% at -1.9), so it is a blocker (see validity_blockers).
 #   * Measured size under H0 (mean 0), nominal 5%, one-sided: n=40 -> 0.026 iid, 0.021 AR(1) 0.3, 0.023 AR(1) 0.6, 0.014 skewed R-multiples, 0.011 volatility
 #     clustering, 0.003 overlapping, 0.019 skewed+autocorrelated; n=120 -> all <= 0.037. Power cost (mean shift 0.5 sd, n=40): 0.81 iid, 0.45 AR(1) 0.3.
 #     Alternatives measured on the same scenarios and NOT adopted: moving-block bootstrap of the studentised mean (size 7-12% at n=40 under dependence: still
@@ -176,8 +176,9 @@ def reconcile_report(db) -> dict:
 #     exploration elsewhere) cannot be accounted for at all; that residual is why demo eligibility stays a human decision.
 #   * Adaptive selection: the challenger is chosen on TRAINING data; the protected holdout is looked at once per lineage (reservation + ledger), so selection
 #     among mutations does not enter the holdout test; repeated access by renamed or equivalent hypotheses is counted in the family and blocked by lineage.
-#   * Known limits: lag-1 only (higher-order dependence is not modelled); skewness beyond the simulated cases and very small n are not covered (the minimum-trade
-#     gate remains); the family count is conservative for unrelated hypotheses on the same instrument.
+#   * Known limits, ENFORCED AS PROMOTION BLOCKERS by validity_blockers() (evidence outside the validated range cannot qualify, it is not rejected as 'no edge'):
+#     SMALL_SAMPLE (< 30 holdout positions), NEGATIVE_SKEW (< -1.5), HIGHER_ORDER_DEPENDENCE (lag 2-5 autocorrelation above 2/sqrt(n)). Not machine-checkable and
+#     therefore a human gate: looks made outside Quorum (the demo package lists this risk). The family count is conservative for unrelated hypotheses on the same instrument.
 # Historical verdicts are never rewritten: records made under qp-1 keep their verdict; reassess_report() lists, read-only, which verdicts predate qp-3.
 QUALIFICATION_POLICY = "qp-3"
 ALPHA_FAMILY = 0.05
@@ -238,12 +239,41 @@ def effective_n_ttest(returns):
     return _t_sf(t, neff - 1), {"n": n, "rho_hat": round(rho, 4), "rho_upper": round(rho_up, 4), "n_eff": round(neff, 2), "t": round(t, 4)}
 
 
+MIN_SIGNIFICANCE_TRADES = 30       # below the smallest sample simulated for qp-3 (n=40 simulated; 30 leaves a margin)
+MIN_SKEW = -1.5                   # NEGATIVE skew (rare large losses) inflates the one-sided t-test: 8.2-8.4% false positives at skew -1.9, n=40-54 (measured); -1.15 is fine (3.6-4.9%)
+HIGHER_LAG_MAX = 5
+
+
+def validity_blockers(returns) -> list:
+    """Documented qp-3 limits turned into promotion blockers. Each one means 'statistical validity not established for this evidence', never 'rejected'."""
+    import math
+    r = [float(x) for x in returns]
+    n = len(r)
+    out = []
+    if n < MIN_SIGNIFICANCE_TRADES:
+        out.append("SMALL_SAMPLE")
+    if n >= 3:
+        m = sum(r) / n
+        c = [x - m for x in r]
+        v = sum(x * x for x in c)
+        if v > 0:
+            sd = math.sqrt(v / n)
+            skew = (sum(x ** 3 for x in c) / n) / (sd ** 3)
+            if skew < MIN_SKEW:                          # positive skew measured conservative (0.1-1.7% at skew 1.4-4), so it is not blocked
+                out.append("NEGATIVE_SKEW")
+            lim = 2.0 / math.sqrt(n)
+            if any(sum(c[i] * c[i - k] for i in range(k, n)) / v > lim for k in range(2, HIGHER_LAG_MAX + 1)):
+                out.append("HIGHER_ORDER_DEPENDENCE")        # qp-3 only models lag 1
+    return out
+
+
 def holdout_significance(returns, *, family_looks: int, seed: int = 0) -> dict:
     p, d = effective_n_ttest(returns)
     a = bonferroni_alpha(family_looks)
-    return {"policy": QUALIFICATION_POLICY, "test": "one-sided t-test with autocorrelation-adjusted effective sample size (upper 95% bound)", "p": p, **d,
+    blockers = validity_blockers(returns)
+    return {"validity_blockers": blockers, "policy": QUALIFICATION_POLICY, "test": "one-sided t-test with autocorrelation-adjusted effective sample size (upper 95% bound)", "p": p, **d,
             "family_looks": int(family_looks), "alpha_family": ALPHA_FAMILY, "alpha_adjusted": a, "correction": "bonferroni",
-            "significant": bool(p is not None and p <= a),
+            "significant": bool(p is not None and p <= a and not blockers),
             "limits": ["lag-1 dependence only", "family = recorded looks on this instrument and provider only", "unrecorded outside exploration cannot be counted"]}
 
 

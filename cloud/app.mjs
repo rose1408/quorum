@@ -5,6 +5,8 @@ import {vtaSummary} from "./vta-runner.mjs";
 
 // Plain-language explanations for diagnostic codes. The original code is always kept next to the explanation.
 export const REASONS={
+  NOT_SIGNIFICANT_AFTER_MULTIPLE_TESTING:"The fresh-data result was not strong enough once all related research on this market is counted.",
+  STATISTICAL_VALIDITY_NOT_ESTABLISHED:"The fresh-data result cannot be judged reliably (too few trades, extreme skew or unmodelled dependence), so it cannot qualify.",
   TOO_FEW_TRAIN_TRADES:"Too few trades in the training period to judge the idea fairly.",
   TRAIN_NOT_PROFITABLE:"Lost money, or broke even, on the training data.",
   TRAIN_PROFIT_FACTOR_LOW:"Wins did not outweigh losses by enough on the training data.",

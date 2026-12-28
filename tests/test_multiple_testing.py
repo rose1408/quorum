@@ -116,6 +116,49 @@ class Correction(unittest.TestCase):
         self.assertTrue(governance.holdout_significance([0.0] * 30, family_looks=1)["p"] == 1.0)
 
 
+class DocumentedLimitsAreBlockers(unittest.TestCase):
+    """qp-3's documented limits are enforced: evidence outside the validated range cannot qualify, however good the p-value looks."""
+
+    def test_small_sample_cannot_qualify_even_with_a_huge_edge(self):
+        r = [1.0 + 0.01 * i for i in range(20)]
+        sig = governance.holdout_significance(r, family_looks=1)
+        self.assertIn("SMALL_SAMPLE", sig["validity_blockers"])
+        self.assertFalse(sig["significant"])
+
+    def test_negative_skew_cannot_qualify_but_positive_skew_is_not_blocked(self):
+        neg = [-8.0 if i in (7, 31, 58) else 0.4 for i in range(80)]       # rare large losses
+        sig = governance.holdout_significance(neg, family_looks=1)
+        self.assertIn("NEGATIVE_SKEW", sig["validity_blockers"])
+        self.assertFalse(sig["significant"])
+        pos = [8.0 if i in (7, 31, 58) else -0.1 for i in range(80)]       # rare large wins: the test was measured conservative here
+        self.assertNotIn("NEGATIVE_SKEW", governance.holdout_significance(pos, family_looks=1)["validity_blockers"])
+
+    def test_negative_skew_inflation_that_justifies_the_blocker_is_reproducible(self):
+        rng = random.Random(9)
+        hit = sum((governance.effective_n_ttest([(1.0 if rng.random() < 0.9 else -9.0) for _ in range(54)])[0] or 1) <= 0.05 for _ in range(800))
+        self.assertGreater(hit / 800, 0.06)       # nominal 5%: this is the inflation the blocker prevents
+        rng = random.Random(9)
+        hit = sum((governance.effective_n_ttest([(9.0 if rng.random() < 0.1 else -1.0) for _ in range(54)])[0] or 1) <= 0.05 for _ in range(800))
+        self.assertLess(hit / 800, 0.03)          # positive skew is conservative, hence not blocked
+
+    def test_higher_order_dependence_cannot_qualify(self):
+        data = [1.0 if i % 3 == 0 else -0.2 for i in range(60)]          # a lag-3 cycle that a lag-1 model cannot see
+        sig = governance.holdout_significance(data, family_looks=1)
+        self.assertIn("HIGHER_ORDER_DEPENDENCE", sig["validity_blockers"])
+        self.assertFalse(sig["significant"])
+
+    def test_clean_evidence_has_no_blockers_and_can_qualify(self):
+        data = gen("iid", 150, random.Random(2), mu=0.7)
+        sig = governance.holdout_significance(data, family_looks=5)
+        self.assertEqual(sig["validity_blockers"], [])
+        self.assertTrue(sig["significant"])
+
+    def test_blockers_are_not_triggered_by_the_simulated_null_scenarios(self):
+        rng = random.Random(3)
+        hits = sum(bool(governance.validity_blockers(gen("ar1_0.3", 60, rng))) for _ in range(200))
+        self.assertLess(hits / 200, 0.35)        # lag-2..5 noise screen must not block most ordinary evidence
+
+
 class FamilyAccounting(unittest.TestCase):
     def ledger_with_looks(self, n, symbol="X", provider="P"):
         db = sqlite3.connect(":memory:")
