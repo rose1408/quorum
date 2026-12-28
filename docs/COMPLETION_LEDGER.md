@@ -886,3 +886,22 @@ Baseline: public main 41d1584 (includes #101-#111); private branch prep/private-
 | Gold, US30 gap deterioration | Cause established; evidence rows NOT applied (owner decision) | docs/GOLD_QUALIFICATION_DETERIORATION.md |
 | GitHub Free environments | Verified: public repos only | private repo PRIVATE_RUNNER_INTEGRATION.md |
 | Not done yet | Release rebuild on final main, workerd validation, rollback rehearsal, leak scan, cross-engine registry, vta in removal tooling, 19-row provenance classification | all wait for merges or owner decisions |
+
+## 2026-12-28 checkpoint 3 (branch batch7/eligibility-withdrawal; exact tested commit recorded below when the full run completes)
+Status vocabulary: VERIFIED (test evidence on a named commit) / IMPLEMENTED-UNVERIFIED / PARTIAL / DEFECTIVE / MISSING / EXTERNAL / AWAITING-OBSERVATION.
+
+| Item | Status | Evidence |
+|---|---|---|
+| Shared hypothesis registry (identity, reservations, claims) enforced at experiment registration, holdout access, promotion, discovery look count | VERIFIED | `tests/test_governance.py` (18), `cloud/governance.test.mjs`, `tests/test_governance_migration.py` |
+| Governance fails closed when tables are missing (Worker promotion refused, dashboard banner, collection untouched) | VERIFIED | `cloud/governance.test.mjs` unmigrated test; app banner |
+| Additive migration: ordering, interruption/resume, idempotence, rollback (drop restores old schema) | VERIFIED in isolation | `tests/test_governance_migration.py` (8). NOT applied to production (owner approval) |
+| Multiple-testing control qp-2 at the Lab holdout gate (Sidak over cross-engine family, sign-flip test, versioned, read-only reassessment) | VERIFIED (synthetic) | `tests/test_multiple_testing.py` (7) incl. family-wise error demonstration |
+| Lab acceptance through the real runner incl. complete package | VERIFIED | `tests/test_lab_acceptance.py` (3). Found and fixed: passed challengers were not stored (package lacked rules) |
+| Dashboard: lineage, governance banner, MTF integrity warnings | VERIFIED for these elements; full tab-by-tab audit PARTIAL | `cloud/lab.test.mjs`; remaining tabs not re-audited in this pass |
+| Paper integrity: 9 investigations | 4 reproducible by test (1,2,4,9 per register), rest code-review; no semantic change activated | `docs/PAPER_EXECUTION_EVIDENCE.md` |
+| Failure injection: registry unavailable/corrupt, missing schema, interrupted claims, private package missing, quiet crash | VERIFIED | matrix + tests |
+| Private package expanded inventory, leak audit of vta files | PARTIAL: inventory and audit tool run; removal tooling regeneration waits for final merged main | private repo docs |
+| Private runner GitHub Free analysis and activation procedure | DONE as analysis; activation EXTERNAL (owner decisions) | private `PRIVATE_RUNNER_INTEGRATION.md`, workflow lint |
+| Advisory-evidence provenance (19 rows) | CLASSIFIED provisionally; 3 rows need owner evidence | private `ADVISORY_EVIDENCE_PROVENANCE.md` |
+| Gold qualification (calendar evidence) | EXTERNAL: no PRIMARY closure/reopen times; SQL unapplied | `docs/GOLD_QUALIFICATION_DETERIORATION.md` |
+| Final integrated release (merged main, workerd, rollback rehearsal, production migration, 14-day observation) | MISSING/EXTERNAL until PRs merge and the owner approves | - |

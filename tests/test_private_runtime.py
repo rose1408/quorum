@@ -140,3 +140,26 @@ class Runtime(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class QuietCrash(unittest.TestCase):
+    def test_uncaught_crash_with_a_private_overlay_prints_no_traceback_or_source_line(self):
+        import io
+        import sys
+        from contextlib import redirect_stderr
+        from quorum import lab_runner
+
+        def boom():
+            secret_logic_line = "PRIVATE_STRATEGY_LINE_SHOULD_NEVER_BE_PRINTED"   # noqa: F841
+            raise RuntimeError("failed")
+        buf = io.StringIO()
+        try:
+            boom()
+        except RuntimeError:
+            et, ev, tb = sys.exc_info()
+        with redirect_stderr(buf):
+            lab_runner._quiet_excepthook(et, ev, tb)
+        out = buf.getvalue()
+        self.assertIn("RUNNER_CRASH RuntimeError", out)
+        self.assertNotIn("PRIVATE_STRATEGY_LINE", out)
+        self.assertNotIn("Traceback", out)
