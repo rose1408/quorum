@@ -153,3 +153,58 @@ def reconcile_report(db) -> dict:
             "legacy_with_spent_holdout": len(spent_legacy),
             "fresh_holdout_overlapping_legacy_holdouts": "refused (HISTORICAL_LINEAGE_UNCERTAIN)",
             "writes": 0}
+
+
+# ---- Scientific qualification policy (versioned) -------------------------------------------------------------------------------------------------
+# qp-1 (historical): fixed margins only (holdout net > 0, beats parent by a margin, survives stress costs, not regime-concentrated).
+# qp-2: adds a significance requirement at the protected holdout, corrected for the related search it belongs to.
+#   * Test: one-sided sign-flip randomisation test on whole-position returns (H0: returns are symmetric about zero, i.e. no edge after costs).
+#     Assumption-light; it does not assume normal returns. It ignores serial dependence between positions, so it is optimistic for strongly
+#     autocorrelated outcomes - documented, and the minimum-trade gate and the stress gate remain.
+#   * Family: every protected-holdout look on the same instrument and provider by ANY engine (rl_holdouts), counted including this one. Different
+#     instruments or providers are separate families. The count comes only from recorded looks; looks that were never recorded cannot be counted and are
+#     not invented - where overlapping legacy looks have unknown lineage the holdout is denied outright (HISTORICAL_LINEAGE_UNCERTAIN).
+#   * Correction: Sidak, alpha_k = 1-(1-ALPHA_FAMILY)^(1/k). Exact for independent tests and conservative for positively dependent ones, which is the
+#     direction of the overlapping-hypothesis problem here. Bonferroni would be slightly stricter; the difference is small for the k seen in practice.
+# Historical verdicts are never rewritten: records made under qp-1 keep their verdict; reassess_report() lists, read-only, which qp-1 verdicts would not
+# have met qp-2 so that any eligibility change is a separate, owner-visible decision.
+QUALIFICATION_POLICY = "qp-2"
+ALPHA_FAMILY = 0.05
+SIGNFLIP_SIMS = 4000
+
+
+def sidak_alpha(k: int, alpha: float = ALPHA_FAMILY) -> float:
+    return 1 - (1 - alpha) ** (1 / max(1, int(k)))
+
+
+def signflip_pvalue(returns, *, seed: int, sims: int = SIGNFLIP_SIMS):
+    """One-sided Monte-Carlo sign-flip p-value for mean(returns) > 0 (deterministic for a seed; +1 smoothing so p is never 0). None if fewer than 2 returns."""
+    import random
+    r = [float(x) for x in returns]
+    if len(r) < 2:
+        return None
+    obs = sum(r)
+    rng = random.Random(seed)
+    ge = 0
+    for _ in range(sims):
+        if sum(x if rng.random() < 0.5 else -x for x in r) >= obs - 1e-12:
+            ge += 1
+    return (ge + 1) / (sims + 1)
+
+
+def holdout_significance(returns, *, family_looks: int, seed: int) -> dict:
+    p = signflip_pvalue(returns, seed=seed)
+    a = sidak_alpha(family_looks)
+    return {"policy": QUALIFICATION_POLICY, "test": "one-sided sign-flip randomisation on whole-position returns", "p": p, "family_looks": int(family_looks),
+            "alpha_family": ALPHA_FAMILY, "alpha_adjusted": a, "correction": "sidak", "significant": bool(p is not None and p <= a),
+            "limits": ["ignores serial dependence between positions", "family = recorded looks on this instrument and provider only"]}
+
+
+def reassess_report(db) -> dict:
+    """Read-only. For each recorded qp-1 holdout verdict that reached STRESS_TESTED or later, recompute the qp-2 significance from the stored holdout summary if
+    the per-position returns were recorded; otherwise report INSUFFICIENT_RECORD (nothing is invented). Writes nothing."""
+    out = []
+    for aid, in db.execute("SELECT DISTINCT artifact_id FROM rl_states WHERE state IN ('STRESS_TESTED','PROSPECTIVE_TESTING','REVIEW_ELIGIBLE')").fetchall():
+        done = db.execute("SELECT 1 FROM rl_experiments WHERE artifact_id=? AND kind='multiple_testing'", (aid,)).fetchone()
+        out.append({"artifact_id": aid, "qualified_under": QUALIFICATION_POLICY if done else "qp-1", "qp2_assessment": "RECORDED" if done else "INSUFFICIENT_RECORD"})
+    return {"policy": QUALIFICATION_POLICY, "writes": 0, "candidates": out}

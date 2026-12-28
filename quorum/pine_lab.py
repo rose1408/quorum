@@ -431,11 +431,19 @@ def _research_round(ledger, store, *, source, candles, tf, symbol, provider, now
     ledger.record_experiment(cid, "holdout", "RECORDED", jsonable(h_m), now=now, dataset_id=d_hold)
     ledger.record_experiment(cid, "stress", "RECORDED", {"spread_multiple": STRESS_SPREAD_MULT, **jsonable(s_m)}, now=now, dataset_id=d_hold)
     report.update({"holdout": jsonable(h_m), "baseline_holdout": jsonable(bh_m), "stress": jsonable(s_m), "regimes": regimes})
+    from . import governance
+    import hashlib
+    sig = governance.holdout_significance([t["ret"] for t in positions(h_trades)], family_looks=governance.look_count(ledger.db, symbol, provider),
+                                          seed=int(hashlib.sha256(cid.encode()).hexdigest()[:8], 16))
+    ledger.record_experiment(cid, "multiple_testing", "SIGNIFICANT" if sig["significant"] else "NOT_SIGNIFICANT", sig, now=now, dataset_id=d_hold)
+    report["multiple_testing"] = sig
     reasons = []
     if h_m["trades"] < MIN_TRADES // 2:
         reasons.append("TOO_FEW_HOLDOUT_TRADES")
     if h_m["net"] <= 0:
         reasons.append("HOLDOUT_NOT_POSITIVE")
+    if not sig["significant"]:
+        reasons.append("NOT_SIGNIFICANT_AFTER_MULTIPLE_TESTING")
     if h_m["net"] <= bh_m["net"] + (HOLDOUT_REL_MARGIN * bh_m["net"] if bh_m["net"] > 0 else 0.01):
         reasons.append("NOT_BETTER_THAN_PARENT")
     if s_m["net"] <= 0:

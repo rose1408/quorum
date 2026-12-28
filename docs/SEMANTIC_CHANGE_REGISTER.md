@@ -35,3 +35,11 @@ The shared registry (`rl_identity`, `rl_reservations`, `rl_exp_claims`) changes 
 trade changes. Behavioural differences that are intended: a hypothesis already investigated on the same dataset returns `HYPOTHESIS_ALREADY_INVESTIGATED`
 instead of re-running; Discovery's holdout-look count can only grow; promotion and holdout access fail closed when the registry cannot be read. VTA
 exploratory tests always report `qualifiesForPromotion:false` (display flag only; they were never promotable).
+
+## E. Scientific qualification policy qp-2 (owner-approved 2026-12-28; not a trading-rule change)
+The Strategy Evolution Lab's protected-holdout gate now also requires `NOT_SIGNIFICANT_AFTER_MULTIPLE_TESTING` to be absent: a one-sided sign-flip
+randomisation test on whole-position returns must reach the Sidak-adjusted alpha for the number of recorded holdout looks on the same instrument and
+provider (any engine). Method, family definition and limits are documented in `quorum/governance.py` and demonstrated by `tests/test_multiple_testing.py`
+(deterministic, synthetic). Entry, exit, indicator, risk and execution semantics are unchanged. Records qualified under qp-1 keep their verdicts;
+`governance.reassess_report` lists them read-only (no history invented: if the qp-2 test was never recorded the assessment is INSUFFICIENT_RECORD).
+Discovery already applied a Sidak-adjusted random-entry test; its look count now also includes looks by other engines.
