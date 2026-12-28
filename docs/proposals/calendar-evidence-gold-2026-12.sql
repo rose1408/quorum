@@ -1,0 +1,9 @@
+-- PROPOSAL ONLY. NOT APPLIED. Additive rows for lab_calendar_evidence so the known holiday closures are explained instead of UNEXPLAINED_MISSING.
+-- Do not run without the owner confirming the exact closure times for the BIQUOTE_AGGREGATE gold feed (the feed is a CFD aggregate that follows the CME
+-- schedule as a model; CME's page gives the holiday dates, not this feed's exact halt/reopen minutes). Times below are the observed gap boundaries from
+-- lab_quality_reports (last stored bar -> first stored bar after the gap), epochs UTC. Grade OWNER_CONFIRMED is only valid after the owner agrees.
+-- Rollback: DELETE FROM lab_calendar_evidence WHERE recorded_by='proposal-2026-12-28';
+-- INSERT INTO lab_calendar_evidence(evidence_id,symbol,provider,closed_from,reopen_at,kind,source_url,grade,note,recorded_at,recorded_by) VALUES
+--  ('gold-2026-11-27-early-close','XAUUSD','BIQUOTE_AGGREGATE',1795808700,1795993200,'EARLY_CLOSE_AND_WEEKEND','https://www.cmegroup.com/tools-information/holiday-calendar/','OWNER_CONFIRMED','Friday after US Thanksgiving; observed gap 2026-11-27 19:45Z to 2026-11-29 23:00Z',strftime('%s','now'),'proposal-2026-12-28'),
+--  ('gold-2026-12-24-christmas','XAUUSD','BIQUOTE_AGGREGATE',1798137900,1798412400,'HOLIDAY_AND_WEEKEND','https://www.cmegroup.com/tools-information/holiday-calendar/','OWNER_CONFIRMED','Christmas Eve early close, Christmas Day, weekend; observed gap 2026-12-24 18:45Z to 2026-12-27 23:00Z',strftime('%s','now'),'proposal-2026-12-28');
+-- The same two windows apply to US30 (same provider) and must be checked separately before use.
