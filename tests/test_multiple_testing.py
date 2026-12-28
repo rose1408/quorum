@@ -1,4 +1,6 @@
-"""Multiple-testing enforcement (qualification policy qp-2): reproducible synthetic demonstrations."""
+"""Scientific qualification policy qp-3: reproducible demonstrations under DEPENDENT returns, skewness, volatility clustering and correlated hypotheses.
+qp-2 (sign-flip + Sidak) is reproduced here as the failing baseline so the reason for qp-3 stays on record. All data is synthetic."""
+import math
 import random
 import sqlite3
 import unittest
@@ -7,54 +9,117 @@ from quorum import governance
 from quorum.research_ledger import ResearchLedger
 
 
-def noise(n, seed, mu=0.0):
-    r = random.Random(seed)
-    return [r.gauss(mu, 1.0) for _ in range(n)]
+def gen(kind, n, rng, mu=0.0):
+    if kind == "iid":
+        out = [rng.gauss(0, 1) for _ in range(n)]
+    elif kind.startswith("ar1_"):
+        phi, x, out = float(kind[4:]), 0.0, []
+        for _ in range(n + 50):
+            x = phi * x + rng.gauss(0, 1)
+            out.append(x)
+        out = out[50:]
+    elif kind == "skew":                      # R-multiples: -1 (60%) / +1.5 (40%): mean 0, asymmetric
+        out = [1.5 if rng.random() < 0.4 else -1.0 for _ in range(n)]
+    elif kind == "volcluster":
+        h, out = 1.0, []
+        for _ in range(n + 50):
+            r = math.sqrt(h) * rng.gauss(0, 1)
+            h = 0.1 + 0.2 * r * r + 0.7 * h
+            out.append(r)
+        out = out[50:]
+    elif kind == "overlap":                   # overlapping holding periods: each return shares 3 of 4 shocks
+        z = [rng.gauss(0, 1) for _ in range(n + 3)]
+        out = [sum(z[i:i + 4]) / 2 for i in range(n)]
+    elif kind == "skew_ar":
+        x, out = 0.0, []
+        for _ in range(n + 50):
+            x = 0.4 * x + (1.5 if rng.random() < 0.4 else -1.0)
+            out.append(x)
+        out = out[50:]
+    return [x + mu for x in out]
+
+
+def size(kind, n=40, reps=400, seed=1, fn=None, mu=0.0):
+    rng = random.Random(seed)
+    hit = 0
+    for k in range(reps):
+        r = gen(kind, n, rng, mu)
+        hit += fn(r) is not None and fn(r) <= 0.05
+    return hit / reps
+
+
+qp3 = lambda r: governance.effective_n_ttest(r)[0]
+qp2 = lambda r: governance.signflip_pvalue(r, seed=3, sims=300)
+
+
+class Qp3SizeUnderDependence(unittest.TestCase):
+    def test_qp3_holds_nominal_size_in_every_dependent_scenario(self):
+        for kind in ("iid", "ar1_0.3", "ar1_0.6", "skew", "volcluster", "overlap", "skew_ar"):
+            for n in (40, 120):
+                s = size(kind, n=n, reps=400, seed=5, fn=qp3)
+                self.assertLessEqual(s, 0.07, (kind, n, s))
+
+    def test_qp2_baseline_was_anticonservative_under_serial_dependence(self):
+        """This is why qp-2 was replaced: the sign-flip test rejects a true null far too often when returns are serially dependent."""
+        self.assertGreater(size("ar1_0.6", reps=250, seed=5, fn=qp2), 0.09)
+        self.assertGreater(size("overlap", reps=250, seed=5, fn=qp2), 0.12)
+
+    def test_qp3_keeps_useful_power_for_a_real_independent_edge(self):
+        self.assertGreater(size("iid", n=40, reps=300, seed=9, fn=qp3, mu=0.5), 0.6)
+
+    def test_qp3_loses_power_under_dependence_by_design(self):
+        dep = size("ar1_0.3", n=40, reps=300, seed=9, fn=qp3, mu=0.5)
+        ind = size("iid", n=40, reps=300, seed=9, fn=qp3, mu=0.5)
+        self.assertLess(dep, ind)
 
 
 class Correction(unittest.TestCase):
-    def test_sidak_values(self):
-        self.assertAlmostEqual(governance.sidak_alpha(1), 0.05)
-        self.assertAlmostEqual(governance.sidak_alpha(10), 1 - 0.95 ** 0.1)
-        self.assertLess(governance.sidak_alpha(10), governance.sidak_alpha(2))
-        self.assertAlmostEqual(governance.sidak_alpha(0), 0.05)
+    def test_bonferroni_is_alpha_over_k_and_stricter_than_sidak(self):
+        self.assertAlmostEqual(governance.bonferroni_alpha(1), 0.05)
+        self.assertAlmostEqual(governance.bonferroni_alpha(10), 0.005)
+        self.assertLess(governance.bonferroni_alpha(10), governance.sidak_alpha(10))
 
-    def test_deterministic_for_a_seed(self):
-        r = noise(30, 1, 0.3)
-        self.assertEqual(governance.signflip_pvalue(r, seed=5, sims=500), governance.signflip_pvalue(r, seed=5, sims=500))
-        self.assertIsNone(governance.signflip_pvalue([1.0], seed=1))
+    def test_t_tail_matches_known_values(self):
+        self.assertAlmostEqual(governance._t_sf(0.0, 10), 0.5, places=6)
+        self.assertAlmostEqual(governance._t_sf(1.812461, 10), 0.05, places=3)      # t(10) 95th percentile
+        self.assertAlmostEqual(governance._t_sf(-1.812461, 10), 0.95, places=3)
+        self.assertAlmostEqual(governance._t_sf(2.228139, 10), 0.025, places=3)
 
-    def test_a_real_edge_survives_a_large_family_noise_does_not(self):
-        edge = governance.holdout_significance(noise(80, 2, 0.8), family_looks=20, seed=3)
-        self.assertTrue(edge["significant"], edge)
-        weak = governance.holdout_significance(noise(30, 4, 0.0), family_looks=1, seed=3)
-        self.assertEqual(weak["policy"], "qp-2")
+    def test_family_wise_error_is_controlled_over_correlated_searches(self):
+        """Searches of 10 hypotheses that share one dependent return stream (correlated, shared data): uncorrected finds a 'discovery' often; corrected, at most ~5%."""
+        rng = random.Random(21)
+        searches, k = 150, 10
+        unc = cor = 0
+        for _ in range(searches):
+            common = gen("ar1_0.4", 60, rng)
+            ps = []
+            for _j in range(k):
+                own = gen("iid", 60, rng)
+                ps.append(governance.effective_n_ttest([0.8 * a + 0.6 * b for a, b in zip(common, own)])[0])    # strongly correlated hypotheses
+            unc += min(ps) <= 0.05
+            cor += min(ps) <= governance.bonferroni_alpha(k)
+        self.assertGreater(unc / searches, 0.08)
+        self.assertLessEqual(cor / searches, 0.07)
 
-    def test_the_same_marginal_result_passes_alone_and_fails_inside_a_big_family(self):
-        r = noise(40, 11, 0.4)
-        p = governance.signflip_pvalue(r, seed=1)
-        self.assertLess(p, 0.05)                           # marginal evidence
-        lone = governance.holdout_significance(r, family_looks=1, seed=1)
-        many = governance.holdout_significance(r, family_looks=60, seed=1)
-        self.assertTrue(lone["significant"])
-        self.assertFalse(many["significant"])
+    def test_a_marginal_result_passes_alone_and_fails_inside_a_big_family_and_a_real_edge_survives(self):
+        r = gen("iid", 40, random.Random(11), mu=0.45)
+        p = governance.effective_n_ttest(r)[0]
+        self.assertLess(p, 0.05)
+        self.assertTrue(governance.holdout_significance(r, family_looks=1)["significant"])
+        self.assertFalse(governance.holdout_significance(r, family_looks=60)["significant"])
+        edge = gen("iid", 150, random.Random(2), mu=0.7)
+        self.assertTrue(governance.holdout_significance(edge, family_looks=20)["significant"])
 
-    def test_family_wise_false_positive_rate_is_controlled_under_the_null(self):
-        """200 repeated searches of 10 null strategies each: uncorrected, a search of 10 finds a 'significant' one ~40% of the time; corrected, ~5% or less."""
-        uncorrected = corrected = 0
-        searches, k = 200, 10
-        for s in range(searches):
-            ps = [governance.signflip_pvalue(noise(30, 1000 * s + j), seed=j, sims=300) for j in range(k)]
-            uncorrected += min(ps) <= 0.05
-            corrected += min(ps) <= governance.sidak_alpha(k)
-        self.assertGreater(uncorrected / searches, 0.25)
-        self.assertLess(corrected / searches, 0.12)
+    def test_degenerate_and_tiny_samples_never_qualify(self):
+        self.assertFalse(governance.holdout_significance([1.0, 1.0], family_looks=1)["significant"])
+        self.assertIsNone(governance.holdout_significance([1.0], family_looks=1)["p"])
+        self.assertTrue(governance.holdout_significance([0.0] * 30, family_looks=1)["p"] == 1.0)
 
 
 class FamilyAccounting(unittest.TestCase):
     def ledger_with_looks(self, n, symbol="X", provider="P"):
         db = sqlite3.connect(":memory:")
-        L = ResearchLedger(db)
+        ResearchLedger(db)
         for i in range(n):
             db.execute("INSERT INTO rl_holdouts(root_id,artifact_id,symbol,provider,timeframe,start_ts,end_ts,dataset_id,at) VALUES (?,?,?,?,?,?,?,?,?)",
                        (f"r{i}", f"a{i}", symbol, provider, 300, 1, 2, f"d{i}", 1))
@@ -63,8 +128,8 @@ class FamilyAccounting(unittest.TestCase):
     def test_family_is_instrument_and_provider_not_everything(self):
         db = self.ledger_with_looks(7)
         self.assertEqual(governance.look_count(db, "X", "P"), 7)
-        self.assertEqual(governance.look_count(db, "Y", "P"), 0)       # an unrelated family is not penalised
-        self.assertEqual(governance.look_count(db, "X", "Q"), 0)       # a different provider feed is a separate family
+        self.assertEqual(governance.look_count(db, "Y", "P"), 0)
+        self.assertEqual(governance.look_count(db, "X", "Q"), 0)
 
     def test_history_is_not_invented_and_reassessment_is_read_only(self):
         db = self.ledger_with_looks(0)
@@ -72,7 +137,7 @@ class FamilyAccounting(unittest.TestCase):
         before = db.execute("SELECT COUNT(*) FROM rl_states").fetchone()[0]
         rep = governance.reassess_report(db)
         self.assertEqual(rep["writes"], 0)
-        self.assertEqual(rep["candidates"][0]["qp2_assessment"], "INSUFFICIENT_RECORD")
+        self.assertEqual(rep["candidates"][0]["current_policy_assessment"], "INSUFFICIENT_RECORD")
         self.assertEqual(rep["candidates"][0]["qualified_under"], "qp-1")
         self.assertEqual(db.execute("SELECT COUNT(*) FROM rl_states").fetchone()[0], before)
 

@@ -504,8 +504,8 @@ class EndToEnd(unittest.TestCase):
         from unittest import mock
         from quorum import pine_lab
         from tests.test_pine_lab import planted
-        data = planted(3, 9000)
-        cut = 6000
+        data = planted(3, 16000, drift=0.0002)     # long series with a real edge: the qp-3 gate needs enough holdout trades
+        cut = 11000
         d1, clk, r = make(Clock(data[cut].ts + 300))
         self.addCleanup(d1.close)
         put_candles(d1, "BTCUSD", data[:cut + 1])

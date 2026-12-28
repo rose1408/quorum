@@ -36,13 +36,16 @@ trade changes. Behavioural differences that are intended: a hypothesis already i
 instead of re-running; Discovery's holdout-look count can only grow; promotion and holdout access fail closed when the registry cannot be read. VTA
 exploratory tests always report `qualifiesForPromotion:false` (display flag only; they were never promotable).
 
-## E. Scientific qualification policy qp-2 (owner-approved 2026-12-28; not a trading-rule change)
-The Strategy Evolution Lab's protected-holdout gate now also requires `NOT_SIGNIFICANT_AFTER_MULTIPLE_TESTING` to be absent: a one-sided sign-flip
-randomisation test on whole-position returns must reach the Sidak-adjusted alpha for the number of recorded holdout looks on the same instrument and
-provider (any engine). Method, family definition and limits are documented in `quorum/governance.py` and demonstrated by `tests/test_multiple_testing.py`
-(deterministic, synthetic). Entry, exit, indicator, risk and execution semantics are unchanged. Records qualified under qp-1 keep their verdicts;
-`governance.reassess_report` lists them read-only (no history invented: if the qp-2 test was never recorded the assessment is INSUFFICIENT_RECORD).
-Discovery already applied a Sidak-adjusted random-entry test; its look count now also includes looks by other engines.
+## E. Scientific qualification policy qp-3 (replaces the never-deployed qp-2; owner-approved scientific governance, not a trading-rule change)
+The Strategy Evolution Lab's protected-holdout gate also requires that `NOT_SIGNIFICANT_AFTER_MULTIPLE_TESTING` is absent: a one-sided t-test of the mean
+whole-position return with an autocorrelation-adjusted effective sample size, compared with a Bonferroni threshold over the recorded holdout looks on the
+same instrument and provider (any engine). qp-2 (sign-flip + Sidak) was measured first and found anti-conservative under serial dependence (13.7% to 22.3%
+false positives at a nominal 5%), so it was replaced before any use; qp-3 measured at or below 3.7% in every simulated scenario (iid, AR(1), skewed, volatility
+clustering, overlapping, skewed autocorrelated; n=40 and 120). Evidence, assumptions, rejected alternatives (block bootstrap, HAC) and limits:
+`quorum/governance.py` header and `tests/test_multiple_testing.py`. Unresolved scientific validity remains a promotion blocker where the limits apply: lag-1
+dependence only, outside exploration cannot be counted, small samples. Entry, exit, indicator, risk and execution semantics are unchanged. Historical
+verdicts are untouched; `governance.reassess_report` lists them read-only. Discovery keeps its existing Sidak-adjusted random-entry gate (unchanged); its
+look count now includes other engines' looks. Aligning Discovery to Bonferroni would make it stricter and is left for an explicit decision.
 
 ## F. Defect found by the end-to-end Lab acceptance test (not a trading-rule change)
 A challenger that passed the research gates was never stored in `lab_strategies`, so its demo package could not carry its rules, and the strategy

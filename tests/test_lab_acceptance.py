@@ -15,8 +15,8 @@ from tests.test_pine_lab import planted
 
 class Acceptance(unittest.TestCase):
     def setUp(self):
-        self.data = planted(3, 9000)
-        self.cut = 6000
+        self.data = planted(3, 16000, drift=0.0002)     # a long synthetic series with a real edge: the qp-3 gate needs enough holdout trades to be passable
+        self.cut = 11000
         self.d1, self.clk, self.r = make(Clock(self.data[self.cut].ts + 300))
         self.addCleanup(self.d1.close)
         put_candles(self.d1, "BTCUSD", self.data[:self.cut + 1])
@@ -51,7 +51,7 @@ class Acceptance(unittest.TestCase):
         self.assertEqual(self.d1.query("SELECT COUNT(*) n FROM rl_identity")[0]["n"] >= 2, True, "shared governance registered original and challenger")
         self.assertEqual(self.d1.query("SELECT COUNT(*) n FROM rl_holdouts WHERE root_id=?", [cand[0]["root_id"]])[0]["n"], 1, "exactly one protected look for this lineage")
         mt = json.loads(self.d1.query("SELECT detail FROM rl_experiments WHERE kind='multiple_testing'")[0]["detail"])
-        self.assertEqual(mt["policy"], "qp-2")
+        self.assertEqual(mt["policy"], "qp-3")
         self.assertGreaterEqual(mt["family_looks"], 1)
         self.assertIn("PROSPECTIVE_TESTING", self.states())
         # no genuine owner notification from synthetic work

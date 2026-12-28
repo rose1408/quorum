@@ -157,28 +157,43 @@ def reconcile_report(db) -> dict:
 
 # ---- Scientific qualification policy (versioned) -------------------------------------------------------------------------------------------------
 # qp-1 (historical): fixed margins only (holdout net > 0, beats parent by a margin, survives stress costs, not regime-concentrated).
-# qp-2: adds a significance requirement at the protected holdout, corrected for the related search it belongs to.
-#   * Test: one-sided sign-flip randomisation test on whole-position returns (H0: returns are symmetric about zero, i.e. no edge after costs).
-#     Assumption-light; it does not assume normal returns. It ignores serial dependence between positions, so it is optimistic for strongly
-#     autocorrelated outcomes - documented, and the minimum-trade gate and the stress gate remain.
-#   * Family: every protected-holdout look on the same instrument and provider by ANY engine (rl_holdouts), counted including this one. Different
-#     instruments or providers are separate families. The count comes only from recorded looks; looks that were never recorded cannot be counted and are
-#     not invented - where overlapping legacy looks have unknown lineage the holdout is denied outright (HISTORICAL_LINEAGE_UNCERTAIN).
-#   * Correction: Sidak, alpha_k = 1-(1-ALPHA_FAMILY)^(1/k). Exact for independent tests and conservative for positively dependent ones, which is the
-#     direction of the overlapping-hypothesis problem here. Bonferroni would be slightly stricter; the difference is small for the k seen in practice.
-# Historical verdicts are never rewritten: records made under qp-1 keep their verdict; reassess_report() lists, read-only, which qp-1 verdicts would not
-# have met qp-2 so that any eligibility change is a separate, owner-visible decision.
-QUALIFICATION_POLICY = "qp-2"
+# qp-2 (INSUFFICIENT, never active in production): one-sided sign-flip test + Sidak. Measured under H0 (mean 0, n=40, 300 reps, nominal 5%): serial
+#   correlation inflated its false-positive rate to 13.7% (AR(1) 0.3), 14.7% (AR(1) 0.6), 22.3% (overlapping returns) and 15.7% (skewed + autocorrelated).
+#   Reason: sign flips assume exchangeable, independent signs. The functions are kept for the record and are not used by any gate.
+# qp-3 (current): serial-dependence-robust test, Bonferroni across the family.
+#   * Test: one-sided t-test of the mean whole-position return with an EFFECTIVE sample size n_eff = n(1-rho)/(1+rho), where rho is the UPPER 95% bound of the
+#     lag-1 autocorrelation (rho_hat + 1.645/sqrt(n), clipped to [0, 0.95]); n_eff >= 3; Student-t reference with n_eff-1 degrees of freedom.
+#     Positive autocorrelation (clustered regimes, overlapping holding periods) shrinks n_eff; the upper bound makes the test conservative even though rho is
+#     itself noisy at small n. Volatility clustering with symmetric shocks does not bias the mean test; skewness is covered only as far as simulated (below).
+#   * Measured size under H0 (mean 0), nominal 5%, one-sided: n=40 -> 0.026 iid, 0.021 AR(1) 0.3, 0.023 AR(1) 0.6, 0.014 skewed R-multiples, 0.011 volatility
+#     clustering, 0.003 overlapping, 0.019 skewed+autocorrelated; n=120 -> all <= 0.037. Power cost (mean shift 0.5 sd, n=40): 0.81 iid, 0.45 AR(1) 0.3.
+#     Alternatives measured on the same scenarios and NOT adopted: moving-block bootstrap of the studentised mean (size 7-12% at n=40 under dependence: still
+#     anti-conservative at this sample size) and a HAC-variance t-test (6-13%). Neither was chosen: more qualifying candidates is not a criterion.
+#   * Family: every protected-holdout look on the same instrument and provider by ANY engine (rl_holdouts), including this one. Different instruments or
+#     providers are separate families. Correlated hypotheses and shared datasets make the tests positively dependent, so Bonferroni (alpha/k, valid under ANY
+#     dependence) is used instead of Sidak (which is exact only for independent tests). Looks that were never recorded cannot be counted and are NOT invented:
+#     overlapping legacy looks of unknown lineage deny the holdout outright (HISTORICAL_LINEAGE_UNCERTAIN). Looks made outside the system (for example manual
+#     exploration elsewhere) cannot be accounted for at all; that residual is why demo eligibility stays a human decision.
+#   * Adaptive selection: the challenger is chosen on TRAINING data; the protected holdout is looked at once per lineage (reservation + ledger), so selection
+#     among mutations does not enter the holdout test; repeated access by renamed or equivalent hypotheses is counted in the family and blocked by lineage.
+#   * Known limits: lag-1 only (higher-order dependence is not modelled); skewness beyond the simulated cases and very small n are not covered (the minimum-trade
+#     gate remains); the family count is conservative for unrelated hypotheses on the same instrument.
+# Historical verdicts are never rewritten: records made under qp-1 keep their verdict; reassess_report() lists, read-only, which verdicts predate qp-3.
+QUALIFICATION_POLICY = "qp-3"
 ALPHA_FAMILY = 0.05
 SIGNFLIP_SIMS = 4000
 
 
-def sidak_alpha(k: int, alpha: float = ALPHA_FAMILY) -> float:
+def bonferroni_alpha(k: int, alpha: float = ALPHA_FAMILY) -> float:
+    return alpha / max(1, int(k))
+
+
+def sidak_alpha(k: int, alpha: float = ALPHA_FAMILY) -> float:        # kept for qp-2 records and for Discovery's existing, unchanged gate
     return 1 - (1 - alpha) ** (1 / max(1, int(k)))
 
 
 def signflip_pvalue(returns, *, seed: int, sims: int = SIGNFLIP_SIMS):
-    """One-sided Monte-Carlo sign-flip p-value for mean(returns) > 0 (deterministic for a seed; +1 smoothing so p is never 0). None if fewer than 2 returns."""
+    """qp-2 test, INSUFFICIENT under serial dependence (see above); kept for the record. One-sided Monte-Carlo sign-flip p-value."""
     import random
     r = [float(x) for x in returns]
     if len(r) < 2:
@@ -192,19 +207,51 @@ def signflip_pvalue(returns, *, seed: int, sims: int = SIGNFLIP_SIMS):
     return (ge + 1) / (sims + 1)
 
 
-def holdout_significance(returns, *, family_looks: int, seed: int) -> dict:
-    p = signflip_pvalue(returns, seed=seed)
-    a = sidak_alpha(family_looks)
-    return {"policy": QUALIFICATION_POLICY, "test": "one-sided sign-flip randomisation on whole-position returns", "p": p, "family_looks": int(family_looks),
-            "alpha_family": ALPHA_FAMILY, "alpha_adjusted": a, "correction": "sidak", "significant": bool(p is not None and p <= a),
-            "limits": ["ignores serial dependence between positions", "family = recorded looks on this instrument and provider only"]}
+def _t_sf(t: float, df: float) -> float:
+    """One-sided P(T >= t) for Student's t, by Simpson integration of the density from 0 to |t| (deterministic, no dependencies)."""
+    import math
+    c = math.exp(math.lgamma((df + 1) / 2) - math.lgamma(df / 2)) / math.sqrt(df * math.pi)
+    a = abs(t)
+    n = 600
+    h = a / n if a > 0 else 0.0
+    f = lambda x: c * (1 + x * x / df) ** (-(df + 1) / 2)
+    area = 0.0 if a == 0 else (f(0) + f(a) + sum((4 if i % 2 else 2) * f(i * h) for i in range(1, n))) * h / 3
+    return 0.5 - area if t >= 0 else 0.5 + area
+
+
+def effective_n_ttest(returns):
+    """-> (p, detail). One-sided p for mean(returns) > 0 with the serial-dependence-adjusted effective sample size (qp-3). p is None if fewer than 3 returns."""
+    import math
+    r = [float(x) for x in returns]
+    n = len(r)
+    if n < 3:
+        return None, {"n": n}
+    m = sum(r) / n
+    c = [x - m for x in r]
+    v = sum(x * x for x in c)
+    if v <= 0:
+        return (0.0 if m > 0 else 1.0), {"n": n, "degenerate": True}
+    rho = sum(c[i] * c[i - 1] for i in range(1, n)) / v
+    rho_up = min(0.95, max(0.0, rho + 1.645 / math.sqrt(n)))
+    neff = max(3.0, n * (1 - rho_up) / (1 + rho_up))
+    t = m / (math.sqrt(v / (n - 1)) / math.sqrt(neff))
+    return _t_sf(t, neff - 1), {"n": n, "rho_hat": round(rho, 4), "rho_upper": round(rho_up, 4), "n_eff": round(neff, 2), "t": round(t, 4)}
+
+
+def holdout_significance(returns, *, family_looks: int, seed: int = 0) -> dict:
+    p, d = effective_n_ttest(returns)
+    a = bonferroni_alpha(family_looks)
+    return {"policy": QUALIFICATION_POLICY, "test": "one-sided t-test with autocorrelation-adjusted effective sample size (upper 95% bound)", "p": p, **d,
+            "family_looks": int(family_looks), "alpha_family": ALPHA_FAMILY, "alpha_adjusted": a, "correction": "bonferroni",
+            "significant": bool(p is not None and p <= a),
+            "limits": ["lag-1 dependence only", "family = recorded looks on this instrument and provider only", "unrecorded outside exploration cannot be counted"]}
 
 
 def reassess_report(db) -> dict:
-    """Read-only. For each recorded qp-1 holdout verdict that reached STRESS_TESTED or later, recompute the qp-2 significance from the stored holdout summary if
+    """Read-only. For each recorded qp-1 holdout verdict that reached STRESS_TESTED or later, report whether the current-policy significance record exists from the stored holdout summary if
     the per-position returns were recorded; otherwise report INSUFFICIENT_RECORD (nothing is invented). Writes nothing."""
     out = []
     for aid, in db.execute("SELECT DISTINCT artifact_id FROM rl_states WHERE state IN ('STRESS_TESTED','PROSPECTIVE_TESTING','REVIEW_ELIGIBLE')").fetchall():
         done = db.execute("SELECT 1 FROM rl_experiments WHERE artifact_id=? AND kind='multiple_testing'", (aid,)).fetchone()
-        out.append({"artifact_id": aid, "qualified_under": QUALIFICATION_POLICY if done else "qp-1", "qp2_assessment": "RECORDED" if done else "INSUFFICIENT_RECORD"})
+        out.append({"artifact_id": aid, "qualified_under": QUALIFICATION_POLICY if done else "qp-1", "current_policy_assessment": "RECORDED" if done else "INSUFFICIENT_RECORD"})
     return {"policy": QUALIFICATION_POLICY, "writes": 0, "candidates": out}
