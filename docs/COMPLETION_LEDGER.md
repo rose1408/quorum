@@ -857,3 +857,18 @@ Batch 8 (alert path), IMPLEMENTED, tested locally, NOT DEPLOYED:
 - Owner policy enforced in code: VERIFIED_RESEARCH_DISCOVERY is recorded, not sent; DEMO_REVIEW_ELIGIBLE needs verified execution evidence for its instrument (all instruments now fail closed when unverified or unresolved) and a complete manual demo package (`quorum/demo_package.py`), otherwise it is blocked and counted in the job result.
 - Isolated synthetic drill (`tests/test_alert_pipeline.py`) covers schema, failure visibility, policy, package completeness, dedupe, retry and dead-letter, and email rendering; it cannot send mail or create production evidence.
 - Test changes that encode the old policy were updated deliberately (documented in the PR); no test was deleted or skipped.
+
+## 2026-12-28 — Master Directive V2 execution (checkpoint 1)
+Baseline: public main 41d1584 (includes #101-#111); private branch prep/private-package 2a1678c (private main still the initial commit 98d3594); production version per ChatGPT 43b343b6 (not verified by me). Open: #82 (untouched), #109, #112, #113.
+
+| Item | Class | Evidence | Where |
+|---|---|---|---|
+| Batch 2 read diagnostics, hot-query fixes, polite polling | IMPLEMENTED BUT UNVERIFIED (production effect unmeasured) | #109, JS/py tests, synthetic read counts | PR #109 |
+| Batch 2 query-cost regression guard (no candle self-join, bounded reads) | IMPLEMENTED BUT UNVERIFIED | `cloud/query-cost-guard.test.mjs` | PR #113 |
+| Batch 10 explicit alert schema, owner-notification policy, demo package | IMPLEMENTED BUT UNVERIFIED | `tests/test_alert_pipeline.py` | PR #109 |
+| Batch 9 eligibility withdrawal (REVIEW_ELIGIBLE -> SUSPENDED) | IMPLEMENTED BUT UNVERIFIED | `tests/test_pine_paper.py` (new test) | PR #113 |
+| Batch 4 six paper tests: integrity review | PARTIAL | 3 defects fixed (isLive, lifetime stats, durable errors), 5 behaviours characterised, 2 by code review only | PR #113, docs/SEMANTIC_CHANGE_REGISTER.md |
+| Batch 13 restricted-derived text removed from current tree | IMPLEMENTED BUT UNVERIFIED (owner review) | grep clean of the figures; JS 366/366, py 834 OK | PR #112 |
+| Batch 13 history exposure, `advisory-evidence.sql` / D1 rows | EXTERNALLY BLOCKED (owner/legal decision) | docs/DATA_RIGHTS_NOTE.md | - |
+| Batch 8 semantic changes to frozen strategies | AWAITING OWNER APPROVAL | none activated | register |
+| Batches 3, 5, 6, 7(Lab E2E), 11, 12 (health, failure injection), 14, 15, 17 operating guide refresh | MISSING for this execution | see continuation checkpoint in the report | - |
