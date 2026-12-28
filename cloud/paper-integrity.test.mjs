@@ -192,3 +192,15 @@ test("a stale concurrent evaluation cannot reopen a trade that a newer evaluatio
   assert.notEqual(after.status,"OPEN","a closed position must stay closed");
   assert.equal(raw.prepare("SELECT COUNT(*) AS n FROM quorum_vta_trades WHERE rule='vta_hypershot' AND entry_epoch=?").get(base).n,1);
 });
+
+test("CHARACTERISATION theoretical fill: a paper trade enters at the CLOSE of its signal candle, a price that cannot be observed at that moment",()=>{
+  const c={ts:1_790_000_000,open:2000,high:2010,low:1995,close:2004};
+  const t=openTrade("vta_hypershot",c,{side:1,stop:1994,risk:10});
+  assert.equal(t.entry,2004,"entry is the signal candle close, not the next candle's open");
+  assert.equal(t.entry_epoch,c.ts,"and it is stamped with the signal candle's own open time");
+  assert.equal(t.target,2004+3*10);
+  assert.ok(t.cost>0,"a fixed cost is charged, but no slippage versus the first observable price is modelled");
+});
+test("a trade's rule identity is a stable key: a versioned challenger would need a new rule name, never an edit of an existing one",()=>{
+  assert.deepEqual(Object.keys(VTA_TESTS).sort(),["us30_overnight","us30_stretch_fade","vta_asia_breakout","vta_fvg_choch","vta_hypershot","vta_momentum_stall"]);
+});
