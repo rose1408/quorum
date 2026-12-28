@@ -170,3 +170,8 @@ Unified dashboard accepted by the owner and frozen; it is the default at `/dashb
 
 ## Dec 22 update
 VTA paper tests added (see docs/PROJECT_STATUS.md, 2026-12-22). Owner steps: apply `cloud/vta-schema.sql`, redeploy the Worker. Then check the owner research page "VTA paper tests" section after a few sessions; compare with the backtest line only after 15-30 closed trades per test. Do not change the rules mid-test.
+
+## Dec 28 update
+Candlestick and SMC reference added (`docs/CANDLESTICK_SMC_PLAYBOOK.md`) at the owner's request, for manual setups. About 30
+infographic setups were tested on local data and rejected; the owner's H1 FVG -> M5 CHoCH + engulfing method is the closest
+candidate (gold only, weak against placebo). Five live-only paper tests keep running; none has traded yet over the holidays.
