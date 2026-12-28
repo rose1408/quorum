@@ -550,6 +550,34 @@ def _readiness_lines(f):
     return lines
 
 
+HEALTH_TEXT = {
+    "OWNER_ATTENTION": "needs your attention (see \"Needs a look\")",
+    "EXTERNALLY_BLOCKED": "externally blocked (waiting will not fix it; a data provider or a decision is needed)",
+    "TEMPORARILY_DEGRADED": "temporarily degraded (a provider cooldown or high database use; it recovers by itself)",
+    "WAITING_FOR_DATA": "waiting for data (history is building; nothing is wrong)",
+    "HEALTHY": "healthy",
+}
+
+
+def health_class(*, needs_you, blocked, waiting, degraded):
+    """One of five states, worst first, so a report never mixes 'needs you' with 'just waiting'."""
+    if needs_you:
+        return "OWNER_ATTENTION"
+    if blocked:
+        return "EXTERNALLY_BLOCKED"
+    if degraded:
+        return "TEMPORARILY_DEGRADED"
+    if waiting:
+        return "WAITING_FOR_DATA"
+    return "HEALTHY"
+
+
+def _degraded(f, collectors):
+    cool = any("COOLDOWN" in str(w["status"]).upper() for w in collectors)
+    reads = sum((v.get("read") or 0) for v in (f.get("d1_today") or {}).values())
+    return cool or reads > 4_000_000      # free allowance is 5,000,000 reads a day
+
+
 def render(f):
     now = f["as_of"]
     bl = blockers(f)
@@ -672,6 +700,8 @@ def render(f):
     if not (grow or blocked or ops or old_records):
         L.append("- Nothing. No action needed from you.")
     needs_you = bool(ops)
+    overall = health_class(needs_you=needs_you, blocked=bool(blocked), waiting=bool(grow), degraded=_degraded(f, collectors))
+    L.insert(L.index("SYSTEM HEALTH") + 1, f"- Overall: {HEALTH_TEXT[overall]}")
     if needs_you:
         act = "Please look at the items under \"Needs a look\" above."
     elif blocked:

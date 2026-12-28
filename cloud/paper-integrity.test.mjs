@@ -160,3 +160,13 @@ test("fingerprints of the six observed strategies (frozen semantics) – print c
   assert.deepEqual(cur,EXPECTED);
 });
 const EXPECTED={"asia":"0fa5c20cad668184","stall":"0f04424d1fa6ca27","hyper":"d89e7ae55a53b5a7","fvg":"8a58c81ae82fb1ac","trade":"b7fb5a823fc9257e","params":"341967937967984d"};   // fvg hash includes the opt-in requireFullHours code (default off)
+
+// ---- Batch 12: corrupted research state ------------------------------------------------------------------------------------------------
+test("corrupted stored state never crashes an evaluation and never books a back-filled trade",async()=>{
+  const raw=world(),db=d1(raw),now=1_790_000_000-1_790_000_000%300;
+  for(let i=0;i<400;i++)GOLD(raw,300,now-(400-i)*300,2000,2000.5,1999.5,2000+(i%3)*0.1);
+  for(const k of ["trend","m5","fvg","stretch","asia"])raw.prepare("INSERT INTO quorum_vta_state(key,json,updated_at) VALUES (?,?,1)").run(k,"not json{{");
+  const warn=console.warn;console.warn=()=>{};let res;try{res=await evaluateVta(db,now+120);}finally{console.warn=warn;}
+  assert.ok(res.every(r=>r[1]!=="ERROR"),JSON.stringify(res));
+  assert.equal(raw.prepare("SELECT COUNT(*) AS n FROM quorum_vta_trades").get().n,0);
+});

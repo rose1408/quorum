@@ -553,3 +553,26 @@ class MtfPaperSection(unittest.TestCase):
         f = gather(db(), T)
         self.assertNotIn("mtf_paper", f)
         self.assertIn("mtf_paper_state", f["unavailable"])
+
+
+class OverallHealth(unittest.TestCase):
+    def test_five_states_worst_first(self):
+        from quorum.daily_report import health_class
+        k = dict(needs_you=False, blocked=False, waiting=False, degraded=False)
+        self.assertEqual(health_class(**k), "HEALTHY")
+        self.assertEqual(health_class(**{**k, "waiting": True}), "WAITING_FOR_DATA")
+        self.assertEqual(health_class(**{**k, "waiting": True, "degraded": True}), "TEMPORARILY_DEGRADED")
+        self.assertEqual(health_class(**{**k, "degraded": True, "blocked": True}), "EXTERNALLY_BLOCKED")
+        self.assertEqual(health_class(**{**k, "blocked": True, "needs_you": True}), "OWNER_ATTENTION")
+
+    def test_report_states_it_and_a_provider_cooldown_is_not_an_owner_problem(self):
+        d = db()
+        f = gather(d, T)
+        f["workers"] = [{"id": "lab-runner", "status": "RUNNING", "age": 30}, {"id": "cloud-market-collector", "status": "PROVIDER_COOLDOWN", "age": 60}]
+        f["streams"] = []
+        f["unavailable"] = []
+        f["collection_errors_24h"] = 0
+        text = render(f)
+        self.assertIn("- Overall:", text)
+        self.assertIn("temporarily degraded", text)
+        self.assertNotIn("needs your attention", text.split("Overall:")[1].splitlines()[0])

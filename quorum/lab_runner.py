@@ -963,6 +963,13 @@ class Runner:
 def main(argv=None):
     import os, sys
     from .d1 import RestD1
+    from . import private_runtime
+    try:
+        overlay = private_runtime.activate()           # QUORUM_PRIVATE_MODE unset/off: no change; required: verify first, fail closed
+    except Exception as e:
+        print("PRIVATE_MODULES_UNAVAILABLE: " + str(e)[:300], file=sys.stderr)
+        return 3                                       # no research without the verified overlay; the missing heartbeat is the owner-visible signal
+    print(json.dumps({"overlay": overlay["mode"], "modules": len(overlay["loaded"])}))
     need = ("CF_ACCOUNT_ID", "CF_D1_DATABASE_ID", "CF_API_TOKEN")
     if any(not os.environ.get(k) for k in need):
         print("Missing " + ", ".join(k for k in need if not os.environ.get(k)), file=sys.stderr)
