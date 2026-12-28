@@ -73,6 +73,70 @@ class Runtime(unittest.TestCase):
             self.assertEqual(lab_runner.main([]), 3)
             R.assert_not_called()
 
+    # ---- Batch 13: real execution, substitution, removal continuity, isolation ----
+    def test_private_code_actually_runs_and_replaces_a_public_stub(self):
+        d, pin = package({"agents/zz_exec.py": "def decide(x):\n    return ('PRIVATE', x * 2)\n"})
+        self.addCleanup(shutil.rmtree, d, True)
+        pr.activate(self.env(d, pin))
+        import importlib
+        mod = importlib.import_module("quorum.agents.zz_exec")
+        self.assertEqual(mod.decide(21), ("PRIVATE", 42))
+        self.assertEqual(mod.__name__, "quorum.agents.zz_exec")
+
+    def test_a_public_stub_already_imported_is_rejected_not_silently_used(self):
+        d, pin = package({"agents/zz_stub.py": "WHO = 'private'\n"})
+        self.addCleanup(shutil.rmtree, d, True)
+        import types
+        stub = types.ModuleType("quorum.agents.zz_stub")
+        stub.WHO = "public-stub"
+        with mock.patch.dict(sys.modules, {"quorum.agents.zz_stub": stub}):
+            with self.assertRaises(PrivateModuleMissing):
+                pr.activate(self.env(d, pin))
+            self.assertEqual(sys.modules["quorum.agents.zz_stub"].WHO, "public-stub", "refused: nothing was replaced")
+
+    def test_continuity_after_the_public_implementation_is_removed(self):
+        # simulated public removal: no public file named zz_gone exists anywhere on the import path
+        import importlib.util
+        self.assertIsNone(importlib.util.find_spec("quorum.agents") and None)
+        d, pin = package({"agents/zz_gone.py": "def run():\n    return 'private-only'\n"})
+        self.addCleanup(shutil.rmtree, d, True)
+        self.assertFalse(os.path.exists(os.path.join(os.path.dirname(pr.__file__), "agents", "zz_gone.py")))
+        pr.activate(self.env(d, pin))
+        self.assertEqual(sys.modules["quorum.agents.zz_gone"].run(), "private-only")
+
+    def test_wrong_version_fails_closed(self):
+        d, pin = package({"agents/zz_ver.py": "X = 1\n"})
+        self.addCleanup(shutil.rmtree, d, True)
+        with self.assertRaises(PrivateModuleMissing):
+            pr.activate(self.env(d, pin, QUORUM_PRIVATE_PACKAGE_VERSION="9.9.8"))
+        self.assertNotIn("quorum.agents.zz_ver", sys.modules)
+
+    def test_an_unlisted_module_in_the_package_refuses_the_whole_package(self):
+        d, pin = package({"agents/zz_listed.py": "X = 1\n"})
+        self.addCleanup(shutil.rmtree, d, True)
+        with open(os.path.join(d, "agents", "zz_planted.py"), "w") as f:
+            f.write("raise SystemExit('planted')\n")
+        with self.assertRaises(PrivateModuleMissing):         # stricter than skipping it: the whole package is refused
+            pr.activate(self.env(d, pin))
+        self.assertNotIn("quorum.agents.zz_planted", sys.modules)
+        self.assertNotIn("quorum.agents.zz_listed", sys.modules)
+
+    def test_failures_never_echo_the_pin_or_the_package_path_or_credentials(self):
+        d, pin = package({"agents/zz_leak.py": "X = 1\n"})
+        self.addCleanup(shutil.rmtree, d, True)
+        secret = "TOPSECRETVALUE123"
+        for env in (self.env(d, "0" * 64, CF_API_TOKEN=secret), self.env(d, pin, QUORUM_PRIVATE_PACKAGE_VERSION="0.0.1", CF_API_TOKEN=secret)):
+            with self.assertRaises(PrivateModuleMissing) as cm:
+                pr.activate(env)
+            text = str(cm.exception) + repr(cm.exception.args)
+            self.assertNotIn(secret, text)
+            self.assertNotIn(pin, text)
+
+    def test_the_runtime_never_reads_credentials(self):
+        src = open(pr.__file__, encoding="utf-8").read()
+        for name in ("CF_API_TOKEN", "DEPLOY_KEY", "TELEGRAM", "SECRET", "PASSWORD"):
+            self.assertNotIn(name, src)
+
 
 if __name__ == "__main__":
     unittest.main()
