@@ -907,3 +907,10 @@ Status vocabulary: VERIFIED (test evidence on a named commit) / IMPLEMENTED-UNVE
 | Final integrated release (merged main, workerd, rollback rehearsal, production migration, 14-day observation) | MISSING/EXTERNAL until PRs merge and the owner approves | - |
 
 Test evidence for checkpoint 3: full Python suite 945 tests OK (1 skipped) on tree 86f9464; after it only `quorum/lab_runner.py` (quiet crash hook) and one test changed, verified by the focused run (`test_private_runtime`, `test_lab_acceptance`). Full JavaScript suite 429/429 on the same JS tree. This is NOT final integrated acceptance: that must be rerun on the merged main.
+
+## 2026-12-28 checkpoint 4 (qp-3)
+- Scientific policy: qp-2 measured anti-conservative under serial dependence (13.7% to 22.3% false positives at nominal 5%) and replaced by qp-3 (autocorrelation-adjusted effective-n t-test + Bonferroni over cross-engine looks); measured size <= 3.7% in all simulated scenarios; alternatives measured and not adopted; limits documented in `quorum/governance.py`. Status: VERIFIED by simulation on synthetic dependent data; real-data validity AWAITING OBSERVATION; promotion blockers remain where the documented limits apply.
+- Advisory evidence: 19 unique rows reconciled (15 restricted-derived, 3 uncertain, 1 owner-created); the earlier 14 was an arithmetic slip (private repo `docs/ADVISORY_EVIDENCE_PROVENANCE.md`).
+- Paper integrity: all 9 investigations have reproducing tests; classification recorded; no suspicion remains code-review-only.
+- Private workflow draft: actions pinned to commit SHAs resolved 2026-12-28 (re-verify at activation).
+- Tested: full Python 950 tests OK (1 skipped) on tree 35ea702; full JavaScript 430/430 after the dashboard commit (tree = branch head minus docs). Not final integrated acceptance.
