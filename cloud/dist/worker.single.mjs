@@ -2188,7 +2188,7 @@ function appMain(){
     const tot=x=>x&&x.trades?x.trades+(x.trades===1?" trade · ":" trades · ")+x.wins+(x.wins===1?" win · ":" wins · ")+rr(x.netR)+" · "+money(x.netUsd):"None yet";
     const STATE={EVALUATED:["Running","green"],OUT_OF_WINDOW:["Waiting for its window","grey"],WARMING_UP:["Warming up","amber"]};
     root.append(card("About these tests",el("div",null,
-      note("Paper tests from your MTF Scalper research: three gold (XAUUSD) tests and two US30 tests, run online by Quorum on its own candles. Gold: entry at the signal candle's close, stop checked before target, $0.25 cost per trade, 0.01 lot ($1 per $1 move). No orders are ever placed.","muted"),
+      note("Paper tests from your MTF Scalper research: four gold (XAUUSD) tests and two US30 tests, run online by Quorum on its own candles. Gold: entry at the signal candle's close, stop checked before target, $0.25 cost per trade, 0.01 lot ($1 per $1 move). No orders are ever placed.","muted"),
       note("Live only: a trade is opened only when its signal candle has just closed (within 15 minutes for M5, 20 for M15). Signals found later, after an outage or a late feed, are never filled in afterwards.","muted"),
       note("Judge each test only after 15 to 30 closed trades, and compare it with its backtest line. Do not change the rules while a test is running.","muted")),"span2","live"));
     for(const x of M.tests){
@@ -2369,6 +2369,8 @@ const VTA_TESTS = Object.freeze({
     backtest:"Exness XAUUSDm M5 2023-2026, H1 filter, 3R, close after 8 h: +42.7R over 139 trades (PF 1.46, max drawdown 9.8R; 2023-24 +21.7R, 2025-26 +20.9R); ~0.7 a week"},
   vta_hypershot:{label:"HYP3RSHOT",tf:300,targetR:3,maxBars:48,
     backtest:"Exness XAUUSDm M5 2023-2026, EMA 5x20 + EMA 200 + H1 filter + key level + break of structure, 3R, close after 4 h: +28.4R over 345 trades (PF 1.13, max drawdown 22R); ~1.7 a week; borderline"},
+  vta_fvg_choch:{label:"H1 FVG + M5 CHoCH engulfing",tf:300,targetR:2,maxBars:96,lossStop:false,
+    backtest:"Owner's manual SMC method (docs/CANDLESTICK_SMC_PLAYBOOK.md). Tested locally on the owner's gold data 2024-2026: profitable in each year on one feed, but not proven (a random-direction placebo did nearly as well, a second gold feed was flat). About 2 a week. Judge it on live trades only."},
 });
 const VTA_COST = 0.25;          // gold round-trip cost in price units (the study's spread floor); shorts trigger on bid + cost
 const VTA_RISK_CAP_USD = 9;     // 1.5% of $600: what the owner's account can take at 0.01 lot
@@ -2549,6 +2551,54 @@ function runPaper(rule,candles,signals,{cost=VTA_COST}={}){
   return {trades,open:pos};
 }
 
+// ---- H1 FVG pullback -> M5 CHoCH + engulfing (owner's manual method, 2026-12-28) ----
+// Long (short mirrored): an H1 bullish FVG (low of hour k above the high of hour k-2, hour k-1 an up candle) is usable from the
+// first M5 candle after hour k closes until hour k opened + 49 h, and dies once a later closed hour closes below it. An M5 wick
+// into the zone starts the count; within 24 M5 candles, while no M5 close is below the zone, an M5 bullish engulfing candle that
+// closes above the highest high of the previous 6 M5 candles (CHoCH) is the signal. Stop: lowest low since the touch, never above
+// the zone bottom. 2R target, 8 h time exit, one signal per FVG. Same rules as the owner's local study and the Pine script.
+// Stateful so each run reads only the M5 candles it already has: hours, zones and the last 7 candles live in the state.
+const FVG_RULES=Object.freeze({life:49*3600,window:24,lookback:6,maxZones:30});
+const hourOf=t=>Math.floor(t/3600)*3600;
+function fvgStep(state,candles){
+  const st=state?{...state,zones:state.zones.map(z=>({...z})),hours:[...state.hours],recent:[...state.recent]}:{last:0,cur:null,hours:[],zones:[],recent:[]};
+  const signals=[];
+  for(const c of candles){
+    if(c.ts<=st.last)continue;
+    const h=hourOf(c.ts);
+    if(st.cur&&h>st.cur.ts){               // the previous hour has closed
+      const done=st.cur;st.hours.push(done);if(st.hours.length>4)st.hours.shift();
+      for(const z of st.zones)if(!z.done&&done.ts>z.hour&&(z.dir===1?done.c<z.bot:done.c>z.top))z.done=true;
+      if(st.hours.length>=3){const [a,b,k]=st.hours.slice(-3);
+        if(k.l>a.h&&b.c>b.o)st.zones.push({dir:1,bot:a.h,top:k.l,hour:k.ts,touched:false,n:0,ext:null,done:false});
+        if(k.h<a.l&&b.c<b.o)st.zones.push({dir:-1,bot:k.h,top:a.l,hour:k.ts,touched:false,n:0,ext:null,done:false});}
+      st.cur=null;
+    }
+    st.cur=st.cur?{...st.cur,h:Math.max(st.cur.h,c.high),l:Math.min(st.cur.l,c.low),c:c.close}:{ts:h,o:c.open,h:c.high,l:c.low,c:c.close};
+    const R=st.recent,p=R[R.length-1];let fired=false;
+    for(const z of st.zones){
+      if(z.done)continue;
+      if(c.ts>=z.hour+FVG_RULES.life){z.done=true;continue;}
+      if(!z.touched){if(z.dir===1?c.low<=z.top:c.high>=z.bot){z.touched=true;z.n=0;z.ext=z.dir===1?c.low:c.high;}else continue;}
+      else{z.n++;z.ext=z.dir===1?Math.min(z.ext,c.low):Math.max(z.ext,c.high);}
+      if(z.n>FVG_RULES.window||(z.dir===1?c.close<z.bot:c.close>z.top)){z.done=true;continue;}
+      if(R.length<FVG_RULES.lookback||!p)continue;
+      const prev=R.slice(-FVG_RULES.lookback);
+      const eng=z.dir===1?(p.close<p.open&&c.close>c.open&&c.close>=p.open&&c.open<=p.close):(p.close>p.open&&c.close<c.open&&c.close<=p.open&&c.open>=p.close);
+      const ch=z.dir===1?c.close>Math.max(...prev.map(x=>x.high)):c.close<Math.min(...prev.map(x=>x.low));
+      if(eng&&ch){
+        const stop=z.dir===1?Math.min(z.ext,z.bot):Math.max(z.ext,z.top),risk=(c.close-stop)*z.dir;
+        z.done=true;
+        if(risk>0&&!fired){signals.push({ts:c.ts,side:z.dir,stop,risk,zone:[z.bot,z.top]});fired=true;}
+      }
+    }
+    st.zones=st.zones.filter(z=>!z.done).slice(-FVG_RULES.maxZones);
+    R.push({ts:c.ts,open:c.open,high:c.high,low:c.low,close:c.close});if(R.length>FVG_RULES.lookback+1)R.shift();
+    st.last=c.ts;
+  }
+  return {state:st,signals};
+}
+
 // Runs the VTA paper tests (vta.mjs) on the XAUUSD candles the worker has already stored. Reads candles; writes only its own
 // tables: quorum_vta_signals, quorum_vta_trades and quorum_vta_state (kept apart from the observational rule-signal tables).
 // Read-budget design: the H1 trend is kept as EMA state and advanced only with new M15 candles; the two M5 tests share one
@@ -2614,7 +2664,7 @@ async function advance(db,now,rule,tf,feed,signalsByTs,out){
     const s=signalsByTs.get(c.ts);
     if(!s||pos)continue;
     const wd=new Date(c.ts*1000).getUTCDay();
-    if(wd===0||wd===6||(VTA_TESTS[rule].maxBars&&losses>=VTA_DAILY_LOSS_STOP)||!(s.risk>0))continue;
+    if(wd===0||wd===6||(VTA_TESTS[rule].maxBars&&VTA_TESTS[rule].lossStop!==false&&losses>=VTA_DAILY_LOSS_STOP)||!(s.risk>0))continue;
     pos={...openTrade(rule,c,s),checked_epoch:c.ts,created_at:now};out.push(db.prepare(TRADE_PUT).bind(...tradeRow(pos,now)));
   }
 }
@@ -2640,6 +2690,16 @@ async function evaluateM5(db,now,trend){
     if(!warming)await advance(db,now,rule,M5,feed,by,out);
     out.push(ruleStatus(db,rule,rows.length,upto,warming?"WARMING_UP":"EVALUATED",sigs.length?rows[sigs[sigs.length-1].i].ts:null,now));
   }
+  // H1 FVG + M5 CHoCH engulfing: uses the same window rows (no extra candle read); zones and hours are kept in state "fvg".
+  {const rule="vta_fvg_choch",fst=await getState(db,"fvg"),from5=fst?.last??0;
+    const {state:nst,signals}=fvgStep(fst,rows);
+    const live=signals.filter(s=>s.ts>from5&&isLive({ts:s.ts},M5,now));
+    const byTs=new Map(rows.map(c=>[c.ts,c])),by=new Map();
+    for(const s of live){const c=byTs.get(s.ts);if(!c)continue;by.set(s.ts,s);out.push(signalStmt(db,rule,M5,c,s,now));}
+    const fwarm=nst.hours.length<3;
+    await advance(db,now,rule,M5,rows.filter(c=>c.ts>from5),by,out);
+    out.push(putState(db,"fvg",nst,now));
+    out.push(ruleStatus(db,rule,nst.zones.length,nst.last,fwarm?"WARMING_UP":"EVALUATED",live.length?live[live.length-1].ts:null,now));}
   if(upto>st.last)out.push(putState(db,"m5",{last:upto},now));
   await db.batch(out);return warming?"WARMING_UP":"EVALUATED";
 }

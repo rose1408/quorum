@@ -11,6 +11,7 @@ Advisory research and paper trading only. Times are UTC unless marked PH (Manila
 | Asia breakout, $9 stop limit (M15) | First close outside the 00-07 UTC range, 07-11 UTC, H1 EMA 50/200 direction, stop at range middle capped at $9, 1.5R, flat 16:00 | +19.4R / 333, PF 1.10, DD 21R (2023-24 +1.6R) |
 | Momentum stall (M5) | 3 strong candles, 1-3 small, reversal close beyond them, against the leg, H1 trend, 3R, 8 h | +42.7R / 139, PF 1.46, DD 9.8R |
 | HYP3RSHOT (M5) | EMA 5x20 cross with EMA 200, H1 trend, key level, break of last 5 candles, 3R, 4 h | +28.4R / 345, PF 1.13, DD 22R (borderline) |
+| H1 FVG + M5 CHoCH engulfing (M5) | H1 FVG pullback, M5 engulfing that breaks the last 6-candle swing, stop beyond pullback and zone, 2R, 8 h | not proven locally; live since 2026-12-28 |
 
 Code: `cloud/vta.mjs`, `cloud/vta-runner.mjs`. Judge them only after 15-30 closed paper trades each.
 
@@ -73,5 +74,5 @@ beyond the last 6-bar swing (CHoCH) on an engulfing candle; stop beyond the pull
 Local result (figures kept off this repo): profitable on the Exness gold feed in each year and across most CHoCH/window
 settings, but a random-direction placebo at the same moments did nearly as well, a second gold feed was flat and US30 lost.
 Trend filter and OB confluence made it smaller; engulfing without the CHoCH lost.
-Verdict: most promising SMC entry so far, not proven. A live-only paper test is the honest next step if the owner wants it.
+Verdict: most promising SMC entry so far, not proven. Running as a live-only paper test since 2026-12-28 (`vta_fvg_choch`).
 Reference: `CANDLESTICK_SMC_PLAYBOOK.md`.
