@@ -1,0 +1,29 @@
+# Semantic change register (Master Directive V2, section 3A)
+
+Evidence first. Research second. Approval third. Activation last. Nothing in this register has been activated.
+Result of this execution: **no active strategy's trading semantics were changed.** Behaviour of the six observed paper tests was preserved and is
+pinned by `cloud/paper-integrity.test.mjs` and the existing `vta*.test.mjs`, `fvg-choch.test.mjs`, `us30-stretch.test.mjs`, `mtf-tab.test.mjs` suites.
+
+## A. Non-semantic software corrections made (strategy outputs unchanged on valid data)
+| # | Risk (directive no.) | Change | Evidence |
+|---|---|---|---|
+| 3 | `isLive` had no lower age bound | A candle that has not closed (negative age) is never a live signal candle | `isLive rejects ...` test; valid-age behaviour identical |
+| 10 | Summary read the latest 600 trades | Lifetime totals from SQL aggregates; every OPEN position listed | `vtaSummary lifetime ...` test failed before the fix (700 trades reported as 600) |
+| 11 | Evaluation failures only logged | `error:<part>` state (class only), shown as `evaluationError`, cleared on next success | `an evaluation failure is stored durably ...` test failed before the fix |
+
+## B. Confirmed behaviours of FROZEN strategies (characterised, NOT changed)
+| # | Strategy | Suspected issue | Confirmed evidence | Proposed correction (not activated) | Status |
+|---|---|---|---|---|---|
+| 1,4 | vta_fvg_choch | An hour is finalised when a later hour appears, without counting the 12 M5 candles | `CHARACTERISATION fvgStep` test: an hour with 2 of 12 candles builds an H1 bar | Opt-in `fvgStep(..., {requireFullHours:true})` exists, default OFF; equal output on complete data (test) | Needs a new strategy version `vta_fvg_choch@2`, comparison on identical authorised data (not run: no authorised comparison dataset in this execution), owner approval |
+| 2 | Asia breakout H1 trend | `closedHours` accepts hours with missing quarters when a later hour exists | `CHARACTERISATION closedHours` test | Opt-in `closedHours(..., {requireComplete:true})`, default OFF | Same: versioned challenger + approval |
+| 7 | us30_stretch_fade | A day qualifies on first-to-last span >= 8 h, not on candle count | `CHARACTERISATION stretch ... two stored candles` test | Require a minimum candle count (the study used 100+) | Versioned challenger + approval |
+| 8 | us30_stretch_fade | Checkpoint advances although a day close was missing; a late-arriving day is never added | `CHARACTERISATION ... arrive late` test | Re-read missing days within a bounded window and record them as `missing` | Versioned challenger + approval (it changes the 20-day window) |
+| 9 | us30_overnight | The first stored candle at or after 09:30 NY books `EXIT_0930` even when it is hours late | `CHARACTERISATION overnight` test | Distinguish `EXIT_0930_EXACT` from `EXIT_LATE_SUBSTITUTE` and report lateness | Reporting-only part can be added without a version; owner decides |
+| 5 | all gold tests | Entry at signal-candle close is a theoretical fill; execution realism is not separate | Code review (entry = `c.close`) | Record first observable price separately; keep theoretical and realistic series apart | Needs a schema addition and a new evidence column; not done here |
+| 6 | all | Open-trade replay across a gap reads at most 3000 candles | Code review (`LIMIT 3000`) | Mark the trade `REPLAY_TRUNCATED` instead of silently continuing | Not reproduced with a test yet (needs a 3000+ candle gap fixture) |
+| 12,13 | no-stop US30 tests, FVG (daily loss stop off) | Risk disclosure | By definition | A manual-demo package for these must carry the no-stop/no-loss-stop disclosure and needs separate risk acceptance (already enforced: `demo_package` requires risk statement, execution gate fails closed for non-verified instruments) | Documented |
+| 14,15 | all | Duplicate open positions, pre-activation trades | Existing tests: live-only first run, outage, idempotent `ON CONFLICT(rule,entry_epoch)`, `already` checks | None needed | Covered by existing tests; not extended |
+
+## C. Items not investigated to a conclusion
+Per section 3A.7: items marked "Code review" above are recorded, not corrected. Missing evidence: authorised identical comparison datasets,
+the owner's Pine v6 FVG script (not available to me), TradingView parity artifacts.
