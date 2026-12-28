@@ -298,7 +298,7 @@ See docs/COMPLETION_LEDGER.md (last section): Premium Fusion M5 round died on a 
   buy US30 (BIQUOTE_AGGREGATE M5) at the 15:55-16:00 New York candle close, Mon-Fri; sell at the open of the first candle at or after the
   next weekday's 09:30 New York. No stop/target, as researched; results in index points after a 3-point cost. Same tables as the gold
   tests (no schema change), same live-only rule (entry only if the 16:00 candle closed <= 15 min before the run).
-- Evidence (local Exness US30m 2024-2026, not committed): +7,783 points over 760 nights, but 2025 lost 1,061 points; t = 1.1 (weak).
+- Evidence: owner-local study; figures are not stored in this repository (restricted provider data).
   Session/news research the same day (NFP/CPI/FOMC rules, ORBs, gold session drift, Gemini ideas) found no rule that passed.
 - Advisory/paper only; no orders.
 
@@ -306,7 +306,7 @@ See docs/COMPLETION_LEDGER.md (last section): Premium Fusion M5 round died on a 
 - New live-only paper test `us30_stretch_fade` in `cloud/vta-runner.mjs`, shown as a fifth card on the MTF Scalper research tab.
 - Rule: futures day 22:00 UTC -> 22:00 UTC. At each weekday close, z = (close - mean of the previous 20 day closes) / sample standard deviation. z >= 2 sells, z <= -2 buys; exit at the next weekday close. No stop, 3-point cost, results in index points.
 - Live-only: a day is used only if the run happens within 20 minutes of that day ending. Warm-up: needs 21 completed weekday days of BiQuote US30 M5 candles (feed starts 2026-11-27), so the first possible signal is in late December 2026.
-- Owner chose the 20-day window because Quorum's US30 history is too short for 100 days. Study (owner's local Exness data, not stored here): +5,558 points over 139 trades 2024-2026, every year positive, weak per-setting evidence.
+- Owner chose the 20-day window because Quorum's US30 history is too short for 100 days. Study: owner-local; figures are not stored in this repository (restricted provider data).
 - No schema change. Tests: `cloud/us30-stretch.test.mjs`.
 - Read-cost fix (same day): the first version's day-close query joined quorum_candles to itself and read 48.6 million rows in one manual diagnostic run. The worker was rolled back to the previous bundle within minutes. Day closes are now read once per futures day with two primary-key lookups (~2 rows) and cached in quorum_vta_state key "stretch"; a test asserts one state read per run and no JOIN.
 

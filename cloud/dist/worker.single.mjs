@@ -1121,20 +1121,20 @@ const STRATEGIES=[
   // VTA academy (Vanguard/Top Gun Trading Academy) setups, researched in the owner's MTF Scalper on Exness XAUUSDm 2023-2026
   // (0.01 lot, cost >= 0.25 USD per ounce, shorts on the ask). The three WATCH entries run as Quorum paper tests (cloud/vta.mjs).
   {id:"vta_asia_breakout",market:"XAUUSD",name:"Asia breakout with a $9 stop limit (MTF Scalper research)",ruleId:null,status:"WATCH",
-   verdict:"Paper test running. +19.4R over 333 trades in 2023-2026 (PF 1.10, max drawdown 21R), but almost all of it in 2025-26 (+17.8R; 2023-24 +1.6R). Thin edge that depends on the H1 trend filter.",
+   verdict:"Paper test running. Study figures are not published here (restricted provider data); judge it by the live paper record.",
    rules:{entry:"Asia range = 08:00-15:00 Manila high/low. The first M15 close outside it between 15:00 and 19:00 Manila decides the day; trade it only in the direction of the last closed H1 EMA 50 vs EMA 200.",
      stop:"Middle of the Asia range, but never more than $9 from the entry (0.01 lot).",exit:"Target 1.5x the stop; close at 00:00 Manila (16:00 UTC) if neither is hit.",size:"0.01 lot.",clock:"Signal window 07:00-11:00 UTC."},
    evidence:[],pine:null,
    demo:["Quorum books this as a paper trade automatically; the MTF Scalper research tab shows each trade.","In TradingView the owner's PF setups script (Asia breakout, Stop limit 9) draws the same signal on M15."],
-   caveats:["Most of the profit came in 2025-26; earlier years were flat.","A $9 stop is 1.5% of a $600 account: the maximum risk per trade.","Quorum's gold candles are an aggregate feed, not Exness prices."]},
+   caveats:["A $9 stop is 1.5% of a $600 account: the maximum risk per trade.","Quorum's gold candles are an aggregate feed, not Exness prices."]},
   {id:"vta_momentum_stall",market:"XAUUSD",name:"Momentum stall (MTF Scalper research)",ruleId:null,status:"WATCH",
-   verdict:"Paper test running. +42.7R over 139 trades (PF 1.46, max drawdown 9.8R), positive in both halves (2023-24 +21.7R, 2025-26 +20.9R). The strongest of these research results, but only about 0.7 trades a week.",
+   verdict:"Paper test running. Study figures are not published here (restricted provider data); judge it by the live paper record.",
    rules:{entry:"M5: three strong candles (body at least 0.6 ATR), then 1-3 small candles (body under 0.3 ATR), then a candle the other way that closes beyond the small ones. Trade against the stalled move, only in the H1 EMA 50/200 direction. Not in the London or New York opening half-hour.",
      stop:"0.1 ATR beyond the extreme of the stalled move.",exit:"Target 3x the stop; close after 8 hours.",size:"0.01 lot.",clock:"Any gold trading hour except 07:00-07:30 and 14:30-15:00 UTC."},
    evidence:[],pine:null,demo:["Quorum books this as a paper trade automatically; see the MTF Scalper research tab.","TradingView: PF setups script, setup C, on M5."],
    caveats:["Picked from 6 variants: some of the result may be selection.","About one trade every week and a half: judge it only after 15-30 trades."]},
   {id:"vta_hypershot",market:"XAUUSD",name:"HYP3RSHOT EMA 5/20 at a key level (MTF Scalper research)",ruleId:null,status:"WATCH",
-   verdict:"Paper test running. +28.4R over 345 trades (PF 1.13, max drawdown 22R), mostly in 2025-26 (+26.4R; 2023-24 +2.0R). Borderline.",
+   verdict:"Paper test running. Study figures are not published here (restricted provider data); judge it by the live paper record.",
    rules:{entry:"M5, 15:00-18:00 and 20:00-00:00 Manila: EMA 5 crosses EMA 20 with price and EMA 20 on the same side of EMA 200, in the H1 trend, at a key level (previous-day or Asia high/low, recent swing) and closing beyond the last 5 candles.",
      stop:"Beyond the last 10 candles' extreme +0.1 ATR (0.5-3 ATR, else 1.5 ATR).",exit:"Target 3x the stop; close after 4 hours.",size:"0.01 lot.",clock:"07:00-10:00 and 12:00-16:00 UTC."},
    evidence:[],pine:null,demo:["Quorum books this as a paper trade automatically; see the MTF Scalper research tab.","TradingView: PF setups script, setup O, on M5."],
@@ -2190,7 +2190,7 @@ function appMain(){
     root.append(card("About these tests",el("div",null,
       note("Paper tests from your MTF Scalper research: four gold (XAUUSD) tests and two US30 tests, run online by Quorum on its own candles. Gold: entry at the signal candle's close, stop checked before target, $0.25 cost per trade, 0.01 lot ($1 per $1 move). No orders are ever placed.","muted"),
       note("Live only: a trade is opened only when its signal candle has just closed (within 15 minutes for M5, 20 for M15). Signals found later, after an outage or a late feed, are never filled in afterwards.","muted"),
-      note("Judge each test only after 15 to 30 closed trades, and compare it with its backtest line. Do not change the rules while a test is running.","muted")),"span2","live"));
+      note("Judge each test only after 15 to 30 closed trades, and treat that as a minimum, not proof. Do not change the rules while a test is running.","muted")),"span2","live"));
     for(const x of M.tests){
       const st=x.status&&STATE[x.status.status]||["Not evaluated yet","grey"],o=x.open;
       if(x.kind==="points"){const p=v=>(v>=0?"+":"")+v.toFixed(1)+" pts",a=x.all||{};
@@ -2364,13 +2364,13 @@ const VtaCore=(()=>{
 
 const VTA_TESTS = Object.freeze({
   vta_asia_breakout:{label:"Asia breakout",tf:900,targetR:1.5,stopCapPrice:9,flatHourUtc:16,
-    backtest:"Exness XAUUSDm M15 2023-2026, H1 EMA 50/200 trend filter, stop limit $9 at 0.01 lot: +19.4R over 333 trades (PF 1.10, max drawdown 21R; 2023-24 +1.6R, 2025-26 +17.8R); ~1-2 a week"},
+    backtest:"Study figures are not published here: they were derived from restricted provider data. Judge this test by its live paper record only."},
   vta_momentum_stall:{label:"Momentum stall",tf:300,targetR:3,maxBars:96,
-    backtest:"Exness XAUUSDm M5 2023-2026, H1 filter, 3R, close after 8 h: +42.7R over 139 trades (PF 1.46, max drawdown 9.8R; 2023-24 +21.7R, 2025-26 +20.9R); ~0.7 a week"},
+    backtest:"Study figures are not published here: they were derived from restricted provider data. Judge this test by its live paper record only."},
   vta_hypershot:{label:"HYP3RSHOT",tf:300,targetR:3,maxBars:48,
-    backtest:"Exness XAUUSDm M5 2023-2026, EMA 5x20 + EMA 200 + H1 filter + key level + break of structure, 3R, close after 4 h: +28.4R over 345 trades (PF 1.13, max drawdown 22R); ~1.7 a week; borderline"},
+    backtest:"Study figures are not published here: they were derived from restricted provider data. Judge this test by its live paper record only."},
   vta_fvg_choch:{label:"H1 FVG + M5 CHoCH engulfing",tf:300,targetR:2,maxBars:96,lossStop:false,
-    backtest:"Owner's manual SMC method (docs/CANDLESTICK_SMC_PLAYBOOK.md). Tested locally on the owner's gold data 2024-2026: profitable in each year on one feed, but not proven (a random-direction placebo did nearly as well, a second gold feed was flat). About 2 a week. Judge it on live trades only."},
+    backtest:"Study figures are not published here: they were derived from restricted provider data. Judge this test by its live paper record only."},
 });
 const VTA_COST = 0.25;          // gold round-trip cost in price units (the study's spread floor); shorts trigger on bid + cost
 const VTA_RISK_CAP_USD = 9;     // 1.5% of $600: what the owner's account can take at 0.01 lot
@@ -2725,7 +2725,7 @@ async function evaluateAsia(db,now,trend){
 // No stop and no target, exactly as tested: the result is kept in index points (r = points after a 3-point cost) and percent.
 // Live-only like the gold tests: a night is entered only if the 15:55 candle closed at most 15 minutes before this run.
 const OVERNIGHT={rule:"us30_overnight",label:"US30 overnight hold",tf:M5,cost:3,symbol:"US30",
-  backtest:"Exness US30m 2024-2026, long 16:00 -> 09:30 New York, 3-point cost, no stop: +7,783 points over 760 nights (53% up; 2024 +2,038, 2025 -1,061, 2026 +6,806). Weak evidence (t=1.1): one losing year."};
+  backtest:"Study figures are not published here: they were derived from restricted provider data. Judge this test by its live paper record only."};
 const usDst=t=>{const d=new Date(t*1000),y=d.getUTCFullYear(),day=Date.UTC(y,d.getUTCMonth(),d.getUTCDate());
   const mar=Date.UTC(y,2,1),s=mar+(((7-new Date(mar).getUTCDay())%7)+7)*86400000,nov=Date.UTC(y,10,1),e=nov+((7-new Date(nov).getUTCDay())%7)*86400000;
   return day>=s&&day<e;};
@@ -2763,7 +2763,7 @@ async function evaluateOvernight(db,now){
 // sample standard deviation. z >= 2: short; z <= -2: long. Entry at that close, exit at the next weekday's close. No stop, 3-point cost, points kept.
 // Live-only: a day is used only if it is first read within 20 minutes of ending (reads start 5 minutes after the end). One position at a time; the exit is booked first.
 const STRETCH={rule:"us30_stretch_fade",label:"US30 stretch fade (20-day, 2 sigma)",tf:M5,cost:3,symbol:"US30",window:20,z:2,live:1200,
-  backtest:"Exness US30m 2024-2026, fade a daily close 2 standard deviations from its 20-day average, hold to the next close, 3-point cost, no stop: +5,558 points over 139 trades (51% winners; 2024 +1,052, 2025 +728, 2026 +3,778; worst day -2,130). All 15 tested lookback/threshold settings were profitable, but each alone is weak (t about 0.8-2)."};
+  backtest:"Study figures are not published here: they were derived from restricted provider data. Judge this test by its live paper record only."};
 const DAYK=t=>Math.floor((t+7200)/86400); // futures-day key, same boundary as the study
 const dayEnd=k=>(k+1)*86400-7200;
 const isWeekdayKey=k=>{const w=new Date(k*86400000).getUTCDay();return w>=1&&w<=5;};
