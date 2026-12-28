@@ -114,3 +114,49 @@ test("CHARACTERISATION overnight: a late substitute candle books the exit as EXI
   assert.equal(t.status,"EXIT_0930");
   assert.equal(t.exit_epoch,due+5*3600,"exit booked 5 hours late with no distinction from an exact 09:30 exit");
 });
+
+// ---- Batch 4 continuation: replay limit, unknown price paths, duplicates, fingerprints ----------------------------------------------------
+import {createHash} from "node:crypto";
+import {VTA_TESTS,asiaSignals,stallSignals,hypershotSignals,fvgStep as fvg0,openTrade,stepTrade,timeExitDue,runPaper,h1TrendStep} from "./vta.mjs";
+const GOLD=(raw,tf,ep,o,h,l,c)=>raw.prepare("INSERT OR REPLACE INTO quorum_candles VALUES ('XAUUSD','BIQUOTE_AGGREGATE',?,?,?,?,?,?)").run(tf,ep,o,h,l,c);
+const openGold=(raw,rule,entryEpoch,checked)=>raw.prepare("INSERT INTO quorum_vta_trades(rule,entry_epoch,side,entry,stop,target,risk,cost,risk_usd,fits_cap,capped_from,bars,status,exit_epoch,exit_price,r,pnl_usd,checked_epoch,created_at,updated_at) VALUES (?,?,1,2000,1990,2030,10,0.25,10,1,null,0,'OPEN',null,null,0,0,?,1,1)").run(rule,entryEpoch,checked);
+const seedTrend=(raw,now)=>raw.prepare("INSERT INTO quorum_vta_state(key,json,updated_at) VALUES ('trend',?,1)").run(JSON.stringify({n:300,ef:2000,es:2000,lastOpen:Math.floor(now/3600)*3600,recent:[[Math.floor(now/3600)*3600,1]]}));
+const flagOf=(raw,rule)=>{const r=raw.prepare("SELECT json FROM quorum_vta_state WHERE key=?").get("integrity:"+rule);return r?JSON.parse(r.json):null;};
+
+test("an open trade replayed across a gap longer than 3000 candles is flagged and cannot qualify for promotion",async()=>{
+  const raw=world(),db=d1(raw),now=1_790_000_000-1_790_000_000%300,t0=now-3700*300;
+  openGold(raw,"vta_momentum_stall",t0,t0);seedTrend(raw,now+300);
+  for(let i=1;i<=3600;i++)GOLD(raw,300,t0+i*300,2000,2001,1999,2000);
+  const warn=console.warn;console.warn=()=>{};try{await evaluateVta(db,t0+3601*300+60);}finally{console.warn=warn;}
+  assert.equal(flagOf(raw,"vta_momentum_stall")?.kind,"REPLAY_TRUNCATED");
+  const s=(await vtaSummary(db)).find(x=>x.rule==="vta_momentum_stall");
+  assert.equal(s.qualifiesForPromotion,false);assert.equal(s.integrity.kind,"REPLAY_TRUNCATED");
+});
+test("a missing-candle stretch while a trade is open is flagged; the trade's own numbers are not rewritten",async()=>{
+  const raw=world(),db=d1(raw),base=1_790_000_000-1_790_000_000%300-400*300;
+  openGold(raw,"vta_hypershot",base,base);seedTrend(raw,base+400*300);
+  for(let i=1;i<=10;i++)GOLD(raw,300,base+i*300,2000,2001,1999,2000);
+  for(let i=70;i<=399;i++)GOLD(raw,300,base+i*300,2000,2001,1999,2000);           // candles 11-69 (about 5 h) missing
+  const warn=console.warn;console.warn=()=>{};try{await evaluateVta(db,base+400*300+60);}finally{console.warn=warn;}
+  assert.equal(flagOf(raw,"vta_hypershot")?.kind,"MISSING_CANDLES_WHILE_OPEN");
+  assert.equal(raw.prepare("SELECT entry,stop FROM quorum_vta_trades WHERE rule='vta_hypershot'").get().entry,2000);
+});
+test("running the same evaluation twice, or two at once, never duplicates a position",async()=>{
+  const raw=world(),db=d1(raw);
+  for(const rule of ["vta_asia_breakout"])openGold(raw,rule,1_700_000_000,1_700_000_000);
+  const warn=console.warn;console.warn=()=>{};
+  try{await Promise.all([evaluateVta(db,1_790_000_000),evaluateVta(db,1_790_000_000)]);await evaluateVta(db,1_790_000_000);}finally{console.warn=warn;}
+  assert.equal(raw.prepare("SELECT COUNT(*) AS n FROM quorum_vta_trades WHERE status='OPEN' AND rule='vta_asia_breakout'").get().n,1);
+  assert.throws(()=>openGold(raw,"vta_asia_breakout",1_700_000_000,1),"the (rule, entry) key is unique, so a duplicate insert is impossible");
+});
+
+// Frozen-semantics fingerprints: if any observed strategy's code or parameters change, this fails and forces an explicit new version.
+// To change a strategy: create a new versioned rule, record it in docs/SEMANTIC_CHANGE_REGISTER.md, then update the hash in the same reviewed PR.
+const sha=x=>createHash("sha256").update(typeof x==="string"?x:JSON.stringify(x)).digest("hex").slice(0,16);
+const params=Object.fromEntries(Object.entries(VTA_TESTS).map(([k,v])=>{const {backtest,label,...rest}=v;return [k,rest];}));
+test("fingerprints of the six observed strategies (frozen semantics) – print current values when they change",()=>{
+  const cur={asia:sha(asiaSignals.toString()),stall:sha(stallSignals.toString()),hyper:sha(hypershotSignals.toString()),fvg:sha(fvg0.toString().replace(/\s+/g," ")),
+    trade:sha(openTrade.toString()+stepTrade.toString()+timeExitDue.toString()),params:sha(params)};
+  assert.deepEqual(cur,EXPECTED);
+});
+const EXPECTED={"asia":"0fa5c20cad668184","stall":"0f04424d1fa6ca27","hyper":"d89e7ae55a53b5a7","fvg":"8a58c81ae82fb1ac","trade":"b7fb5a823fc9257e","params":"341967937967984d"};   // fvg hash includes the opt-in requireFullHours code (default off)

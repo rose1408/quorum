@@ -52,13 +52,15 @@ async function lossesOn(db,rule,day){const r=await db.prepare("SELECT COUNT(*) A
 // Walks one test through new candles in time order: manage the open trade first, then take a signal on the same candle when flat.
 // Same decisions as runPaper (vta.mjs), split across scheduled runs: losses per UTC day come from the stored closed trades.
 async function advance(db,now,rule,tf,feed,signalsByTs,out){
-  let pos=await openTradeOf(db,rule);
+  let pos=await openTradeOf(db,rule),flag=null;
   if(pos&&feed.length&&pos.checked_epoch<feed[0].ts-tf){ // a long outage: replay the stored candles the trade has not seen
     const gap=await candles(db,tf,"AND epoch>? AND epoch<? ORDER BY epoch LIMIT 3000",pos.checked_epoch,feed[0].ts);
     feed=gap.concat(feed);
+    if(gap.length>=3000)flag="REPLAY_TRUNCATED";   // the replay stops at 3000 candles: the price path after that is unknown
   }
   let day=null,losses=0;
   for(const c of feed){
+    if(pos&&c.ts>pos.checked_epoch+tf+5400&&!flag)flag="MISSING_CANDLES_WHILE_OPEN";   // an unknown price path: more than the daily 1 h market break (+30 min margin) without a stored candle
     if(utcDay(c.ts)!==day){day=utcDay(c.ts);losses=await lossesOn(db,rule,day);}
     if(pos&&c.ts>pos.checked_epoch){pos={...stepTrade(pos,c),checked_epoch:c.ts};out.push(db.prepare(TRADE_PUT).bind(...tradeRow(pos,now)));
       if(pos.status!=="OPEN"){if(pos.r<0)losses++;pos=null;}}
@@ -68,7 +70,10 @@ async function advance(db,now,rule,tf,feed,signalsByTs,out){
     if(wd===0||wd===6||(VTA_TESTS[rule].maxBars&&VTA_TESTS[rule].lossStop!==false&&losses>=VTA_DAILY_LOSS_STOP)||!(s.risk>0))continue;
     pos={...openTrade(rule,c,s),checked_epoch:c.ts,created_at:now};out.push(db.prepare(TRADE_PUT).bind(...tradeRow(pos,now)));
   }
+  // Sticky integrity flag (results are not rewritten): the trade's outcome rests on an unobserved price path.
+  if(flag)out.push(putState(db,"integrity:"+rule,{kind:flag,at:now},now));
 }
+
 const signalStmt=(db,rule,tf,c,s,now)=>db.prepare(SIGNAL).bind(rule,c.ts,tf,s.side,c.close,s.stop,c.close+s.side*VTA_TESTS[rule].targetR*s.risk,s.risk,s.capped?s.fullRisk:null,now);
 
 export async function evaluateM5(db,now,trend){
@@ -236,7 +241,8 @@ export async function vtaSummary(db){
   const errFor=(parts)=>{const e=parts.map(p=>errs[p]).filter(Boolean).sort((a,b)=>(b.at??0)-(a.at??0))[0];return e??null;};
   const tot=(rule,capOnly)=>{const a=agg.filter(x=>x.rule===rule&&(!capOnly||x.fits_cap));
     return {trades:a.reduce((t,x)=>t+x.n,0),wins:a.reduce((t,x)=>t+x.w,0),netR:a.reduce((t,x)=>t+x.nr,0),netUsd:a.reduce((t,x)=>t+x.pu,0)};};
-  const withErr=(o,parts)=>{const e=errFor(parts);return e?{...o,evaluationError:e}:o;};
+  const integ=Object.fromEntries(((await db.prepare("SELECT key,json FROM quorum_vta_state WHERE key LIKE 'integrity:%'").all()).results??[]).map(r=>{try{return [r.key.slice(10),JSON.parse(r.json)];}catch{return [r.key.slice(10),{kind:"UNREADABLE"}];}}));
+  const withErr=(o,parts)=>{const e=errFor(parts),f=integ[o.rule];let r=e?{...o,evaluationError:e}:o;if(f)r={...r,integrity:f,qualifiesForPromotion:false};return r;};
   return Object.entries(VTA_TESTS).map(([rule,cfg])=>{const mine=rows.filter(t=>t.rule===rule);
     const st=status[rule]?{...status[rule],lastSignal:lastSig[rule]??null}:null;
     return withErr({rule,label:cfg.label,timeframe:cfg.tf,status:st,all:tot(rule,false),withinCap:tot(rule,true),open:openRows.find(t=>t.rule===rule)??null,
