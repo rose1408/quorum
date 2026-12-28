@@ -145,3 +145,28 @@ class SyntheticDrill(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WithdrawalNotices(unittest.TestCase):
+    def test_withdrawal_after_a_genuine_notice_is_a_separate_deduplicated_blocker(self):
+        d1, conn = world()
+        research_alerts.emit(conn, "DEMO_REVIEW_ELIGIBLE", "chal", "eligible", now=NOW)
+        st = {"state": "SUSPENDED", "reason": "ELIGIBILITY_WITHDRAWN", "trades": 3}
+        self.assertTrue(research_alerts.from_watch(conn, "chal", "SUSPENDED", st, now=NOW + 5))
+        self.assertFalse(research_alerts.from_watch(conn, "chal", "SUSPENDED", st, now=NOW + 9))     # dedup
+        kinds = [r["kind"] for r in d1.query("SELECT kind FROM rl_alerts ORDER BY created")]
+        self.assertEqual(kinds, ["DEMO_REVIEW_ELIGIBLE", "CRITICAL_RESEARCH_BLOCKER"])
+        lab_outbox.collect_alerts(d1, NOW + 10)
+        sent = {r["kind"] for r in d1.query("SELECT kind FROM lab_outbox")}
+        self.assertNotIn("VERIFIED_RESEARCH_DISCOVERY", sent)
+        self.assertTrue(sent <= {"DEMO_REVIEW_ELIGIBLE", "CRITICAL_RESEARCH_BLOCKER"})
+        msg = d1.query("SELECT message FROM rl_alerts WHERE kind='CRITICAL_RESEARCH_BLOCKER'")[0]["message"]
+        self.assertIn("withdrawn", msg.lower())
+
+    def test_withdrawal_of_a_strategy_the_owner_was_never_told_about_is_recorded_not_sent(self):
+        d1, conn = world()
+        st = {"state": "SUSPENDED", "reason": "ELIGIBILITY_WITHDRAWN", "trades": 3}
+        research_alerts.from_watch(conn, "chal", "SUSPENDED", st, now=NOW)
+        out = lab_outbox.collect_alerts(d1, NOW + 10)
+        self.assertEqual(out["RECORDED_ONLY"], 1)
+        self.assertEqual(d1.query("SELECT COUNT(*) n FROM lab_outbox")[0]["n"], 0)

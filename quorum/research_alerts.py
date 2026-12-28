@@ -11,7 +11,7 @@ from __future__ import annotations
 import hashlib
 import sqlite3
 
-KINDS = ("VERIFIED_RESEARCH_DISCOVERY", "DEMO_REVIEW_ELIGIBLE", "CRITICAL_RESEARCH_BLOCKER")
+KINDS = ("VERIFIED_RESEARCH_DISCOVERY", "DEMO_REVIEW_ELIGIBLE", "CRITICAL_RESEARCH_BLOCKER", "ELIGIBILITY_WITHDRAWN_RECORDED")
 SCHEMA_STATEMENTS = (
     "CREATE TABLE IF NOT EXISTS rl_alerts(id TEXT PRIMARY KEY, kind TEXT NOT NULL, artifact_id TEXT, message TEXT NOT NULL, created INTEGER NOT NULL)",
     "CREATE TRIGGER IF NOT EXISTS rl_alerts_no_update BEFORE UPDATE ON rl_alerts BEGIN SELECT RAISE(ABORT,'alerts are append-only'); END",
@@ -35,9 +35,12 @@ def emit(db: sqlite3.Connection, kind, artifact_id, message, *, now, key=""):
         raise ValueError("unknown alert kind")
     db.executescript(SCHEMA)
     ident = hashlib.sha256(f"{kind}|{artifact_id}|{key}".encode()).hexdigest()
-    cur = db.execute("INSERT OR IGNORE INTO rl_alerts VALUES (?,?,?,?,?)", (ident, kind, artifact_id, message + NOTE, now))
+    # D1Connection reports rowcount 1 for every write, so duplicates are detected by lookup, not by rowcount.
+    if db.execute("SELECT 1 FROM rl_alerts WHERE id=?", (ident,)).fetchone():
+        return False               # the same alert was already recorded
+    db.execute("INSERT OR IGNORE INTO rl_alerts VALUES (?,?,?,?,?)", (ident, kind, artifact_id, message + NOTE, now))
     db.commit()
-    return cur.rowcount == 1       # False when the same alert was already recorded
+    return True
 
 
 def from_round(db, report, *, now):
@@ -58,6 +61,10 @@ def from_watch(db, artifact_id, result, status, *, now):
                     f"{status['trades']} prospective paper trades after the freeze were positive after costs and stress. "
                     "A human must review the evidence before any supervised demo test.", now=now, key="eligible")
     if result == "SUSPENDED":
+        db.executescript(SCHEMA)
+        told = db.execute("SELECT 1 FROM rl_alerts WHERE kind='DEMO_REVIEW_ELIGIBLE' AND artifact_id=?", (artifact_id,)).fetchone()
+        if not told:   # the owner was never told this strategy was eligible: a withdrawal notice would be confusing noise. Record it only.
+            return emit(db, "ELIGIBILITY_WITHDRAWN_RECORDED", artifact_id, "Eligibility withdrawn before any owner notice was issued.", now=now, key="suspended")
         return emit(db, "CRITICAL_RESEARCH_BLOCKER", artifact_id, "Demo eligibility withdrawn: the prospective record deteriorated after the candidate had become eligible. "
                     "Do not start or continue a demo test of this strategy version.", now=now, key="suspended")
     if result == "HALTED":

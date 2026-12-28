@@ -527,3 +527,29 @@ class StaleCollectorPresentationTests(unittest.TestCase):
                                    {"id": "worker-news-collector", "status": "FAILED_HTTP_429", "age": 3600}]))
         self.assertIn("worker news collector is not reporting normally", text)
         self.assertNotIn("cloud market collector is not reporting", text)
+
+
+class MtfPaperSection(unittest.TestCase):
+    def test_all_six_paper_tests_are_listed_without_implying_eligibility(self):
+        d = db()
+        d.query("CREATE TABLE quorum_vta_state(key TEXT PRIMARY KEY,json TEXT,updated_at INTEGER)")
+        d.query("CREATE TABLE quorum_vta_trades(rule TEXT,entry_epoch INTEGER,status TEXT)")
+        d.query("INSERT INTO quorum_vta_state VALUES ('status:vta_fvg_choch','{\"status\":\"WARMING_UP\"}',1)")
+        d.query("INSERT INTO quorum_vta_state VALUES ('error:m5','{}',1)")
+        d.query("INSERT INTO quorum_vta_state VALUES ('integrity:vta_hypershot','{\"kind\":\"REPLAY_TRUNCATED\"}',1)")
+        d.query("INSERT INTO quorum_vta_trades VALUES ('vta_hypershot',1,'OPEN')")
+        d.query("INSERT INTO quorum_vta_trades VALUES ('vta_hypershot',2,'EXIT_TARGET')")
+        f = gather(d, T)
+        f["workers"] = [{"id": "lab-runner", "status": "RUNNING", "age": 30}]
+        self.assertEqual(f["mtf_paper"]["trades"]["vta_hypershot"], {"open": 1, "closed": 1})
+        text = render(f)
+        for label in ("Gold Asia breakout", "Gold momentum stall", "Gold HYP3RSHOT", "Gold H1 FVG + M5 CHoCH", "US30 overnight hold", "US30 stretch fade"):
+            self.assertIn(label, text)
+        self.assertIn("never mean demo eligibility", text)
+        self.assertIn("REPLAY_TRUNCATED", text)
+        self.assertIn("1 closed paper trade(s), 1 open", text)
+
+    def test_missing_mtf_tables_leave_the_section_out_instead_of_reporting_zero(self):
+        f = gather(db(), T)
+        self.assertNotIn("mtf_paper", f)
+        self.assertIn("mtf_paper_state", f["unavailable"])
