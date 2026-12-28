@@ -42,11 +42,22 @@ def _canon(n, names):
     return n
 
 
-def semantic_fingerprint(source: str, symbol: str, provider: str, timeframe: int) -> str:
+FP_VERSION = "sfp-1"
+# Series the language itself defines. A user variable that reuses one of these names is NOT renamed, so a builtin use and a user binding can never be merged.
+_BUILTIN_SERIES = frozenset("open high low close volume time bar_index hl2 hlc3 ohlc4 hlcc4 na tr".split())
+
+
+def _jsonable(x):
+    return json.loads(json.dumps(x, sort_keys=True, default=repr))
+
+
+def semantic_fingerprint(source: str, symbol: str, provider: str, timeframe: int, settings: dict | None = None) -> str:
+    """sha256 over (normalized program, market, provider, timeframe, settings). `settings` carries execution assumptions, risk settings and parameters
+    supplied outside the script; any difference changes the fingerprint. Raises PineError for unsupported constructs (callers fall back to exact identity)."""
     stmts = parse(source)[0]
     order = {}
     _targets(stmts, order)
-    names = {n: f"v{i}" for i, n in enumerate(order)}
+    names = {n: f"v{i}" for i, n in enumerate(k for k in order if k not in _BUILTIN_SERIES and "." not in k)}
     body = _canon(stmts, names)
-    blob = json.dumps({"p": body, "m": [symbol, provider, int(timeframe)]}, sort_keys=True, default=repr, separators=(",", ":"))
+    blob = json.dumps({"v": FP_VERSION, "p": body, "m": [symbol, provider, int(timeframe)], "s": _jsonable(settings or {})}, sort_keys=True, default=repr, separators=(",", ":"))
     return hashlib.sha256(blob.encode()).hexdigest()

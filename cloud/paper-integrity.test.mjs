@@ -170,3 +170,25 @@ test("corrupted stored state never crashes an evaluation and never books a back-
   assert.ok(res.every(r=>r[1]!=="ERROR"),JSON.stringify(res));
   assert.equal(raw.prepare("SELECT COUNT(*) AS n FROM quorum_vta_trades").get().n,0);
 });
+
+// True interleaving: run A reads an OPEN position, run B (newer) closes it, then A's stale write lands. A closed trade must never be reopened.
+test("a stale concurrent evaluation cannot reopen a trade that a newer evaluation already closed",async()=>{
+  const raw=world(),base=1_790_000_000-1_790_000_000%300-60*300;
+  openGold(raw,"vta_hypershot",base,base);seedTrend(raw,base+60*300);
+  for(let i=-320;i<=20;i++)GOLD(raw,300,base+i*300,2000,2001,1999,2000);
+  let gate,release=new Promise(r=>gate=r),blocked,blockedP=new Promise(r=>blocked=r),first=true;
+  const dbA=(()=>{const inner=d1(raw);return {prepare:inner.prepare,batch:async list=>{if(first){first=false;blocked();await release;}return inner.batch(list);}};})();
+  const warn=console.warn;console.warn=()=>{};
+  try{
+    const A=evaluateVta(dbA,base+21*300+30);
+    await blockedP;                                                                         // A has read its candles and holds a stale view
+    for(let i=21;i<=25;i++)GOLD(raw,300,base+i*300,2000,2040,1999,2035);                    // the target is now hit
+    await evaluateVta(d1(raw),base+26*300+30);                                              // B (newer) closes it
+    const closed=raw.prepare("SELECT status,exit_epoch FROM quorum_vta_trades WHERE rule='vta_hypershot' AND entry_epoch=?").get(base);
+    assert.notEqual(closed.status,"OPEN","precondition: the newer run closed the trade");
+    gate();await A;
+  }finally{console.warn=warn;}
+  const after=raw.prepare("SELECT status,exit_epoch FROM quorum_vta_trades WHERE rule='vta_hypershot' AND entry_epoch=?").get(base);
+  assert.notEqual(after.status,"OPEN","a closed position must stay closed");
+  assert.equal(raw.prepare("SELECT COUNT(*) AS n FROM quorum_vta_trades WHERE rule='vta_hypershot' AND entry_epoch=?").get(base).n,1);
+});

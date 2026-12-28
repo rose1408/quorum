@@ -326,6 +326,23 @@ def _score(m):
     return m["net"] if m["trades"] >= MIN_TRADES and m["profit_factor"] >= MIN_PROFIT_FACTOR else -math.inf
 
 
+def _register_lineage(ledger, base, source, symbol, provider, tf, ident, now):
+    """Exact identity always; normalized identity when the script is within the supported subset. Never raises for an unsupported construct."""
+    import hashlib
+    from .identity import FP_VERSION, semantic_fingerprint
+    try:
+        fp = semantic_fingerprint(source, symbol, provider, tf, ident)
+    except Exception:                      # unsupported or unparsable: exact identity only, nothing is claimed about equivalence
+        fp = None
+    rec = ledger.register_identity(base.artifact_id, source_sha256=hashlib.sha256(source.encode()).hexdigest(), semantic_fp=fp, now=now, fp_version=FP_VERSION)
+    out = {"lineage_root": rec["lineage_root"], "relation": rec["relation"], "linked_to": rec["linked_to"], "fp_version": rec["fp_version"]}
+    if rec["relation"] == "SEMANTIC_MATCH" and rec["linked_to"] != base.artifact_id:
+        out["note"] = "normalized structural match with an existing hypothesis; not proof of behavioural equivalence. Lineage, rejection history and holdout use are shared."
+        ledger.record_experiment(base.artifact_id, "duplicate_hypothesis", "FLAGGED", {"linked_to": rec["linked_to"], "exact_source": rec["same_source_sha"]}, now=now)
+    out["accounting"] = ledger.lineage_accounting(rec["lineage_root"])
+    return out
+
+
 def research_round(ledger, store, *, source, candles, tf, symbol, provider, now, spread, calendar_version=None, source_label="uploaded", instrument=None):
     """Run one bounded, auditable research round. Returns a report dict; never raises for ordinary rejections."""
     try:
@@ -343,8 +360,9 @@ def research_round(ledger, store, *, source, candles, tf, symbol, provider, now,
     ident = {k: v for k, v in (instrument or {}).items() if k != "parity_status"}      # the review state is not part of the strategy's identity
     base = register_strategy(source=source, language="pine", symbol=symbol, provider=provider, timeframe=tf, settings=({"instrument": ident} if ident else {}))
     store.save(base)
+    lineage = _register_lineage(ledger, base, source, symbol, provider, tf, ident, now)
     if ledger.state(base.artifact_id) is None:
-        ledger.open(base.artifact_id, now=now)
+        ledger.open(base.artifact_id, root_id=lineage["lineage_root"], now=now)
     d_train = ledger.register_dataset(symbol=symbol, provider=provider, timeframe=tf, candles=train, source=source_label, now=now, calendar_version=calendar_version)
     d_hold = ledger.register_dataset(symbol=symbol, provider=provider, timeframe=tf, candles=hold, source=source_label, now=now, calendar_version=calendar_version)
     base_trades, base_m = evaluate(parsed, train, tf, spread=spread, instrument=instrument)
@@ -357,7 +375,7 @@ def research_round(ledger, store, *, source, candles, tf, symbol, provider, now,
                                  {"mutation": mut.label(), **jsonable(m)}, now=now, dataset_id=d_train)
         if s > -math.inf and m["net"] > base_m["net"]:
             scored.append((s, mut, m))
-    report = {"status": "NO_CANDIDATE", "baseline": {"artifact": base.artifact_id, "training": jsonable(base_m)},
+    report = {"status": "NO_CANDIDATE", "baseline": {"artifact": base.artifact_id, "training": jsonable(base_m)}, "lineage": lineage,
               "mutants_tested": len(generate_mutants(parsed[0])), "orders_enabled": False}
     if not scored:
         report["explanation"] = "No logic change beat the original on training data after costs with enough trades. Original kept; nothing promoted."
@@ -374,7 +392,10 @@ def research_round(ledger, store, *, source, candles, tf, symbol, provider, now,
         report.update(status="ALREADY_RESEARCHED", state=ledger.state(cid),
                       reason="this exact candidate already went through the pipeline; its holdout is spent and its verdict stands")
         return report
-    ledger.open(cid, root_id=base.artifact_id, now=now)
+    ledger.open(cid, root_id=ledger._root(base.artifact_id), now=now)
+    child_lineage = _register_lineage(ledger, child, text, symbol, provider, tf, ident, now)
+    if child_lineage["relation"] == "SEMANTIC_MATCH":
+        report["candidate_lineage"] = child_lineage
     reparsed = parse(text)
     same, _ = evaluate(reparsed, train, tf, spread=spread, instrument=instrument)
     parity_ok = strip_lines(reparsed[0]) == strip_lines(mut.program) and same == evaluate((mut.program, parsed[1]), train, tf, spread=spread, instrument=instrument)[0]

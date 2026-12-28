@@ -35,8 +35,12 @@ CREATE TABLE IF NOT EXISTS rl_experiments(
 CREATE TABLE IF NOT EXISTS rl_rejections(
   seq INTEGER PRIMARY KEY AUTOINCREMENT, artifact_id TEXT NOT NULL, reason TEXT NOT NULL,
   at INTEGER NOT NULL, detail TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS rl_identity(
+  seq INTEGER PRIMARY KEY AUTOINCREMENT, artifact_id TEXT NOT NULL UNIQUE, engine TEXT NOT NULL, fp_version TEXT NOT NULL,
+  semantic_fp TEXT, source_sha256 TEXT NOT NULL, lineage_root TEXT NOT NULL, relation TEXT NOT NULL, linked_to TEXT, at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS rl_identity_fp ON rl_identity(fp_version, semantic_fp);
 """
-APPEND_ONLY = ("rl_datasets", "rl_states", "rl_holdouts", "rl_experiments", "rl_rejections")
+APPEND_ONLY = ("rl_datasets", "rl_states", "rl_holdouts", "rl_experiments", "rl_rejections", "rl_identity")
 
 
 class ResearchError(ValueError):
@@ -94,6 +98,41 @@ class ResearchLedger:
             raise ResearchError("artifact already tracked")
         self.db.execute("INSERT INTO rl_states(artifact_id,root_id,state,at,evidence) VALUES (?,?,?,?,?)",
                         (artifact_id, root_id or artifact_id, "DRAFT", now, "{}"))
+
+    def register_identity(self, artifact_id, *, source_sha256, semantic_fp, now, engine="lab", fp_version="sfp-1"):
+        """Record exact and normalized identity once per artifact and return its lineage. A normalized match (same fingerprint version) links the new artifact to the
+        EARLIEST lineage so rejection history, holdout use and trial counts are shared. A match is evidence of structural similarity only: relation SEMANTIC_MATCH
+        means 'flagged, not proven equivalent'; nothing is rejected, merged or deleted. The link is decided inside one INSERT...SELECT, so concurrent registrations
+        cannot create two lineages for one fingerprint."""
+        self.db.execute(
+            "INSERT OR IGNORE INTO rl_identity(artifact_id,engine,fp_version,semantic_fp,source_sha256,lineage_root,relation,linked_to,at) "
+            "SELECT ?,?,?,?,?, COALESCE((SELECT lineage_root FROM rl_identity WHERE fp_version=? AND semantic_fp=? AND ? IS NOT NULL ORDER BY seq LIMIT 1), ?), "
+            "CASE WHEN ? IS NULL THEN 'EXACT_ONLY' WHEN EXISTS(SELECT 1 FROM rl_identity WHERE fp_version=? AND semantic_fp=?) THEN 'SEMANTIC_MATCH' ELSE 'NEW' END, "
+            "(SELECT artifact_id FROM rl_identity WHERE fp_version=? AND semantic_fp=? AND ? IS NOT NULL ORDER BY seq LIMIT 1), ?",
+            (artifact_id, engine, fp_version, semantic_fp, source_sha256, fp_version, semantic_fp, semantic_fp, artifact_id,
+             semantic_fp, fp_version, semantic_fp, fp_version, semantic_fp, semantic_fp, now))
+        return self.identity(artifact_id)
+
+    def identity(self, artifact_id):
+        row = self.db.execute("SELECT engine,fp_version,semantic_fp,source_sha256,lineage_root,relation,linked_to FROM rl_identity WHERE artifact_id=?",
+                              (artifact_id,)).fetchone()
+        if row is None:
+            return None
+        d = dict(zip(("engine", "fp_version", "semantic_fp", "source_sha256", "lineage_root", "relation", "linked_to"), row))
+        d["same_source_sha"] = bool(d["linked_to"]) and self.db.execute(
+            "SELECT 1 FROM rl_identity WHERE artifact_id=? AND source_sha256=?", (d["linked_to"], d["source_sha256"])).fetchone() is not None
+        return d
+
+    def lineage_accounting(self, lineage_root):
+        """Multiple-testing accounting for one lineage: distinct hypotheses (fingerprints), artifacts, experiments, rejections, spent holdouts."""
+        q = lambda sql, *a: self.db.execute(sql, a).fetchone()[0]
+        return {"lineage_root": lineage_root,
+                "artifacts": q("SELECT COUNT(*) FROM rl_identity WHERE lineage_root=?", lineage_root),
+                "distinct_hypotheses": q("SELECT COUNT(DISTINCT COALESCE(semantic_fp,source_sha256)) FROM rl_identity WHERE lineage_root=?", lineage_root),
+                "experiments": q("SELECT COUNT(*) FROM rl_experiments WHERE artifact_id IN (SELECT artifact_id FROM rl_identity WHERE lineage_root=?) "
+                                 "OR artifact_id IN (SELECT artifact_id FROM rl_states WHERE root_id=?)", lineage_root, lineage_root),
+                "rejections": q("SELECT COUNT(*) FROM rl_rejections WHERE artifact_id IN (SELECT artifact_id FROM rl_states WHERE root_id=?)", lineage_root),
+                "holdouts_spent": q("SELECT COUNT(*) FROM rl_holdouts WHERE root_id=?", lineage_root)}
 
     def _root(self, artifact_id):
         row = self.db.execute("SELECT root_id FROM rl_states WHERE artifact_id=? LIMIT 1", (artifact_id,)).fetchone()

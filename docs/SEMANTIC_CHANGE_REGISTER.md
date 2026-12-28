@@ -10,6 +10,8 @@ pinned by `cloud/paper-integrity.test.mjs` and the existing `vta*.test.mjs`, `fv
 | 3 | `isLive` had no lower age bound | A candle that has not closed (negative age) is never a live signal candle | `isLive rejects ...` test; valid-age behaviour identical |
 | 10 | Summary read the latest 600 trades | Lifetime totals from SQL aggregates; every OPEN position listed | `vtaSummary lifetime ...` test failed before the fix (700 trades reported as 600) |
 | 11 | Evaluation failures only logged | `error:<part>` state (class only), shown as `evaluationError`, cleared on next success | `an evaluation failure is stored durably ...` test failed before the fix |
+| 14b | Stale concurrent evaluation could overwrite a closed trade | A trade upsert only updates a row that is still OPEN and not older than the stored check | `a stale concurrent evaluation cannot reopen...` interleaved test failed before the fix (closed trade came back OPEN) |
+| L1 | Duplicate hypotheses under new names obtained new lineage (fresh holdout and rejection history) | Normalized fingerprint `sfp-1` links duplicates to the earliest lineage (research ledger only; no strategy rule changed) | `tests/test_duplicate_hypotheses.py` |
 
 ## B. Confirmed behaviours of FROZEN strategies (characterised, NOT changed)
 | # | Strategy | Suspected issue | Confirmed evidence | Proposed correction (not activated) | Status |
@@ -20,7 +22,7 @@ pinned by `cloud/paper-integrity.test.mjs` and the existing `vta*.test.mjs`, `fv
 | 8 | us30_stretch_fade | Checkpoint advances although a day close was missing; a late-arriving day is never added | `CHARACTERISATION ... arrive late` test | Re-read missing days within a bounded window and record them as `missing` | Versioned challenger + approval (it changes the 20-day window) |
 | 9 | us30_overnight | The first stored candle at or after 09:30 NY books `EXIT_0930` even when it is hours late | `CHARACTERISATION overnight` test | Distinguish `EXIT_0930_EXACT` from `EXIT_LATE_SUBSTITUTE` and report lateness | Reporting-only part can be added without a version; owner decides |
 | 5 | all gold tests | Entry at signal-candle close is a theoretical fill; execution realism is not separate | Code review (entry = `c.close`) | Record first observable price separately; keep theoretical and realistic series apart | Needs a schema addition and a new evidence column; not done here |
-| 6 | all | Open-trade replay across a gap reads at most 3000 candles | Code review (`LIMIT 3000`) | Mark the trade `REPLAY_TRUNCATED` instead of silently continuing | Not reproduced with a test yet (needs a 3000+ candle gap fixture) |
+| 6 | all | Open-trade replay across a gap reads at most 3000 candles (now flagged REPLAY_TRUNCATED, reproduced by test) | Code review (`LIMIT 3000`) | Mark the trade `REPLAY_TRUNCATED` instead of silently continuing | Not reproduced with a test yet (needs a 3000+ candle gap fixture) |
 | 12,13 | no-stop US30 tests, FVG (daily loss stop off) | Risk disclosure | By definition | A manual-demo package for these must carry the no-stop/no-loss-stop disclosure and needs separate risk acceptance (already enforced: `demo_package` requires risk statement, execution gate fails closed for non-verified instruments) | Documented |
 | 14,15 | all | Duplicate open positions, pre-activation trades | Existing tests: live-only first run, outage, idempotent `ON CONFLICT(rule,entry_epoch)`, `already` checks | None needed | Covered by existing tests; not extended |
 
