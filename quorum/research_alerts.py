@@ -35,12 +35,36 @@ def emit(db: sqlite3.Connection, kind, artifact_id, message, *, now, key=""):
         raise ValueError("unknown alert kind")
     db.executescript(SCHEMA)
     ident = hashlib.sha256(f"{kind}|{artifact_id}|{key}".encode()).hexdigest()
-    # D1Connection reports rowcount 1 for every write, so duplicates are detected by lookup, not by rowcount.
-    if db.execute("SELECT 1 FROM rl_alerts WHERE id=?", (ident,)).fetchone():
-        return False               # the same alert was already recorded
-    db.execute("INSERT OR IGNORE INTO rl_alerts VALUES (?,?,?,?,?)", (ident, kind, artifact_id, message + NOTE, now))
+    # D1Connection reports rowcount 1 for every write and a SELECT-then-INSERT lets two concurrent callers both see "absent" and both report success.
+    # The database itself decides: ON CONFLICT DO NOTHING ... RETURNING yields a row only for the caller whose insert actually happened (D1 is SQLite, which supports RETURNING).
+    return _inserted(db, "INSERT INTO rl_alerts VALUES (?,?,?,?,?) ON CONFLICT(id) DO NOTHING RETURNING id", (ident, kind, artifact_id, message + NOTE, now))
+
+
+def _inserted(db, sql, params):
+    """True only when THIS statement inserted a row. Buffered writes are flushed first so ordering is preserved; a D1Connection is bypassed for the one statement
+    because its buffered execute() cannot return rows."""
+    if hasattr(db, "backend"):
+        db.commit()
+        return bool(db.backend.query(sql, list(params)))
+    cur = db.execute(sql, tuple(params))
+    rows = cur.fetchall()
     db.commit()
-    return True
+    return bool(rows)
+
+
+def eligibility_notice_history(db, artifact_id):
+    """What actually happened to the owner-facing eligibility notice: 'DELIVERED' (consumer acknowledged), 'QUEUED' (waiting or retrying), 'DEAD' (gave up),
+    'WITHDRAWN_BEFORE_DELIVERY', 'RECORDED' (only an rl_alerts row exists; nothing was ever queued) or 'NONE'. An rl_alerts row is a record, never proof the owner was told."""
+    try:
+        r = db.execute("SELECT status FROM lab_outbox WHERE kind='DEMO_REVIEW_ELIGIBLE' AND cooldown_key=? ORDER BY created_at DESC LIMIT 1",
+                       (f"DEMO_REVIEW_ELIGIBLE|{artifact_id}",)).fetchone()
+        if r:
+            return {"DELIVERED": "DELIVERED", "PENDING": "QUEUED", "DEAD": "DEAD", "WITHDRAWN": "WITHDRAWN_BEFORE_DELIVERY"}.get(r[0], "QUEUED")
+    except Exception:
+        pass                                  # no outbox table or unreadable: fall through to the weaker evidence below
+    if db.execute("SELECT 1 FROM rl_alerts WHERE kind='DEMO_REVIEW_ELIGIBLE' AND artifact_id=?", (artifact_id,)).fetchone():
+        return "RECORDED"
+    return "NONE"
 
 
 def from_round(db, report, *, now):
@@ -62,9 +86,10 @@ def from_watch(db, artifact_id, result, status, *, now):
                     "A human must review the evidence before any supervised demo test.", now=now, key="eligible")
     if result == "SUSPENDED":
         db.executescript(SCHEMA)
-        told = db.execute("SELECT 1 FROM rl_alerts WHERE kind='DEMO_REVIEW_ELIGIBLE' AND artifact_id=?", (artifact_id,)).fetchone()
-        if not told:   # the owner was never told this strategy was eligible: a withdrawal notice would be confusing noise. Record it only.
-            return emit(db, "ELIGIBILITY_WITHDRAWN_RECORDED", artifact_id, "Eligibility withdrawn before any owner notice was issued.", now=now, key="suspended")
+        history = eligibility_notice_history(db, artifact_id)
+        if history != "DELIVERED":   # the owner was never actually told this strategy was eligible (recorded, queued, dead or withdrawn): a withdrawal notice would be confusing noise.
+            # Everything stays on record. If a delivery was in flight, reconcile_withdrawals() issues the owner-facing notice once that delivery is acknowledged.
+            return emit(db, "ELIGIBILITY_WITHDRAWN_RECORDED", artifact_id, f"Eligibility withdrawn; owner eligibility notice status at that time: {history}.", now=now, key="suspended")
         return emit(db, "CRITICAL_RESEARCH_BLOCKER", artifact_id, "Demo eligibility withdrawn: the prospective record deteriorated after the candidate had become eligible. "
                     "Do not start or continue a demo test of this strategy version.", now=now, key="suspended")
     if result == "HALTED":

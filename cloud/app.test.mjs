@@ -102,3 +102,17 @@ test("governance availability is reported by the summary: not initialised withou
 test("System tab has a research-governance section and it is part of the page",()=>{
   assert.match(APP_PAGE,/"Research governance"/);assert.match(APP_PAGE,/Shared hypothesis registry/);
 });
+
+test("a degraded summary lists what is unavailable and is never cached as if it were a real answer",async()=>{
+  const raw=world();raw.exec("ALTER TABLE lab_jobs ADD COLUMN attempts INTEGER");raw.exec("ALTER TABLE lab_jobs ADD COLUMN error TEXT");raw.exec("ALTER TABLE lab_jobs ADD COLUMN params_json TEXT");raw.exec("INSERT INTO lab_jobs(kind,status,updated_at,result_json,idem_key) VALUES('DISCOVERY_ROUND','DONE',50,'{}','k')");
+  const base=d1(raw);
+  const broken={prepare:sql=>/FROM lab_jobs/.test(sql)?{bind:()=>({all:async()=>{throw new Error("D1_ERROR");},first:async()=>{throw new Error("D1_ERROR");}})}:base.prepare(sql)};
+  const a=await appData(broken,100,null);
+  assert.equal(a.jobs,null);assert.ok(a.unavailable.includes("jobs"));
+  // route: first call degraded (not cached), second call on a healthy database returns a real, complete answer
+  let db=broken;const env={get RESEARCH_DB(){return db;}};
+  const ask=async()=>appRoute(new Request("https://q.test/api/app/summary"),env,{},{authorizeOwner:async()=>true,now:()=>5_000_000});
+  const r1=await (await ask()).json();assert.ok(r1.unavailable.includes("jobs"));
+  db=base;const r2=await (await ask()).json();assert.deepEqual(r2.unavailable,[]);assert.ok(Array.isArray(r2.jobs));
+  const r3=await (await ask()).json();assert.deepEqual(r3.unavailable,[]);       // the healthy answer IS cached
+});

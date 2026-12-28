@@ -151,10 +151,28 @@ export function emailSection(statusJson,rows,now){
 // Job totals without a full-table aggregate on every build: the live statuses use the (status, lease_until) index, and the lifetime DONE
 // total (which only grows) is cached for DONE_TTL seconds against the stable raw database handle. Only the DONE figure can be that stale.
 const DONE_TTL=600,DONE_MEMO=new WeakMap(),rawKey=db=>db?.[Symbol.for("quorum.rawdb")]??db;
+// A database read that FAILED must never look like an empty result. This reader returns [] for a table that does not exist yet (a legitimately empty,
+// not-yet-created table) but records any other failure in `failed`, keyed by table, so every consumer can say "unavailable" instead of "0".
+const tableOf=sql=>{let t=String(sql),p;do{p=t;t=t.replace(/\([^()]*\)/g,"");}while(t!==p);   // drop (sub)queries: the statement's own table is its top-level FROM
+  return (/\bFROM\s+([A-Za-z_][A-Za-z0-9_]*)/i.exec(t)||[])[1]||"unknown";};
+export function trackedReader(db){
+  const failed=new Set();
+  const all=async(sql,p=[])=>{
+    try{return (await db.prepare(sql).bind(...p).all()).results??[];}
+    catch(e){if(!/no such table/i.test(String(e&&e.message||e)))failed.add(tableOf(sql));return [];}
+  };
+  all.failed=failed;return all;
+}
 export async function jobStatusCounts(db,now,all){
+  const bad=()=>all.failed&&all.failed.has("lab_jobs");
   const live=await all("SELECT status,COUNT(*) AS n FROM lab_jobs WHERE status IN ('PENDING','RUNNING','DEAD') GROUP BY status");
+  if(bad())return null;                                                         // unavailable, not zero
   const k=rawKey(db);let m=typeof k==="object"&&k?DONE_MEMO.get(k):null;
-  if(!(m&&now-m.at<DONE_TTL)){const d=await all("SELECT COUNT(*) AS n FROM lab_jobs WHERE status='DONE'");m={at:now,n:d[0]?.n??0};if(typeof k==="object"&&k)DONE_MEMO.set(k,m);}
+  if(!(m&&now-m.at<DONE_TTL)){
+    const d=await all("SELECT COUNT(*) AS n FROM lab_jobs WHERE status='DONE'");
+    if(bad())return null;                                                       // a failed count is never memoised as 0
+    m={at:now,n:d[0]?.n??0};if(typeof k==="object"&&k)DONE_MEMO.set(k,m);
+  }
   return m.n?[...live,{status:"DONE",n:m.n}]:live;
 }
 // Latest data-quality report of EVERY enabled dataset (one primary-key seek each). The previous query took only reports in the single newest
@@ -198,7 +216,7 @@ export function runnerHealth(runs,backlog,worker,now){
   return out("HEALTHY_WAITING",true);
 }
 export async function overview(db,now,budget){
-  const all=async(sql,p=[])=>(await safe(()=>db.prepare(sql).bind(...p).all(),{results:[]})).results??[];
+  const all=trackedReader(db);
   const idRows=await all("SELECT i.artifact_id,i.engine,i.relation,i.lineage_root,i.linked_to,i.fp_version  FROM rl_identity i ORDER BY i.seq DESC LIMIT 100");
   const runRows=await all("SELECT run_id,started_at,heartbeat_at,ended_at,status,stop_reason,interval_s,max_seconds,jobs_done,jobs_failed,duration_s,billed_minutes_est FROM lab_runner_runs ORDER BY started_at DESC LIMIT 6");
   const bl=runRows.length?(await all("SELECT COUNT(*) AS n,MIN(created_at) AS o FROM lab_jobs WHERE status='PENDING'"))[0]:null;
@@ -217,21 +235,26 @@ export async function overview(db,now,budget){
     all("SELECT k,v FROM lab_control WHERE k IN ('research_paused','email_status')"),
     all("SELECT kind,status,attempts,created_at,delivered_at,last_error FROM lab_outbox ORDER BY created_at DESC LIMIT 6")]);
   const parse=s=>{try{return JSON.parse(s);}catch{return null;}};
+  const bad=t=>all.failed.has(t);
+  const runnerUnavailable=bad("quorum_workers")||bad("lab_runner_runs")||bad("lab_jobs");     // runner health is never derived from reads that failed
+  const eligibilityUnavailable=bad("pp_watch")||bad("rl_states");                              // nor is eligibility
   const hb=runner[0]?.heartbeat_at??null;
   // The research ledger is append-only, so a withdrawn candidate keeps its REVIEW_ELIGIBLE row. Every display state therefore takes the watch's current
   // state into account: a candidate whose eligibility was withdrawn (or halted) must never be counted as demo-eligible.
   const watchState=Object.fromEntries(watches.map(w=>[w.artifact_id,w.state]));
-  const effective=(id,st)=>st==="REVIEW_ELIGIBLE"&&(watchState[id]==="SUSPENDED"||watchState[id]==="HALTED")?"ELIGIBILITY_WITHDRAWN":st;
+  const effective=(id,st)=>st==="REVIEW_ELIGIBLE"&&eligibilityUnavailable?"ELIGIBILITY_UNVERIFIED":st==="REVIEW_ELIGIBLE"&&(watchState[id]==="SUSPENDED"||watchState[id]==="HALTED")?"ELIGIBILITY_WITHDRAWN":st;
   const idById=Object.fromEntries(idRows.map(r=>[r.artifact_id,{engine:r.engine,relation:r.relation,root:r.lineage_root,linkedTo:r.linked_to,fp:r.fp_version,members:idRows.filter(x=>x.lineage_root===r.lineage_root).length}]));
   const stateById=Object.fromEntries(states.map(s=>[s.artifact_id,effective(s.artifact_id,s.state)]));
   return {asOf:now,orders:"DISABLED",research:"ADVISORY_ONLY",
-    runner:(()=>{const h=runnerHealth(runRows,bl?{n:bl.n,oldestAge:bl.o?now-bl.o:0}:null,runner[0],now);return {status:runner[0]?.status??"NEVER_STARTED",heartbeatAt:hb,ageSeconds:hb?now-hb:null,healthy:h.healthy,classification:h.state,label:(RUNNER_STATES[h.state]||[h.state])[0],detail:h,recentRuns:runRows.slice(0,3).map(x=>({startedAt:x.started_at,stop:x.stop_reason,status:x.status,done:x.jobs_done,failed:x.jobs_failed,minutes:x.billed_minutes_est}))};})(),
-    paused:control.find(c=>c.k==='research_paused')?.v==="1",email:emailSection(control.find(c=>c.k==='email_status')?.v,mails,now),jobs:Object.fromEntries(jobs.map(x=>[x.status,x.n])),
+    unavailable:[...all.failed].sort(),
+    eligibility:eligibilityUnavailable?{status:"UNAVAILABLE",note:"Eligibility could not be read; no candidate is shown as eligible."}:{status:"AVAILABLE"},
+    runner:runnerUnavailable?{status:"UNAVAILABLE",heartbeatAt:null,ageSeconds:null,healthy:null,classification:"DATA_UNAVAILABLE",label:"Runner status unavailable (a database read failed)",detail:null,recentRuns:[]}:(()=>{const h=runnerHealth(runRows,bl?{n:bl.n,oldestAge:bl.o?now-bl.o:0}:null,runner[0],now);return {status:runner[0]?.status??"NEVER_STARTED",heartbeatAt:hb,ageSeconds:hb?now-hb:null,healthy:h.healthy,classification:h.state,label:(RUNNER_STATES[h.state]||[h.state])[0],detail:h,recentRuns:runRows.slice(0,3).map(x=>({startedAt:x.started_at,stop:x.stop_reason,status:x.status,done:x.jobs_done,failed:x.jobs_failed,minutes:x.billed_minutes_est}))};})(),
+    paused:control.find(c=>c.k==='research_paused')?.v==="1",email:emailSection(control.find(c=>c.k==='email_status')?.v,mails,now),jobs:jobs===null?null:Object.fromEntries(jobs.map(x=>[x.status,x.n])),
     uploads,strategies:strategies.map(s=>({...s,state:stateById[s.artifact_id]??"DRAFT",lineage:idById[s.artifact_id]??null})),
     stages:states.map(s=>({artifactId:s.artifact_id,state:effective(s.artifact_id,s.state),ledgerState:s.state,at:s.at,evidence:parse(s.evidence)})),
     rejected:rejections.map(r=>({...r,detail:parse(r.detail)})),experiments:experiments.map(r=>({...r,detail:parse(r.detail)})),
-    paper:watches.map(w=>({...w,demoEligible:w.state==="REVIEW_ELIGIBLE",note:w.state==="REVIEW_ELIGIBLE"?"Eligible for HUMAN review of a supervised demo test; not a trade instruction.":(w.state==="SUSPENDED"?"Eligibility withdrawn: the evidence deteriorated. Not eligible; a changed strategy is a new version.":null)})),
-    outbox:Object.fromEntries(outbox.map(x=>[x.status,x.n])),datasets,quality:quality.map(q=>({key:q.dataset_key,bucket:q.bucket,report:parse(q.report_json)})),
+    paper:watches.map(w=>({...w,demoEligible:!eligibilityUnavailable&&w.state==="REVIEW_ELIGIBLE",note:w.state==="REVIEW_ELIGIBLE"?"Eligible for HUMAN review of a supervised demo test; not a trade instruction.":(w.state==="SUSPENDED"?"Eligibility withdrawn: the evidence deteriorated. Not eligible; a changed strategy is a new version.":null)})),
+    outbox:bad("lab_outbox")?null:Object.fromEntries(outbox.map(x=>[x.status,x.n])),datasets,quality:quality.map(q=>({key:q.dataset_key,bucket:q.bucket,report:parse(q.report_json)})),
     budget:budget??null,
     meaning:{historicalResearchSuccess:"Passed training, a one-time holdout, stress and regime gates (not a profit claim).",
       prospectiveDemoEligibility:"Enough post-freeze paper trades, positive after costs and stress; a human must still review."}};
@@ -261,13 +284,35 @@ export function exportText(detail){
 }
 
 // ---- outbox (the consumer side; mirrors quorum/lab_outbox.py) ------------------------------------------------------------
+// Delivery-time eligibility. A DEMO_REVIEW_ELIGIBLE notice is re-checked against CURRENT eligibility immediately before it is handed to the consumer.
+// A candidate that was suspended, halted, retired or rejected since the notice was queued gets its notice WITHDRAWN (row and attempt history kept) and it is never returned.
+// If eligibility cannot be read the call throws (the route answers 503): nothing is delivered on a guess, and the notices stay PENDING.
+export async function currentEligibility(db,artifactId){
+  const w=await db.prepare("SELECT state FROM pp_watch WHERE artifact_id=?").bind(artifactId).first();
+  const st=await db.prepare("SELECT state FROM rl_states WHERE artifact_id=? ORDER BY seq DESC LIMIT 1").bind(artifactId).first();
+  if(!w)return {ok:false,why:"NO_WATCH"};
+  if(w.state!=="REVIEW_ELIGIBLE")return {ok:false,why:"WATCH_"+w.state};
+  if(!st||st.state!=="REVIEW_ELIGIBLE")return {ok:false,why:"LEDGER_"+(st?st.state:"NO_STATE")};
+  return {ok:true,why:"ELIGIBLE"};
+}
 export async function outboxDue(db,now,limit=20){
-  return (await db.prepare("SELECT outbox_id,kind,payload_json,attempts,created_at FROM lab_outbox WHERE status='PENDING' AND next_attempt_at<=? ORDER BY created_at LIMIT ?").bind(now,limit).all()).results??[];
+  const rows=(await db.prepare("SELECT outbox_id,kind,payload_json,attempts,created_at FROM lab_outbox WHERE status='PENDING' AND next_attempt_at<=? ORDER BY created_at LIMIT ?").bind(now,limit).all()).results??[];
+  const out=[];
+  for(const r of rows){
+    if(r.kind!=="DEMO_REVIEW_ELIGIBLE"){out.push(r);continue;}
+    let aid=null;try{aid=JSON.parse(r.payload_json).artifact_id||null;}catch{}
+    const e=aid?await currentEligibility(db,aid):{ok:false,why:"NO_ARTIFACT"};
+    if(e.ok){out.push(r);continue;}
+    const n=r.attempts+1;
+    await db.prepare("INSERT OR IGNORE INTO lab_outbox_attempts VALUES (?,?,?,?,?)").bind(r.outbox_id,n,now,"WITHDRAWN_BEFORE_DELIVERY",e.why).run();
+    await db.prepare("UPDATE lab_outbox SET status='WITHDRAWN',attempts=?,last_error=? WHERE outbox_id=? AND status='PENDING'").bind(n,"ELIGIBILITY_"+e.why,r.outbox_id).run();
+  }
+  return out;
 }
 export async function outboxAck(db,id,outcome,now,note=""){
   const row=await db.prepare("SELECT status,attempts FROM lab_outbox WHERE outbox_id=?").bind(id).first();
   if(!row)return "UNKNOWN";
-  if(row.status==="DELIVERED"||row.status==="DEAD")return row.status;
+  if(row.status==="DELIVERED"||row.status==="DEAD"||row.status==="WITHDRAWN")return row.status;
   const n=row.attempts+1,txt=String(note).slice(0,LAB_LIMITS.note);
   await db.prepare("INSERT OR IGNORE INTO lab_outbox_attempts VALUES (?,?,?,?,?)").bind(id,n,now,outcome,txt).run();
   if(outcome==="DELIVERED"){await db.prepare("UPDATE lab_outbox SET status='DELIVERED',attempts=?,delivered_at=? WHERE outbox_id=?").bind(n,now,id).run();return "DELIVERED";}
@@ -301,7 +346,7 @@ export async function labRoute(request,env,ctx,{authorizeOwner,authorizeAutomati
     if(request.method==="GET"){
       if(path==="/api/lab/overview"){            // short server-side memo: several open tabs cost one set of D1 reads per minute
         if(OVERVIEW.v&&t-OVERVIEW.at<OVERVIEW_TTL&&url.searchParams.get("fresh")!=="1")return j(OVERVIEW.v);
-        const v=await overview(db,t,await budget());OVERVIEW.v=v;OVERVIEW.at=t;return j(v);
+        const v=await overview(db,t,await budget());if(!v.unavailable.length){OVERVIEW.v=v;OVERVIEW.at=t;}return j(v);   // a degraded view is shown, flagged, and never cached
       }
       if(path==="/api/lab/strategy"||path==="/api/lab/export"){
         const d=await strategyDetail(db,url.searchParams.get("id")||"");if(!d)return j({error:"NOT_FOUND"},404);
@@ -313,7 +358,10 @@ export async function labRoute(request,env,ctx,{authorizeOwner,authorizeAutomati
         const rows=(await safe(()=>db.prepare("SELECT f.file_id,f.kind,f.filename,f.size_bytes,f.chunk_count,f.symbol,f.provider,f.timeframe_seconds,f.price_convention,f.status,f.reason,f.dataset_id,f.fixture,f.created_at,(SELECT COUNT(*) FROM lab_file_chunks c WHERE c.file_id=f.file_id) AS chunks_received FROM lab_files f ORDER BY f.created_at DESC LIMIT 30").bind().all(),{results:[]})).results??[];
         return j({files:rows,limits:{chunk:FILE_LIMITS.chunk,pendingBytes:FILE_LIMITS.pendingBytes,kinds:FILE_LIMITS.kinds},asOf:t});
       }
-      if(path==="/api/lab/outbox/pending")return j({items:await outboxDue(db,t),asOf:t});
+      if(path==="/api/lab/outbox/pending"){
+        try{return j({items:await outboxDue(db,t),asOf:t});}
+        catch{return j({error:"ELIGIBILITY_UNAVAILABLE",items:[]},503);}      // fail closed: nothing is delivered when current eligibility cannot be read
+      }
       if(path==="/api/lab/report/daily")return j(await dailyReport(db,t));
       return j({error:"NOT_FOUND"},404);
     }

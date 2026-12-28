@@ -71,13 +71,13 @@ SPREAD = {"XAUUSD": 0.40, "US30": 3.0, "BTCUSD": 25.0}
 COST_REQUIRED = {"STEP_INDEX"}
 
 
-def alerts_allowed(backend, symbol):
+def alerts_allowed(backend, symbol, artifact_id=None):
     """Discovery and demo-eligibility alerts need verified execution assumptions. A COST_REQUIRED market stays silent while any
     account-specific verification is outstanding (see quorum/step_index_spec.py); it still appears in the daily report."""
     if symbol not in COST_REQUIRED:
         return True
-    from .step_index_spec import execution_status
-    return execution_status(backend, symbol)["verified"]
+    from .step_index_spec import execution_status_for
+    return bool(artifact_id) and execution_status_for(backend, artifact_id)["verified"]      # no candidate, no provider/account scope: closed
 
 
 def spread_for(backend, symbol):
@@ -601,7 +601,7 @@ class Runner:
                               provider=p["provider"], now=self.clock(), spread=spread, source_label="cloud-runner-discovery",
                               floor=step_index_spec.MIN_STOP_PRICE if p["symbol"] == "STEP_INDEX" else 0.0,
                               unit=step_index_spec.PIP if p["symbol"] == "STEP_INDEX" else spread,
-                              execution_verified=bool(p["symbol"] == "STEP_INDEX" and step_index_spec.execution_status(self.backend)["verified"]), fam=fam)
+                              execution_verified=bool(p["symbol"] == "STEP_INDEX" and step_index_spec.execution_status(self.backend, p["symbol"], p["provider"])["verified"]), fam=fam)
         conn.commit()
         keep = ("status", "reason", "candidates_tested", "rejected_on_training", "screened", "neighbours_positive", "random_entry_p", "alpha_adjusted", "holdout_looks", "classification", "execution", "random_entry_stop_aware_p", "fresh_bars", "needed", "last_spent_holdout_end")
         return {k: rep[k] for k in keep if k in rep}
@@ -678,7 +678,7 @@ class Runner:
                          (rep["candidate"], ledger._root(p["artifact_id"]), p["artifact_id"], "challenger-" + rep["candidate"][:12] + ".pine", "pine",
                           hashlib.sha256(txt.encode()).hexdigest(), txt, p["symbol"], p["provider"], p["tf"], self.clock(), "quorum-challenger"))
         from .research_alerts import from_round
-        if not is_fixture(p["symbol"]) and alerts_allowed(self.backend, p["symbol"]):
+        if not is_fixture(p["symbol"]) and alerts_allowed(self.backend, p["symbol"], rep.get("candidate") or p["artifact_id"]):
             from_round(conn, rep, now=self.clock())      # fixtures never raise notifications; provisional execution assumptions stay silent
         conn.commit()
         return {"status": rep.get("status"), "reason": rep.get("reason"), "spread_assumed": spread,
@@ -780,7 +780,7 @@ class Runner:
             watch.start(aid, candles, now=now, spread=spread_for(self.backend, sym)[0] or 0.0, calendar_version=SESSION_MARKETS.get(sym),
                         session_market=sym in SESSION_MARKETS)
         result = watch.step(aid, candles, now=now)
-        if not is_fixture(sym) and (result != "REVIEW_ELIGIBLE" or alerts_allowed(self.backend, sym)):
+        if not is_fixture(sym) and (result != "REVIEW_ELIGIBLE" or alerts_allowed(self.backend, sym, aid)):
             from_watch(conn, aid, result, watch.status(aid), now=now)
         conn.commit()
         return {"status": result}

@@ -1,5 +1,5 @@
 import test from "node:test";import assert from "node:assert/strict";import {DatabaseSync} from "node:sqlite";import {readFileSync} from "node:fs";
-import {routeClass,callerClass,noteRoute,flushRouteProfile,withHttpMeter,meteredDb,ROUTE_TOP} from "./worker.mjs";
+import {routeClass,callerClass,noteRoute,flushRouteProfile,withHttpMeter,meteredDb,ROUTE_TOP,selectRouteEntries} from "./worker.mjs";
 import {jobStatusCounts,latestQuality,overview} from "./lab.mjs";
 import {appData} from "./app.mjs";
 
@@ -99,4 +99,27 @@ test("the stored-count cache keys on the raw handle, so a new metered wrapper pe
 test("the classic page polls politely: hidden tabs, overlapping loads and repeated failures are all guarded",()=>{
   const src=readFileSync(new URL("./home.mjs",import.meta.url),"utf8");
   assert.match(src,/document\.hidden/);assert.match(src,/if\(busy/);assert.match(src,/Math\.pow\(2,fails\)/);assert.doesNotMatch(src,/setInterval\(load,/);
+});
+
+test("route diagnostics do not systematically omit rare but expensive routes",()=>{
+  const entries=[];
+  for(let i=0;i<60;i++)entries.push(["/frequent"+i+"|none/browser",{calls:1000-i,rows:1000-i,max:1}]);       // frequent and cheap
+  entries.push(["/api/lab/overview|none/tool",{calls:2,rows:90000,max:50000}]);                              // rare and very expensive
+  entries.push(["/api/app/mtf|none/tool",{calls:1,rows:40000,max:40000}]);                                    // one costly request
+  const chosen=selectRouteEntries(entries).map(e=>e[0]);
+  assert.ok(chosen.includes("/api/lab/overview|none/tool"));assert.ok(chosen.includes("/api/app/mtf|none/tool"));
+  assert.ok(chosen.length<=ROUTE_TOP,"output stays bounded");assert.equal(new Set(chosen).size,chosen.length);
+  assert.ok(chosen.includes("/frequent0|none/browser"),"the busiest routes are still reported");
+  assert.equal(selectRouteEntries(entries.slice(0,5)).length,5,"fewer entries than the budget: all reported");
+});
+test("an expensive rare route survives a real flush and only privacy-safe keys are written",async()=>{
+  const raw=profileSchema(),db=d1(raw);await flushRouteProfile(db,9_200_000,true);
+  const paths=["/api/home","/api/health","/api/research","/api/advisory","/app","/lab","/dashboard","/dashboard/home","/dashboard/classic","/api/evolution/status","/api/app/summary","/api/app/mtf"];
+  const agents=["a","b","c"].map(x=>({"user-agent":"Mozilla/"+x}));const tool={"user-agent":"curl/8"};
+  for(const p of paths)for(const h of [...agents,tool])for(let i=0;i<50;i++)noteRoute(new Request("https://x"+p,{headers:h}),1);
+  noteRoute(new Request("https://x/api/lab/overview",{headers:tool}),30000);
+  await flushRouteProfile(db,Math.floor(Date.now()/1000),true);
+  const rows=raw.prepare("SELECT sig,rows_read FROM quorum_query_profile WHERE sig LIKE 'ROUTE|%'").all();
+  assert.ok(rows.length<=ROUTE_TOP);assert.ok(rows.some(r=>r.sig.includes("/api/lab/")&&r.rows_read===30000),"the expensive route is present");
+  assert.ok(rows.every(r=>!/\?|token|cookie|jwt=/.test(r.sig)));
 });

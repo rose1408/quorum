@@ -946,16 +946,28 @@ export function callerClass(headers){
 const ROUTES={map:new Map(),flushedAt:0};
 export function noteRoute(request,reads){
   try{
-    const key=routeClass(new URL(request.url).pathname)+"|"+callerClass(request.headers),e=ROUTES.map.get(key)??{calls:0,rows:0};
+    const key=routeClass(new URL(request.url).pathname)+"|"+callerClass(request.headers),e=ROUTES.map.get(key)??{calls:0,rows:0,max:0};
     if(!ROUTES.flushedAt)ROUTES.flushedAt=Math.floor(Date.now()/1000);   // first flush one interval after the isolate's first request, never on it
-    e.calls++;e.rows+=Number(reads)||0;ROUTES.map.set(key,e);
+    e.calls++;e.rows+=Number(reads)||0;e.max=Math.max(e.max||0,Number(reads)||0);ROUTES.map.set(key,e);
     if(ROUTES.map.size>ROUTE_MAX)ROUTES.map=new Map([...ROUTES.map].sort((a,b)=>b[1].rows-a[1].rows).slice(0,Math.floor(ROUTE_MAX/2)));
   }catch{}
+}
+// Which entries are written. Ranking by call count alone systematically drops a rarely requested but expensive route, which is exactly what diagnostics must show.
+// The budget (ROUTE_TOP rows) is split: a third by total rows read (sustained cost), a third by the costliest single request (rare heavy calls), the rest by call count
+// (frequency); duplicates are skipped and any unused slots are back-filled by total cost. Output size, memory and write cost stay bounded exactly as before.
+export function selectRouteEntries(entries,limit=ROUTE_TOP){
+  const third=Math.floor(limit/3),chosen=new Map();
+  const take=(sorted,n)=>{for(const e of sorted){if(n<=0)break;if(!chosen.has(e[0])){chosen.set(e[0],e);n--;}}};
+  take([...entries].sort((a,b)=>b[1].rows-a[1].rows||a[0].localeCompare(b[0])),third);
+  take([...entries].sort((a,b)=>(b[1].max||0)-(a[1].max||0)||a[0].localeCompare(b[0])),third);
+  take([...entries].sort((a,b)=>b[1].calls-a[1].calls||a[0].localeCompare(b[0])),limit-chosen.size);
+  take([...entries].sort((a,b)=>b[1].rows-a[1].rows||a[0].localeCompare(b[0])),limit-chosen.size);
+  return [...chosen.values()];
 }
 export async function flushRouteProfile(rawDb,now,force=false){
   if(!force&&now-ROUTES.flushedAt<ROUTE_FLUSH_SECONDS)return 0;
   ROUTES.flushedAt=now;
-  const top=[...ROUTES.map].sort((a,b)=>b[1].calls-a[1].calls).slice(0,ROUTE_TOP);
+  const top=selectRouteEntries([...ROUTES.map]);
   ROUTES.map=new Map();
   if(!top.length)return 0;
   try{

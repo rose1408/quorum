@@ -201,26 +201,77 @@ def seed(backend, now):
     return added
 
 
-def execution_status(backend, symbol=SYMBOL):
-    """{'provisional': bool, 'verified': bool, 'missing': [...]}. Verified only when every required item has a VERIFIED row."""
+def scope_for(backend, artifact_id):
+    """(symbol, provider, account_profile) of a candidate, or None when ANY part cannot be established. The profile is the one the owner bound to the
+    strategy ('strategy_profile:<artifact_id>', the same binding instrument_for uses). Never inferred, never defaulted."""
     try:
-        rows = backend.query("SELECT field FROM lab_instrument_evidence WHERE symbol=? AND status='VERIFIED'", [symbol])
+        r = backend.query("SELECT symbol,provider,root_id FROM lab_strategies WHERE artifact_id=?", [artifact_id])
+        pr = backend.query("SELECT v FROM lab_control WHERE k=?", ["strategy_profile:" + artifact_id])
+        if not pr and r and r[0]["root_id"] and r[0]["root_id"] != artifact_id:      # a challenger inherits the account context of its lineage root
+            pr = backend.query("SELECT v FROM lab_control WHERE k=?", ["strategy_profile:" + r[0]["root_id"]])
     except Exception:
-        rows = []
-    have = {r["field"] for r in rows}
-    missing = [f for f in required_for(symbol) if f not in have]
-    return {"verified": not missing, "provisional": bool(missing), "missing": missing}
+        return None
+    profile = (pr[0]["v"] or "").strip() if pr else ""
+    if not r or not r[0]["symbol"] or not r[0]["provider"] or not profile or ":" in profile:
+        return None
+    return r[0]["symbol"], r[0]["provider"], profile
 
 
-def record_verification(backend, field, value, source, now, *, recorded_by):
-    """Append a VERIFIED row for one required item. Needs a named source and a named recorder; nothing is inferred or auto-verified."""
+def _scoped_fields(backend, symbol, provider, profile):
+    """Required items with a VERIFIED row whose recorded scope is exactly this symbol + provider (+ account profile when one is given).
+    VERIFIED rows without a recorded scope (written before scoping existed) never apply: applicability cannot be established, so they fail closed."""
+    rows = backend.query("SELECT field,note FROM lab_instrument_evidence WHERE symbol=? AND status='VERIFIED'", [symbol])
+    have, unscoped = set(), 0
+    for r in rows:
+        try:
+            sc = json.loads(r["note"])["scope"]
+            ok = sc["symbol"] == symbol and sc["provider"] == provider and (profile is None or sc["profile"] == profile)
+        except Exception:
+            unscoped += 1
+            continue
+        if ok:
+            have.add(r["field"])
+    return have, unscoped
+
+
+def execution_status(backend, symbol=SYMBOL, provider=None, profile=None):
+    """{'provisional': bool, 'verified': bool, 'missing': [...]}. Verified only when every required item has a VERIFIED row recorded for THIS provider
+    (and, when given, THIS account profile). Without a provider the applicability cannot be established and nothing is verified (fail closed)."""
+    req = required_for(symbol)
+    if not provider:
+        return {"verified": False, "provisional": True, "missing": list(req), "reason": "PROVIDER_NOT_ESTABLISHED"}
+    try:
+        have, unscoped = _scoped_fields(backend, symbol, provider, profile)
+    except Exception:
+        return {"verified": False, "provisional": True, "missing": list(req), "reason": "EVIDENCE_UNREADABLE"}
+    missing = [f for f in req if f not in have]
+    out = {"verified": not missing, "provisional": bool(missing), "missing": missing}
+    if unscoped:
+        out["unscoped_verified_rows_ignored"] = unscoped
+    return out
+
+
+def execution_status_for(backend, artifact_id):
+    """Execution status of one candidate: its exact symbol, provider and account profile. Fails closed when any of them is unknown."""
+    sc = scope_for(backend, artifact_id)
+    if sc is None:
+        return {"verified": False, "provisional": True, "missing": [], "reason": "CANDIDATE_SCOPE_NOT_ESTABLISHED"}
+    return execution_status(backend, sc[0], sc[1], sc[2])
+
+
+def record_verification(backend, field, value, source, now, *, recorded_by, provider, profile, symbol=SYMBOL):
+    """Append a VERIFIED row for one required item, scoped to a provider and an account profile. Needs a named source, recorder, provider and profile;
+    nothing is inferred or auto-verified, and evidence for one provider can never satisfy another."""
     if field not in REQUIRED_VERIFICATIONS:
         raise ValueError(f"unknown verification item: {field}")
     if not str(source).strip() or not str(recorded_by).strip():
         raise ValueError("a verification needs a source and a recorder")
+    if not str(provider).strip() or not str(profile).strip() or ":" in str(profile):
+        raise ValueError("a verification needs the provider and the account profile it applies to")
     for sql in SCHEMA:
         backend.query(sql)
-    eid = hashlib.sha256(f"{SYMBOL}|{field}|{json.dumps(value)}|VERIFIED|{source}|{now}".encode()).hexdigest()[:24]
+    scope = {"symbol": symbol, "provider": str(provider).strip(), "profile": str(profile).strip()}
+    eid = hashlib.sha256(f"{symbol}|{field}|{json.dumps(value)}|VERIFIED|{source}|{now}|{json.dumps(scope, sort_keys=True)}".encode()).hexdigest()[:24]
     backend.query("INSERT INTO lab_instrument_evidence VALUES (?,?,?,?,?,?,?,?,?,?)",
-                  [eid, SYMBOL, field, json.dumps(value), "VERIFIED", str(source), None, "owner/operator supplied verification", int(now), str(recorded_by)])
+                  [eid, symbol, field, json.dumps(value), "VERIFIED", str(source), None, json.dumps({"scope": scope, "text": "owner/operator supplied verification"}, sort_keys=True), int(now), str(recorded_by)])
     return eid
