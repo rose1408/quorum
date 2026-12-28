@@ -930,3 +930,17 @@ Exact tested commit: `2f241fa` (branch batch7/eligibility-withdrawal). Full Pyth
 | Calendar SQL | UNAPPLIED |
 | Frozen strategy semantics | UNCHANGED (no rule, indicator, risk or execution change; all changes are governance, flags, display) |
 | PR integration, final release, workerd, rollback rehearsal, production migration, 14-day acceptance | MISSING / EXTERNAL until ChatGPT merges #109 and #112 and the owner authorises the cutover steps |
+
+## 2026-12-29 checkpoint 6: Option B drain-mode runner prepared (inactive)
+Owner decision 2026-12-29 04:24 Manila (2026-12-28 20:24 UTC): private-repo scheduled drain runner, two-hour interval, implementation and isolated testing only.
+
+| Item | Status |
+|---|---|
+| Bounded drain invocation (time, jobs), clean exit, durable run record, fenced exactly-once resume | IMPLEMENTED and VERIFIED in isolation (`tests/test_drain_runner.py`, 11 tests) |
+| Concurrency guard, monthly self-limit (cap 1200 estimated minutes), no research when run history is unavailable | IMPLEMENTED and VERIFIED in isolation |
+| Stop reasons: governance unavailable, D1 budget, crash/interrupted, private package unavailable | IMPLEMENTED; private-unavailable record is best-effort on the exit-3 path (not covered by an end-to-end test here) |
+| Dashboard classification (`runnerHealth`, 9 states plus legacy fallback; silent schedule never healthy) | IMPLEMENTED and VERIFIED (6 JS tests); real-data behaviour AWAITING OBSERVATION |
+| Private-repo workflow example (inert, pinned SHAs, least privilege, no artifacts/cache) | PREPARED; lint 11 tests in the private repo; NOT ACTIVE |
+| Actual account allowance, billed minutes, unattended reliability, GitHub schedule delay | UNVERIFIED / EXTERNAL; measured only by the separately authorized 7-day trial |
+| Activation, credentials, trial, deployment, migration | NOT DONE (owner-only); procedure in private `docs/DRAIN_RUNNER_ACTIVATION.md` |
+Existing market-data collection and Worker paper-observation schedules are unchanged. Frozen semantics, qp-3, the 19 classifications and the unapplied calendar SQL are unchanged.

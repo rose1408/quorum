@@ -194,7 +194,7 @@ function appMain(){
     const bump=l=>{if(l==="red")level="red";else if(l==="amber"&&level!=="red")level="amber";};
     if(!S.sum){return {level:"grey",label:"Unknown",reasons:["Summary data not loaded yet."]};}
     const r=S.lab&&S.lab.runner;
-    if(r){if(!r.healthy){bump("red");reasons.push("Research runner heartbeat is "+(r.ageSeconds==null?"missing":ago(r.ageSeconds))+".");}}else{bump("amber");reasons.push("Research runner status unavailable.");}
+    if(r){if(!r.healthy){bump("red");reasons.push(r.classification&&r.classification!=="CONTINUOUS_STALE"&&r.classification!=="NEVER_STARTED"?"Research runner: "+r.label+".":"Research runner heartbeat is "+(r.ageSeconds==null?"missing":ago(r.ageSeconds))+".");}}else{bump("amber");reasons.push("Research runner status unavailable.");}
     (S.sum.streams||[]).forEach(s=>{const [t,tone]=collectorTone(s,now);if(tone==="red"){bump("red");reasons.push(clean(s.symbol)+" · "+prov(s.provider)+": "+t);}});
     (S.sum.gateway||[]).forEach(g=>{if(g.status==="OPEN"&&g.failures>0){bump("amber");reasons.push(prov(g.provider)+": circuit open ("+clean(g.reason)+"), retrying "+when(g.next_probe_at)+".");}});
     if(S.sum.budget&&S.sum.budget.level&&S.sum.budget.level!=="NORMAL"){bump("amber");reasons.push("Database read budget level: "+S.sum.budget.level+".");}
@@ -604,7 +604,7 @@ function appMain(){
       note("Provider gateways"),table(["Provider","State","Reason","Failures","Next attempt"],(S.sum.gateway||[]).map(g=>[prov(g.provider),badge(g.status==="CLOSED"?"Healthy":clean(g.status),g.status==="CLOSED"?"green":"amber"),clean(g.reason),String(g.failures),g.next_probe_at>now?when(g.next_probe_at):"Due"]))),true));
     // runner
     const R=S.lab&&S.lab.runner,J=(S.lab&&S.lab.jobs)||{};
-    root.append(sec("runner","Research runner",R?el("div",null,kv([["Heartbeat",R.healthy?badge("Healthy","green"):badge("Not healthy","red")],["Last heartbeat",R.heartbeatAt?when(R.heartbeatAt)+" · "+ago(R.ageSeconds):"Never"],["Research",S.lab.paused?"Paused":"Running"],["Jobs by state",Object.entries(J).map(([k,v])=>clean(k)+": "+v).join(" · ")||"—"]]),deadBlock()):unavailable("Runner status")));
+    root.append(sec("runner","Research runner",R?el("div",null,kv([["Runner state",R.healthy?badge(R.label||"Healthy","green"):badge(R.label||"Not healthy","red")],R.detail&&R.detail.intervalSeconds?["Schedule","every "+Math.round(R.detail.intervalSeconds/3600*10)/10+" h · last started "+when(R.detail.lastStartedAt)+" · next expected "+when(R.detail.nextExpectedAt)]:null,R.detail&&R.detail.intervalSeconds?["Last run",clean(R.detail.lastStop||"running")+" · "+(R.detail.lastDurationSeconds??"—")+" s · ~"+(R.detail.billedMinutesEstimate??"—")+" billed min"]:null,R.detail&&R.detail.intervalSeconds?["Backlog",R.detail.backlogJobs+" pending · oldest "+ago(R.detail.oldestPendingAgeSeconds)]:null,["Last heartbeat",R.heartbeatAt?when(R.heartbeatAt)+" · "+ago(R.ageSeconds):"Never"],["Research",S.lab.paused?"Paused":"Running"],["Jobs by state",Object.entries(J).map(([k,v])=>clean(k)+": "+v).join(" · ")||"—"]]),deadBlock()):unavailable("Runner status")));
     // db
     const B=S.sum.budget||(S.lab&&S.lab.budget);
     root.append(sec("db","Database and resource usage",B?kv([["Read budget level",clean(B.level)],["Reads today",B.reads!=null?num(B.reads):"—"],["Soft daily budget",B.softBudget!=null?num(B.softBudget):"—"],["Day",B.day!=null?String(B.day):"—"]]):unavailable("Resource usage")));

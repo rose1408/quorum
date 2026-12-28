@@ -17,6 +17,7 @@ Gaps: no live-provider failure injection (needs real providers); GitHub schedule
 | Registry corrupted | `test_a_corrupted_identity_row_closes_protected_data_and_promotion` | protected data and promotion closed, nothing rewritten |
 | Interrupted experiment claim | `test_interrupted_claims_expire_or_are_aborted_so_research_can_recover` | claim lapses after 1 h, another worker takes over |
 | Concurrent engines / duplicate requests | `test_concurrent_claims_*`, `test_concurrent_holdout_requests_*`, JS concurrent registration test | exactly one winner |
+| Scheduled drain run: duplicate invocation, crash mid-run, D1 budget, governance unavailable, run history unavailable, monthly cap | `tests/test_drain_runner.py` | ALREADY_RUNNING / INTERRUPTED+CRASHED / BUDGET_D1 / GOVERNANCE_UNAVAILABLE / no research (exit 4) / MONTHLY_MINUTE_CAP; each recorded, none silent |
 
 ## Minimum unavoidable owner intervention
 Routine failures (provider outage, 429, quota, restarts, expired leases, interrupted jobs, notification failure, registry read failure) recover by

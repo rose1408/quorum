@@ -1473,9 +1473,43 @@ async function latestQuality(db,all){
   const rows=await Promise.all(keys.map(x=>all("SELECT dataset_key,bucket,report_json FROM lab_quality_reports WHERE dataset_key=? ORDER BY bucket DESC LIMIT 1",[x.k])));
   return rows.flat();
 }
+// Health of the research runner. In scheduled drain mode (one durable row per invocation in lab_runner_runs) a heartbeat age alone cannot say whether the
+// runner is healthy, so the state is derived from the last run's outcome, how long ago the schedule last fired relative to its own interval, and backlog age.
+// A silent schedule (workflow disabled, Actions allowance exhausted, GitHub outage) is never "healthy": after 3 intervals it is EXTERNALLY_BLOCKED.
+const RUNNER_STATES={
+  HEALTHY_WAITING:["Healthy, waiting for the next scheduled run","green"],ACTIVELY_PROCESSING:["Processing now","green"],DELAYED_SCHEDULE:["Scheduled run is late","amber"],
+  INTERRUPTED:["Last run was interrupted","red"],BUDGET_EXHAUSTED:["Budget exhausted (waiting for the reset)","amber"],GOVERNANCE_UNAVAILABLE:["Governance unavailable: protected research stopped","red"],
+  PRIVATE_UNAVAILABLE:["Private package unavailable: research not started","red"],EXTERNALLY_BLOCKED:["No scheduled run seen: workflow disabled, allowance exhausted or GitHub outage","red"],
+  NEEDS_OWNER_ATTENTION:["Needs owner attention","red"],NEVER_STARTED:["Never started","grey"],CONTINUOUS:["Continuous runner","green"],CONTINUOUS_STALE:["Continuous runner not reporting","red"]};
+function runnerHealth(runs,backlog,worker,now){
+  const list=(runs||[]).filter(r=>r.stop_reason!=="ALREADY_RUNNING");
+  if(!list.length){
+    const hb=worker?.heartbeat_at??null;
+    if(hb===null)return {state:"NEVER_STARTED",healthy:false};
+    const ok=now-hb<900&&worker.status!=="STOPPED";
+    return {state:ok?"CONTINUOUS":"CONTINUOUS_STALE",healthy:ok};
+  }
+  const r=list[0],interval=r.interval_s||7200,age=now-r.started_at,detail={lastStartedAt:r.started_at,intervalSeconds:interval,nextExpectedAt:r.started_at+interval,lastStop:r.stop_reason??null,lastDurationSeconds:r.duration_s??null,billedMinutesEstimate:r.billed_minutes_est??null,backlogJobs:backlog?.n??0,oldestPendingAgeSeconds:backlog?.oldestAge??0};
+  const out=(state,healthy)=>({state,healthy,...detail});
+  if(r.status==="RUNNING"){
+    const alive=now-r.heartbeat_at<=1200&&now-r.started_at<=(r.max_seconds||2700)+900;
+    return out(alive?"ACTIVELY_PROCESSING":"INTERRUPTED",alive);
+  }
+  if(r.status==="INTERRUPTED")return out("INTERRUPTED",false);
+  if(r.stop_reason==="PRIVATE_UNAVAILABLE")return out("PRIVATE_UNAVAILABLE",false);
+  if(r.stop_reason==="GOVERNANCE_UNAVAILABLE")return out("GOVERNANCE_UNAVAILABLE",false);
+  if(r.stop_reason==="BUDGET_D1"||r.stop_reason==="MONTHLY_MINUTE_CAP")return out("BUDGET_EXHAUSTED",false);
+  if(age>3*interval)return out("EXTERNALLY_BLOCKED",false);
+  if(age>1.5*interval)return out("DELAYED_SCHEDULE",false);
+  const stuck=(backlog?.oldestAge??0)>3*interval,failing=list.slice(0,3).length===3&&list.slice(0,3).every(x=>(x.jobs_failed||0)>0&&(x.jobs_done||0)===0);
+  if(stuck||failing)return out("NEEDS_OWNER_ATTENTION",false);
+  return out("HEALTHY_WAITING",true);
+}
 async function overview(db,now,budget){
   const all=async(sql,p=[])=>(await safe(()=>db.prepare(sql).bind(...p).all(),{results:[]})).results??[];
   const idRows=await all("SELECT i.artifact_id,i.engine,i.relation,i.lineage_root,i.linked_to,i.fp_version  FROM rl_identity i ORDER BY i.seq DESC LIMIT 100");
+  const runRows=await all("SELECT run_id,started_at,heartbeat_at,ended_at,status,stop_reason,interval_s,max_seconds,jobs_done,jobs_failed,duration_s,billed_minutes_est FROM lab_runner_runs ORDER BY started_at DESC LIMIT 6");
+  const bl=runRows.length?(await all("SELECT COUNT(*) AS n,MIN(created_at) AS o FROM lab_jobs WHERE status='PENDING'"))[0]:null;
   const [jobs,uploads,strategies,states,rejections,experiments,watches,outbox,datasets,quality,runner,control,mails]=await Promise.all([
     jobStatusCounts(db,now,all),
     all("SELECT upload_id,filename,language,symbol,status,reason,artifact_id,uploaded_at FROM lab_uploads ORDER BY uploaded_at DESC LIMIT 30"),
@@ -1499,7 +1533,7 @@ async function overview(db,now,budget){
   const idById=Object.fromEntries(idRows.map(r=>[r.artifact_id,{engine:r.engine,relation:r.relation,root:r.lineage_root,linkedTo:r.linked_to,fp:r.fp_version,members:idRows.filter(x=>x.lineage_root===r.lineage_root).length}]));
   const stateById=Object.fromEntries(states.map(s=>[s.artifact_id,effective(s.artifact_id,s.state)]));
   return {asOf:now,orders:"DISABLED",research:"ADVISORY_ONLY",
-    runner:{status:runner[0]?.status??"NEVER_STARTED",heartbeatAt:hb,ageSeconds:hb?now-hb:null,healthy:hb!==null&&now-hb<900&&runner[0].status!=="STOPPED"},
+    runner:(()=>{const h=runnerHealth(runRows,bl?{n:bl.n,oldestAge:bl.o?now-bl.o:0}:null,runner[0],now);return {status:runner[0]?.status??"NEVER_STARTED",heartbeatAt:hb,ageSeconds:hb?now-hb:null,healthy:h.healthy,classification:h.state,label:(RUNNER_STATES[h.state]||[h.state])[0],detail:h,recentRuns:runRows.slice(0,3).map(x=>({startedAt:x.started_at,stop:x.stop_reason,status:x.status,done:x.jobs_done,failed:x.jobs_failed,minutes:x.billed_minutes_est}))};})(),
     paused:control.find(c=>c.k==='research_paused')?.v==="1",email:emailSection(control.find(c=>c.k==='email_status')?.v,mails,now),jobs:Object.fromEntries(jobs.map(x=>[x.status,x.n])),
     uploads,strategies:strategies.map(s=>({...s,state:stateById[s.artifact_id]??"DRAFT",lineage:idById[s.artifact_id]??null})),
     stages:states.map(s=>({artifactId:s.artifact_id,state:effective(s.artifact_id,s.state),ledgerState:s.state,at:s.at,evidence:parse(s.evidence)})),
@@ -1899,7 +1933,7 @@ function appMain(){
     const bump=l=>{if(l==="red")level="red";else if(l==="amber"&&level!=="red")level="amber";};
     if(!S.sum){return {level:"grey",label:"Unknown",reasons:["Summary data not loaded yet."]};}
     const r=S.lab&&S.lab.runner;
-    if(r){if(!r.healthy){bump("red");reasons.push("Research runner heartbeat is "+(r.ageSeconds==null?"missing":ago(r.ageSeconds))+".");}}else{bump("amber");reasons.push("Research runner status unavailable.");}
+    if(r){if(!r.healthy){bump("red");reasons.push(r.classification&&r.classification!=="CONTINUOUS_STALE"&&r.classification!=="NEVER_STARTED"?"Research runner: "+r.label+".":"Research runner heartbeat is "+(r.ageSeconds==null?"missing":ago(r.ageSeconds))+".");}}else{bump("amber");reasons.push("Research runner status unavailable.");}
     (S.sum.streams||[]).forEach(s=>{const [t,tone]=collectorTone(s,now);if(tone==="red"){bump("red");reasons.push(clean(s.symbol)+" · "+prov(s.provider)+": "+t);}});
     (S.sum.gateway||[]).forEach(g=>{if(g.status==="OPEN"&&g.failures>0){bump("amber");reasons.push(prov(g.provider)+": circuit open ("+clean(g.reason)+"), retrying "+when(g.next_probe_at)+".");}});
     if(S.sum.budget&&S.sum.budget.level&&S.sum.budget.level!=="NORMAL"){bump("amber");reasons.push("Database read budget level: "+S.sum.budget.level+".");}
@@ -2309,7 +2343,7 @@ function appMain(){
       note("Provider gateways"),table(["Provider","State","Reason","Failures","Next attempt"],(S.sum.gateway||[]).map(g=>[prov(g.provider),badge(g.status==="CLOSED"?"Healthy":clean(g.status),g.status==="CLOSED"?"green":"amber"),clean(g.reason),String(g.failures),g.next_probe_at>now?when(g.next_probe_at):"Due"]))),true));
     // runner
     const R=S.lab&&S.lab.runner,J=(S.lab&&S.lab.jobs)||{};
-    root.append(sec("runner","Research runner",R?el("div",null,kv([["Heartbeat",R.healthy?badge("Healthy","green"):badge("Not healthy","red")],["Last heartbeat",R.heartbeatAt?when(R.heartbeatAt)+" · "+ago(R.ageSeconds):"Never"],["Research",S.lab.paused?"Paused":"Running"],["Jobs by state",Object.entries(J).map(([k,v])=>clean(k)+": "+v).join(" · ")||"—"]]),deadBlock()):unavailable("Runner status")));
+    root.append(sec("runner","Research runner",R?el("div",null,kv([["Runner state",R.healthy?badge(R.label||"Healthy","green"):badge(R.label||"Not healthy","red")],R.detail&&R.detail.intervalSeconds?["Schedule","every "+Math.round(R.detail.intervalSeconds/3600*10)/10+" h · last started "+when(R.detail.lastStartedAt)+" · next expected "+when(R.detail.nextExpectedAt)]:null,R.detail&&R.detail.intervalSeconds?["Last run",clean(R.detail.lastStop||"running")+" · "+(R.detail.lastDurationSeconds??"—")+" s · ~"+(R.detail.billedMinutesEstimate??"—")+" billed min"]:null,R.detail&&R.detail.intervalSeconds?["Backlog",R.detail.backlogJobs+" pending · oldest "+ago(R.detail.oldestPendingAgeSeconds)]:null,["Last heartbeat",R.heartbeatAt?when(R.heartbeatAt)+" · "+ago(R.ageSeconds):"Never"],["Research",S.lab.paused?"Paused":"Running"],["Jobs by state",Object.entries(J).map(([k,v])=>clean(k)+": "+v).join(" · ")||"—"]]),deadBlock()):unavailable("Runner status")));
     // db
     const B=S.sum.budget||(S.lab&&S.lab.budget);
     root.append(sec("db","Database and resource usage",B?kv([["Read budget level",clean(B.level)],["Reads today",B.reads!=null?num(B.reads):"—"],["Soft daily budget",B.softBudget!=null?num(B.softBudget):"—"],["Day",B.day!=null?String(B.day):"—"]]):unavailable("Resource usage")));

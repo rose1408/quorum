@@ -318,3 +318,28 @@ test("strategies show their shared lineage; unregistered earlier records say so;
   assert.equal(by.c.lineage,null,"an earlier record without identity is shown as unregistered, never guessed");
   assert.match(LAB_PAGE,/similarity, not proof of equivalence/);
 });
+
+// ---- scheduled drain-mode runner health (private-repo architecture) ----
+import {runnerHealth} from "./lab.mjs";
+const H=3600,NOW=1_800_000_000;
+const run=(o={})=>({run_id:"r",started_at:NOW-600,heartbeat_at:NOW-60,status:"ENDED",stop_reason:"IDLE_DRAINED",interval_s:7200,max_seconds:2400,jobs_done:3,jobs_failed:0,duration_s:300,billed_minutes_est:5,...o});
+test("drain health: finished run inside its interval is healthy and waiting",()=>{const h=runnerHealth([run()],{n:0,oldestAge:0},null,NOW);assert.equal(h.state,"HEALTHY_WAITING");assert.equal(h.healthy,true);assert.equal(h.nextExpectedAt,NOW-600+7200);});
+test("drain health: a live run is processing; a RUNNING row with a stale heartbeat is interrupted, never healthy",()=>{
+  assert.equal(runnerHealth([run({status:"RUNNING",stop_reason:null,heartbeat_at:NOW-30})],null,null,NOW).state,"ACTIVELY_PROCESSING");
+  const h=runnerHealth([run({status:"RUNNING",stop_reason:null,heartbeat_at:NOW-5000})],null,null,NOW);assert.equal(h.state,"INTERRUPTED");assert.equal(h.healthy,false);});
+test("drain health: a missed schedule is never reported healthy (late, then externally blocked)",()=>{
+  const late=runnerHealth([run({started_at:NOW-2*H*1.0-3700})],null,null,NOW);assert.equal(late.state,"DELAYED_SCHEDULE");assert.equal(late.healthy,false);
+  const blocked=runnerHealth([run({started_at:NOW-4*7200})],null,null,NOW);assert.equal(blocked.state,"EXTERNALLY_BLOCKED");assert.equal(blocked.healthy,false);});
+test("drain health: named stop reasons map to their own states",()=>{
+  for(const [stop,state] of [["PRIVATE_UNAVAILABLE","PRIVATE_UNAVAILABLE"],["GOVERNANCE_UNAVAILABLE","GOVERNANCE_UNAVAILABLE"],["BUDGET_D1","BUDGET_EXHAUSTED"],["MONTHLY_MINUTE_CAP","BUDGET_EXHAUSTED"]]){
+    const h=runnerHealth([run({stop_reason:stop})],null,null,NOW);assert.equal(h.state,state);assert.equal(h.healthy,false);}
+  assert.equal(runnerHealth([run({status:"INTERRUPTED",stop_reason:"CRASHED"})],null,null,NOW).state,"INTERRUPTED");});
+test("drain health: a very old backlog or three runs that only fail needs the owner",()=>{
+  assert.equal(runnerHealth([run()],{n:4,oldestAge:4*7200},null,NOW).state,"NEEDS_OWNER_ATTENTION");
+  const f=i=>run({run_id:"f"+i,started_at:NOW-600-i*7200,jobs_done:0,jobs_failed:2});
+  assert.equal(runnerHealth([f(0),f(1),f(2)],{n:1,oldestAge:100},null,NOW).state,"NEEDS_OWNER_ATTENTION");});
+test("drain health: an ALREADY_RUNNING record does not mask the real last run; no records falls back to the legacy heartbeat rule",()=>{
+  assert.equal(runnerHealth([run({stop_reason:"ALREADY_RUNNING",started_at:NOW-10}),run({started_at:NOW-4*7200})],null,null,NOW).state,"EXTERNALLY_BLOCKED");
+  assert.equal(runnerHealth([],null,null,NOW).state,"NEVER_STARTED");
+  assert.equal(runnerHealth([],null,{heartbeat_at:NOW-100,status:"RUNNING"},NOW).healthy,true);
+  assert.equal(runnerHealth([],null,{heartbeat_at:NOW-2000,status:"RUNNING"},NOW).healthy,false);});
