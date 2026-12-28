@@ -66,3 +66,12 @@ the edge may be the 2024-2026 bull market rather than a time-of-day effect.
 - Rule: if a daily close is 2 standard deviations above its 20-day average, sell; 2 below, buy; exit at the next daily close. No stop, 3-point cost.
 - Study: +5,558 points over 139 trades, 51% winners, every year positive; all 15 lookback/threshold variations profitable, each weak alone (t about 0.8-2). The research paper's own definition (abnormal one-day return) did not hold up.
 - Judge it after about 30 live trades (2-4 signals a month, so several months).
+
+## H1 FVG pullback -> M5 CHoCH + engulfing (owner's manual method, tested locally 2026-12-28)
+Rule: H1 FVG left by a strong candle; an M5 wick returns into it within 48 h; inside the zone, within 24 M5 bars, an M5 close
+beyond the last 6-bar swing (CHoCH) on an engulfing candle; stop beyond the pullback extreme, 1:2, one trade per FVG, 8 h exit.
+Local result (figures kept off this repo): profitable on the Exness gold feed in each year and across most CHoCH/window
+settings, but a random-direction placebo at the same moments did nearly as well, a second gold feed was flat and US30 lost.
+Trend filter and OB confluence made it smaller; engulfing without the CHoCH lost.
+Verdict: most promising SMC entry so far, not proven. A live-only paper test is the honest next step if the owner wants it.
+Reference: `CANDLESTICK_SMC_PLAYBOOK.md`.

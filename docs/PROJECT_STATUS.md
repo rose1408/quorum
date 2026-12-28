@@ -309,3 +309,8 @@ See docs/COMPLETION_LEDGER.md (last section): Premium Fusion M5 round died on a 
 - Owner chose the 20-day window because Quorum's US30 history is too short for 100 days. Study (owner's local Exness data, not stored here): +5,558 points over 139 trades 2024-2026, every year positive, weak per-setting evidence.
 - No schema change. Tests: `cloud/us30-stretch.test.mjs`.
 - Read-cost fix (same day): the first version's day-close query joined quorum_candles to itself and read 48.6 million rows in one manual diagnostic run. The worker was rolled back to the previous bundle within minutes. Day closes are now read once per futures day with two primary-key lookups (~2 rows) and cached in quorum_vta_state key "stretch"; a test asserts one state read per run and no JOIN.
+
+## 2026-12-28 — Candlestick and SMC playbook (docs only)
+- New `docs/CANDLESTICK_SMC_PLAYBOOK.md`: every candlestick, chart-pattern and SMC term from the owner's infographics (FVG, CHoCH,
+  BOS, order blocks, liquidity, CRT, Power of 3), the multi-timeframe workflow, the owner's H1 FVG -> M5 checklist, and what the
+  local backtests showed. `MTF_SCALPER_RESEARCH_PLAYBOOK.md` gains the H1 FVG pullback results. No code or schema change.
