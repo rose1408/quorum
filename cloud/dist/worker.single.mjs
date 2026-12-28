@@ -1710,6 +1710,8 @@ const AppCore=(()=>{
 
 // Plain-language explanations for diagnostic codes. The original code is always kept next to the explanation.
 const REASONS={
+  NOT_SIGNIFICANT_AFTER_MULTIPLE_TESTING:"The fresh-data result was not strong enough once all related research on this market is counted.",
+  STATISTICAL_VALIDITY_NOT_ESTABLISHED:"The fresh-data result cannot be judged reliably (too few trades, extreme skew or unmodelled dependence), so it cannot qualify.",
   TOO_FEW_TRAIN_TRADES:"Too few trades in the training period to judge the idea fairly.",
   TRAIN_NOT_PROFITABLE:"Lost money, or broke even, on the training data.",
   TRAIN_PROFIT_FACTOR_LOW:"Wins did not outweigh losses by enough on the training data.",
@@ -2316,6 +2318,9 @@ function appMain(){
     // notifications
     const em=S.lab&&S.lab.email;
     root.append(sec("notify","Notification delivery",em?kv([["Email",em.configured===null?"Not reported":em.configured?"Configured":"Not configured"],["Queue",Object.entries((S.lab&&S.lab.outbox)||{}).map(([k,v])=>clean(k)+": "+v).join(" · ")||"Empty"],["Last error",em.lastError?clean(em.lastError.error):"None"]]):unavailable("Notification status")));
+    // governance
+    const GV=S.sum.governance&&S.sum.governance.mode;
+    root.append(sec("governance","Research governance",el("div",null,kv([["Shared hypothesis registry",GV==="ENFORCING"?badge("Enforcing","green"):GV==="NOT_INITIALISED"?badge("Not initialised","red"):badge("Unavailable","red")],["Qualification policy","qp-3 · autocorrelation-adjusted test, Bonferroni over every holdout look on the market"],["While not enforcing","Promotion and protected-data access are refused. Market-data collection continues."]]),GV==="NOT_INITIALISED"?note("Owner action: the additive governance migration has not been applied.","warn"):null),GV!=="ENFORCING"));
     // security
     root.append(sec("security","Security and permissions",kv([["Access","Cloudflare Access sign-in required for this page and every API it calls"],["Orders and trading","Disabled everywhere"],["Research mode","Advisory only"],["Secrets","Credentials, tokens, OAuth codes and account identifiers are never displayed"],["Page policy","No external scripts, frames or forms"]])));
     // acceptance

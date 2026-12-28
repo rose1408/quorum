@@ -98,3 +98,7 @@ test("governance availability is reported by the summary: not initialised withou
   assert.equal((await appData(d1(raw),1000)).governance.mode,"ENFORCING");
   assert.match(APP_PAGE,/governance migration/);assert.match(APP_PAGE,/multiple-testing policy qp-3/);assert.match(APP_PAGE,/Shared lineage/);
 });
+
+test("System tab has a research-governance section and it is part of the page",()=>{
+  assert.match(APP_PAGE,/"Research governance"/);assert.match(APP_PAGE,/Shared hypothesis registry/);
+});
