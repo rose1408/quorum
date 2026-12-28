@@ -905,3 +905,5 @@ Status vocabulary: VERIFIED (test evidence on a named commit) / IMPLEMENTED-UNVE
 | Advisory-evidence provenance (19 rows) | CLASSIFIED provisionally; 3 rows need owner evidence | private `ADVISORY_EVIDENCE_PROVENANCE.md` |
 | Gold qualification (calendar evidence) | EXTERNAL: no PRIMARY closure/reopen times; SQL unapplied | `docs/GOLD_QUALIFICATION_DETERIORATION.md` |
 | Final integrated release (merged main, workerd, rollback rehearsal, production migration, 14-day observation) | MISSING/EXTERNAL until PRs merge and the owner approves | - |
+
+Test evidence for checkpoint 3: full Python suite 945 tests OK (1 skipped) on tree 86f9464; after it only `quorum/lab_runner.py` (quiet crash hook) and one test changed, verified by the focused run (`test_private_runtime`, `test_lab_acceptance`). Full JavaScript suite 429/429 on the same JS tree. This is NOT final integrated acceptance: that must be rerun on the merged main.
