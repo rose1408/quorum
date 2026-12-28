@@ -140,5 +140,24 @@ class FullLifecycle(unittest.TestCase):
         self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='lab_outbox'").fetchone())
 
 
+class PredeclaredComparison(unittest.TestCase):
+    def test_challenger_is_chosen_on_training_before_the_holdout_is_revealed_and_tuning_cannot_reuse_it(self):
+        db, L, S = fresh(self)
+        data = planted(3)
+        with mock.patch.object(pine_lab, "HOLDOUT_REL_MARGIN", 0.0):
+            rep = run(L, S, data)
+        self.assertEqual(rep["status"], "PASSED_RESEARCH_GATES")
+        order = [r[0] for r in db.execute("SELECT kind FROM rl_experiments ORDER BY seq")]
+        first_holdout = min(order.index(k) for k in ("holdout", "baseline_holdout") if k in order)
+        self.assertTrue(all(k in ("baseline_training", "mutation", "neighbour", "duplicate_hypothesis") for k in order[:first_holdout]),
+                        "everything that selected the challenger happened on training data, before the holdout")
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM rl_holdouts").fetchone()[0], 1)
+        # a tuning attempt after the reveal (different cost assumption, same hypothesis, same data) cannot obtain the revealed holdout again
+        with mock.patch.object(pine_lab, "HOLDOUT_REL_MARGIN", 0.0):
+            again = run(L, S, data, spread=0.7)
+        self.assertNotEqual(again["status"], "PASSED_RESEARCH_GATES")
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM rl_holdouts").fetchone()[0], 1, "no second look at the revealed holdout")
+
+
 if __name__ == "__main__":
     unittest.main()
