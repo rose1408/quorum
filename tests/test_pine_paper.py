@@ -76,8 +76,11 @@ class PaperTests(unittest.TestCase):
         self.assertEqual(db.execute("SELECT COUNT(*) FROM rl_experiments WHERE kind='eligibility_withdrawn'").fetchone()[0], 1)
         self.assertEqual(w.step(cid, self.data, now=self.data[-1].ts + 1200), "SUSPENDED")     # terminal: a changed strategy is a new version
         from quorum.research_alerts import from_watch
+        # never told the owner it was eligible -> recorded only; after a genuine eligibility notice -> a separate blocker
         self.assertTrue(from_watch(db, cid, "SUSPENDED", w.status(cid), now=self.data[-1].ts + 1300))
-        self.assertEqual(db.execute("SELECT kind FROM rl_alerts").fetchone()[0], "CRITICAL_RESEARCH_BLOCKER")
+        self.assertEqual(db.execute("SELECT kind FROM rl_alerts").fetchone()[0], "ELIGIBILITY_WITHDRAWN_RECORDED")
+        from quorum.research_alerts import emit
+        emit(db, "DEMO_REVIEW_ELIGIBLE", cid, "eligible", now=self.data[-1].ts + 100)
 
     def test_edge_that_disappears_after_freeze_is_not_eligible(self):
         db, L, S, cid = passed_candidate(self, self.data[:self.cut])
