@@ -125,7 +125,7 @@ export async function evaluateAsia(db,now,trend){
 // No stop and no target, exactly as tested: the result is kept in index points (r = points after a 3-point cost) and percent.
 // Live-only like the gold tests: a night is entered only if the 15:55 candle closed at most 15 minutes before this run.
 export const OVERNIGHT={rule:"us30_overnight",label:"US30 overnight hold",tf:M5,cost:3,symbol:"US30",
-  backtest:"Exness US30m 2024-2026, long 16:00 -> 09:30 New York, 3-point cost, no stop: +7,783 points over 760 nights (53% up; 2024 +2,038, 2025 -1,061, 2026 +6,806). Weak evidence (t=1.1): one losing year."};
+  backtest:"Study figures are not published here: they were derived from restricted provider data. Judge this test by its live paper record only."};
 const usDst=t=>{const d=new Date(t*1000),y=d.getUTCFullYear(),day=Date.UTC(y,d.getUTCMonth(),d.getUTCDate());
   const mar=Date.UTC(y,2,1),s=mar+(((7-new Date(mar).getUTCDay())%7)+7)*86400000,nov=Date.UTC(y,10,1),e=nov+((7-new Date(nov).getUTCDay())%7)*86400000;
   return day>=s&&day<e;};
@@ -163,7 +163,7 @@ export async function evaluateOvernight(db,now){
 // sample standard deviation. z >= 2: short; z <= -2: long. Entry at that close, exit at the next weekday's close. No stop, 3-point cost, points kept.
 // Live-only: a day is used only if it is first read within 20 minutes of ending (reads start 5 minutes after the end). One position at a time; the exit is booked first.
 export const STRETCH={rule:"us30_stretch_fade",label:"US30 stretch fade (20-day, 2 sigma)",tf:M5,cost:3,symbol:"US30",window:20,z:2,live:1200,
-  backtest:"Exness US30m 2024-2026, fade a daily close 2 standard deviations from its 20-day average, hold to the next close, 3-point cost, no stop: +5,558 points over 139 trades (51% winners; 2024 +1,052, 2025 +728, 2026 +3,778; worst day -2,130). All 15 tested lookback/threshold settings were profitable, but each alone is weak (t about 0.8-2)."};
+  backtest:"Study figures are not published here: they were derived from restricted provider data. Judge this test by its live paper record only."};
 const DAYK=t=>Math.floor((t+7200)/86400); // futures-day key, same boundary as the study
 const dayEnd=k=>(k+1)*86400-7200;
 const isWeekdayKey=k=>{const w=new Date(k*86400000).getUTCDay();return w>=1&&w<=5;};

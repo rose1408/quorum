@@ -117,7 +117,7 @@ hole filled, Step Index 748 contiguous bars. Scheduled runs every 5 minutes from
 Open: GitHub scheduled runs can be delayed; Biquote remains the XAUUSD/US30 feed.
 
 ## 2026-12-02 (night): offline strategy study on MT5 history
-research/offline-study-2026-12: 10 pre-registered ideas per market on XAUUSD and US30 M15 (2018 to Nov 2026), three time
+(removed 2026-12-28: derived from restricted provider data; see docs/DATA_RIGHTS_NOTE.md): 10 pre-registered ideas per market on XAUUSD and US30 M15 (2018 to Nov 2026), three time
 splits, costs and stress costs. No variant earns a net profit in both DEV and VAL; none survives a 20-test correction.
 RSI(2) pullback loses significantly after costs. One gross effect on gold (long at the New York rollover hour) is positive
 every year but is probably a spread artifact; unverified without bid/ask tick data. Costs are assumptions, not broker data.
@@ -139,7 +139,7 @@ every year but is probably a spread artifact; unverified without bid/ask tick da
 
 ## 2026-12-03 Advisory view and explainer
 - New page `/advisory` (linked from the dashboard sidebar) and APIs `/api/advisory`, `/api/advisory/explain` (owner-only, GET). Per market: stance, suggestions each with Why / Evidence / Caveats / What would change this, profile chart (hourly share of movement, UTC with Manila tooltip), live Monday-dip state, economic calendar table.
-- "Ask the advisor" is a rule-based explainer over stored evidence (`quorum_advisory_evidence`, 13 curated findings from `research/offline-study-2026-12/make_evidence_sql.py` -> `cloud/advisory-evidence.sql`). It is not a language model and cannot create evidence; no paid service. To update the advice, edit the script, regenerate the SQL and apply it.
+- "Ask the advisor" is a rule-based explainer over stored evidence (`quorum_advisory_evidence`, 13 curated findings from `(removed 2026-12-28: derived from restricted provider data; see docs/DATA_RIGHTS_NOTE.md)/make_evidence_sql.py` -> `cloud/advisory-evidence.sql`). It is not a language model and cannot create evidence; no paid service. To update the advice, edit the script, regenerate the SQL and apply it.
 - Cloud tests 156 passing. The page script is executed against a fake DOM in `cloud/advisory.test.mjs`.
 
 ## 2026-12-03 FRED actuals and watchdog fix
@@ -176,7 +176,7 @@ every year but is probably a spread artifact; unverified without bid/ask tick da
 - Owner chose BTCUSD as the 24/7 market for now (Step Index paused, data and Step Q kept); review after one week (2026-12-10), then decide whether to keep it or try another pair (XAGUSD is the next candidate).
 - Biquote (free feed) carries USTEC, DE30, BTCUSD, XAGUSD (verified with cloud-newmarkets-probe.yml). USTEC, DE30, BTCUSD M5 streams are enabled and collected; the Biquote collector now polls up to three due streams per visit and the V12 freshness guard is 420 s.
 - Rules: ustec_weekly_dip (9-day average, Mon 07:04 PH) and de30_weekly_dip (40-day average, Mon 15:04 PH), both exit Wed 04:55 PH, running live in the rule runner. Daily-close seeds (90 days each, from MT5 exports) were loaded into quorum_daily_seed in D1 directly (not committed).
-- Study: research/offline-study-2026-12/study_newmarkets.py. USTEC and DE30 Monday-to-Wednesday long are CANDIDATE (t 2.5 and 3.0, positive in all periods; unfiltered Monday buys are also positive, so the window matters more than the dip). AllLong USTEC/DE30, Zone Break on gold, silver and BTCUSD: no edge. Costs assumed; 9 tests run.
+- Study: (removed 2026-12-28: derived from restricted provider data; see docs/DATA_RIGHTS_NOTE.md)/study_newmarkets.py. USTEC and DE30 Monday-to-Wednesday long are CANDIDATE (t 2.5 and 3.0, positive in all periods; unfiltered Monday buys are also positive, so the window matters more than the dip). AllLong USTEC/DE30, Zone Break on gold, silver and BTCUSD: no edge. Costs assumed; 9 tests run.
 - Deployed Worker version 0f4f3be... from commit 205ff08. Strategy cards and evidence rows added to the home dashboard.
 
 ## 2026-12-03 D1 read-quota incident
@@ -187,7 +187,7 @@ every year but is probably a spread artifact; unverified without bid/ask tick da
 
 ## 2026-12-04 USTEC and DE30 retired from live
 - Owner decision: Quorum focuses on US30, XAUUSD, BTCUSD (Step Index stays paused). USTEC/DE30 collection, live Monday-dip rules, dashboard tabs, cards and suggestions removed (commit e1e8163, Worker 8c9e56bf); quorum_markets rows set enabled=0.
-- Kept: offline study (research/offline-study-2026-12) and D1 evidence rows, plus the stored candles/seed. To bring them back, revert e1e8163.
+- Kept: offline study ((removed 2026-12-28: derived from restricted provider data; see docs/DATA_RIGHTS_NOTE.md)) and D1 evidence rows, plus the stored candles/seed. To bring them back, revert e1e8163.
 
 ## 2026-12-04 Audit and upgrade (branch audit/full-repair-2026-12, draft PR #4; NOT deployed)
 - Production unchanged: Worker 8c9e56bf (bundle e1e8163). Batch 1 release (PR #5, commit c34893d, CI green) prepared; D1 recovery bookmark 00000022-000005e2-00005137-b34e4efbb4f67823958543f12d8e223a recorded and the additive `quorum_read_budget` table applied. Merge and Worker deploy are pending (the merge action was blocked in the session). See docs/RELEASE_BATCH1.md.
@@ -298,7 +298,7 @@ See docs/COMPLETION_LEDGER.md (last section): Premium Fusion M5 round died on a 
   buy US30 (BIQUOTE_AGGREGATE M5) at the 15:55-16:00 New York candle close, Mon-Fri; sell at the open of the first candle at or after the
   next weekday's 09:30 New York. No stop/target, as researched; results in index points after a 3-point cost. Same tables as the gold
   tests (no schema change), same live-only rule (entry only if the 16:00 candle closed <= 15 min before the run).
-- Evidence (local Exness US30m 2024-2026, not committed): +7,783 points over 760 nights, but 2025 lost 1,061 points; t = 1.1 (weak).
+- Evidence: owner-local study; figures are not stored in this repository (restricted provider data).
   Session/news research the same day (NFP/CPI/FOMC rules, ORBs, gold session drift, Gemini ideas) found no rule that passed.
 - Advisory/paper only; no orders.
 
@@ -306,7 +306,7 @@ See docs/COMPLETION_LEDGER.md (last section): Premium Fusion M5 round died on a 
 - New live-only paper test `us30_stretch_fade` in `cloud/vta-runner.mjs`, shown as a fifth card on the MTF Scalper research tab.
 - Rule: futures day 22:00 UTC -> 22:00 UTC. At each weekday close, z = (close - mean of the previous 20 day closes) / sample standard deviation. z >= 2 sells, z <= -2 buys; exit at the next weekday close. No stop, 3-point cost, results in index points.
 - Live-only: a day is used only if the run happens within 20 minutes of that day ending. Warm-up: needs 21 completed weekday days of BiQuote US30 M5 candles (feed starts 2026-11-27), so the first possible signal is in late December 2026.
-- Owner chose the 20-day window because Quorum's US30 history is too short for 100 days. Study (owner's local Exness data, not stored here): +5,558 points over 139 trades 2024-2026, every year positive, weak per-setting evidence.
+- Owner chose the 20-day window because Quorum's US30 history is too short for 100 days. Study: owner-local; figures are not stored in this repository (restricted provider data).
 - No schema change. Tests: `cloud/us30-stretch.test.mjs`.
 - Read-cost fix (same day): the first version's day-close query joined quorum_candles to itself and read 48.6 million rows in one manual diagnostic run. The worker was rolled back to the previous bundle within minutes. Day closes are now read once per futures day with two primary-key lookups (~2 rows) and cached in quorum_vta_state key "stretch"; a test asserts one state read per run and no JOIN.
 
