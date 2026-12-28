@@ -914,3 +914,19 @@ Test evidence for checkpoint 3: full Python suite 945 tests OK (1 skipped) on tr
 - Paper integrity: all 9 investigations have reproducing tests; classification recorded; no suspicion remains code-review-only.
 - Private workflow draft: actions pinned to commit SHAs resolved 2026-12-28 (re-verify at activation).
 - Tested: full Python 950 tests OK (1 skipped) on tree 35ea702; full JavaScript 430/430 after the dashboard commit (tree = branch head minus docs). Not final integrated acceptance.
+
+## 2026-12-29 checkpoint 5: reconciliation with actual test evidence
+Exact tested commit: `2f241fa` (branch batch7/eligibility-withdrawal). Full Python suite: 961 tests OK (1 skipped). Full JavaScript suite: 431/431. Failure-injection subset re-executed on this tree: 12 Python (quota backoff, budget exhaustion, outbox dedupe/retry/dead letter, retry backoff and dead letter, crashed-runner recovery, mid-round crash, lease-expiry restart, stale and superseded workers, unknown state, unqualified data) OK; 68 JavaScript (gateway, Deriv backoff/429, gap repair, paper integrity, collectors, governance) OK. This is NOT final integrated acceptance (merged main, workerd, rollback rehearsal, leak scans on the final release are still to run).
+
+| Item | Status |
+|---|---|
+| qp-3 (effective-n t + Bonferroni) | VERIFIED by simulation on synthetic dependent data; real-data behaviour AWAITING OBSERVATION |
+| qp-3 documented limits as blockers (SMALL_SAMPLE, NEGATIVE_SKEW, HIGHER_ORDER_DEPENDENCE) | VERIFIED (`tests/test_multiple_testing.py`, 17 tests); outside-Quorum exploration is a human gate (cannot be machine-checked) |
+| Frozen paper-strategy defects cannot reach qualification | VERIFIED structurally (`tests/test_vta_isolation.py`, 8 tests: no read/write path between rule/VTA tables and qualification, governance, lab or alert code; summaries never promotable; unreliable flags exist) |
+| Dashboard tab-by-tab audit | DONE as source and data-contract audit (`docs/DASHBOARD_ACCEPTANCE_AUDIT.md`); 3 presentation gaps fixed; authenticated visual pass is the owner's (PARTIAL until then) |
+| Failure injection: provider outage, 429, quota, notification failure, interrupted/duplicate/expired lease, corrupted state, registry and schema failures, private package missing | VERIFIED by executed tests listed above; live-provider injection and GitHub workflow disablement cannot be simulated (EXTERNAL) |
+| Private runner security | DECISION DOCUMENT prepared (private repo `PRIVATE_RUNNER_SECURITY_DECISION.md`); activation EXTERNAL: owner chooses option B (drain mode, cost unmeasured) or A (residual risks); no credential provisioned |
+| 19 advisory-evidence classifications | PRESERVED unchanged (15 / 3 / 1) |
+| Calendar SQL | UNAPPLIED |
+| Frozen strategy semantics | UNCHANGED (no rule, indicator, risk or execution change; all changes are governance, flags, display) |
+| PR integration, final release, workerd, rollback rehearsal, production migration, 14-day acceptance | MISSING / EXTERNAL until ChatGPT merges #109 and #112 and the owner authorises the cutover steps |
