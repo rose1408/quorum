@@ -5,12 +5,18 @@ Engines audited: V8 / V9-V11 / V12 research code, VTA paper tests, rule runner, 
 | Control | Where enforced | State |
 |---|---|---|
 | Artifact identity | `evolution.register_strategy` (sha256 of full manifest: source text included) | Textual identity only: any comment or rename gave a new identity |
-| Semantic identity | `quorum/identity.py` (new): comments, spacing, line numbers and variable names ignored; market, provider and timeframe included | Added as a primitive with tests. NOT yet wired into upload acceptance: wiring changes what is accepted, so it needs approval |
+| Semantic identity | `quorum/identity.py` `sfp-1`: comments, spacing, line numbers and variable names ignored (builtin series names never renamed); market, provider, timeframe and settings (execution assumptions, risk, parameters) included | WIRED (owner-approved 2026-12-28) into `pine_lab.research_round` via `ResearchLedger.register_identity` (append-only `rl_identity`, atomic single-statement link). A match is flagged SEMANTIC_MATCH and shares lineage; nothing is rejected, merged or deleted; unsupported scripts keep exact identity only |
 | Holdout reuse | `research_ledger.consume_holdout`: per lineage root, same symbol/provider/timeframe, overlapping range refused | Enforced, append-only. Lineage is by root artifact, so a re-upload with a different hash is a new root (the gap `identity.py` is for) |
 | Rejection history | `rl_rejections` append-only, per artifact | Not shared across lineages or engines |
 | Promotion gates | `research_ledger.advance` (trades >= 20, positive net and stress net, freeze before observation, human review flag) | Single gate for the Lab. VTA paper tests (`quorum_vta_*`) have no path to it: `tests/test_vta_isolation.py` |
-| Multiple testing | Not controlled across engines or uploads | Open limitation: no shared trial counter; stated, not hidden |
+| Multiple testing | `ResearchLedger.lineage_accounting`: distinct hypotheses, experiments, rejections and holdouts per lineage, reported with every round | Accounting in place for the Lab; engines V8, V9-V11, V12, rule runner and discovery do not use the ledger (see below) |
 | Provider / timeframe identity | holdout and dataset checks require equal triple | Enforced in the Lab; VTA tests are pinned to one feed each |
 | Conflicting verdicts across engines | No shared verdict store | Open limitation |
 
 No new engine and no change to any active strategy semantics. Follow-up needing approval: wire `semantic_fingerprint` into `h_validate_upload` to refuse or link duplicates, and add a cross-lineage rejection lookup.
+
+## Cross-engine status (honest limits)
+- The Evolution Lab path (all uploaded or imported strategies) is covered end to end: identity, lineage, holdout, rejection history, accounting, one promotion gate.
+- V8, V9-V11, V12, the rule runner and discovery keep their own evidence tables and their own family counters (not reset, not merged: merging would rewrite history). They cannot feed the Lab's promotion gate: a candidate only reaches REVIEW_ELIGIBLE through `ResearchLedger.advance`, which needs the full chain. Moving a hypothesis from one of those engines into the Lab means uploading it, which registers its fingerprint; its earlier results in the other engine are not visible to the Lab. Closing that gap needs a shared registry written by each engine: a change to those engines, held for owner approval rather than assumed.
+- VTA/MTF paper tests are exploratory, isolated, and structurally unable to promote (`tests/test_vta_isolation.py`).
+- Fingerprint limits: equivalent rewrites (reordered operands, algebraic identities) are not detected; a collision is flagged, not rejected.
