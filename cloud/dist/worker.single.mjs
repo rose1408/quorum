@@ -1475,6 +1475,7 @@ async function latestQuality(db,all){
 }
 async function overview(db,now,budget){
   const all=async(sql,p=[])=>(await safe(()=>db.prepare(sql).bind(...p).all(),{results:[]})).results??[];
+  const idRows=await all("SELECT i.artifact_id,i.engine,i.relation,i.lineage_root,i.linked_to,i.fp_version  FROM rl_identity i ORDER BY i.seq DESC LIMIT 100");
   const [jobs,uploads,strategies,states,rejections,experiments,watches,outbox,datasets,quality,runner,control,mails]=await Promise.all([
     jobStatusCounts(db,now,all),
     all("SELECT upload_id,filename,language,symbol,status,reason,artifact_id,uploaded_at FROM lab_uploads ORDER BY uploaded_at DESC LIMIT 30"),
@@ -1495,11 +1496,12 @@ async function overview(db,now,budget){
   // state into account: a candidate whose eligibility was withdrawn (or halted) must never be counted as demo-eligible.
   const watchState=Object.fromEntries(watches.map(w=>[w.artifact_id,w.state]));
   const effective=(id,st)=>st==="REVIEW_ELIGIBLE"&&(watchState[id]==="SUSPENDED"||watchState[id]==="HALTED")?"ELIGIBILITY_WITHDRAWN":st;
+  const idById=Object.fromEntries(idRows.map(r=>[r.artifact_id,{engine:r.engine,relation:r.relation,root:r.lineage_root,linkedTo:r.linked_to,fp:r.fp_version,members:idRows.filter(x=>x.lineage_root===r.lineage_root).length}]));
   const stateById=Object.fromEntries(states.map(s=>[s.artifact_id,effective(s.artifact_id,s.state)]));
   return {asOf:now,orders:"DISABLED",research:"ADVISORY_ONLY",
     runner:{status:runner[0]?.status??"NEVER_STARTED",heartbeatAt:hb,ageSeconds:hb?now-hb:null,healthy:hb!==null&&now-hb<900&&runner[0].status!=="STOPPED"},
     paused:control.find(c=>c.k==='research_paused')?.v==="1",email:emailSection(control.find(c=>c.k==='email_status')?.v,mails,now),jobs:Object.fromEntries(jobs.map(x=>[x.status,x.n])),
-    uploads,strategies:strategies.map(s=>({...s,state:stateById[s.artifact_id]??"DRAFT"})),
+    uploads,strategies:strategies.map(s=>({...s,state:stateById[s.artifact_id]??"DRAFT",lineage:idById[s.artifact_id]??null})),
     stages:states.map(s=>({artifactId:s.artifact_id,state:effective(s.artifact_id,s.state),ledgerState:s.state,at:s.at,evidence:parse(s.evidence)})),
     rejected:rejections.map(r=>({...r,detail:parse(r.detail)})),experiments:experiments.map(r=>({...r,detail:parse(r.detail)})),
     paper:watches.map(w=>({...w,demoEligible:w.state==="REVIEW_ELIGIBLE",note:w.state==="REVIEW_ELIGIBLE"?"Eligible for HUMAN review of a supervised demo test; not a trade instruction.":(w.state==="SUSPENDED"?"Eligibility withdrawn: the evidence deteriorated. Not eligible; a changed strategy is a new version.":null)})),
@@ -1651,7 +1653,7 @@ async function load(){
   const r=await fetch("/api/lab/overview");if(!r.ok){$("status").textContent="Cannot load ("+r.status+"). If this is the first use, the lab tables may not be applied yet.";return;}
   const d=await r.json(),run=d.runner;
   $("status").innerHTML='Runner: <b class="'+(run.healthy?"ok":"bad")+'">'+esc(run.status)+"</b> (last heartbeat "+(run.ageSeconds==null?"never":Math.round(run.ageSeconds/60)+" min ago")+"). Research "+(d.paused?'<b class="w">PAUSED</b>':"running")+". Orders: "+esc(d.orders)+".";
-  $("strat").innerHTML=tbl(["Strategy","Market","Stage","Original SHA-256","Uploaded",""],d.strategies.map(s=>[esc(s.filename),esc(s.symbol),esc(s.state),esc(s.source_sha256.slice(0,12)),when(s.uploaded_at),'<a href="/api/lab/export?id='+s.artifact_id+'">verified export</a> · <a href="/api/lab/strategy?id='+s.artifact_id+'">versions</a>']));
+  $("strat").innerHTML=tbl(["Strategy","Market","Stage","Lineage","Original SHA-256","Uploaded",""],d.strategies.map(s=>[esc(s.filename),esc(s.symbol),esc(s.state),esc(s.lineage?(s.lineage.relation==="SEMANTIC_MATCH"?"Matches earlier hypothesis (shared lineage; similarity, not proof of equivalence)":"Own lineage")+" · "+s.lineage.members+" in lineage":"Not registered (earlier record)"),esc(s.source_sha256.slice(0,12)),when(s.uploaded_at),'<a href="/api/lab/export?id='+s.artifact_id+'">verified export</a> · <a href="/api/lab/strategy?id='+s.artifact_id+'">versions</a>']));
   $("uploads").innerHTML=tbl(["File","Market","Status","Reason","When"],d.uploads.map(u=>[esc(u.filename),esc(u.symbol),esc(u.status),esc(u.reason||""),when(u.uploaded_at)]));
   $("paper").innerHTML=tbl(["Strategy","State","Post-freeze trades","Frozen","Note"],d.paper.map(w=>[esc(w.artifact_id.slice(0,12)),esc(w.state+(w.reason?" ("+w.reason+")":"")),w.trades,when(w.frozen_at),esc(w.note||w.last_issue||"")]))+'<p class="m">'+esc(d.meaning.prospectiveDemoEligibility)+"</p>";
   $("rej").innerHTML=tbl(["Strategy","Reason","When"],d.rejected.map(x=>[esc(x.artifact_id.slice(0,12)),esc(x.reason),when(x.at)]));
@@ -2240,6 +2242,9 @@ function appMain(){
       note("Paper tests from your MTF Scalper research: four gold (XAUUSD) tests and two US30 tests, run online by Quorum on its own candles. Gold: entry at the signal candle's close, stop checked before target, $0.25 cost per trade, 0.01 lot ($1 per $1 move). No orders are ever placed.","muted"),
       note("Live only: a trade is opened only when its signal candle has just closed (within 15 minutes for M5, 20 for M15). Signals found later, after an outage or a late feed, are never filled in afterwards.","muted"),
       note("Judge each test only after 15 to 30 closed trades, and compare it with its backtest line. Do not change the rules while a test is running.","muted")),"span2","live"));
+    const warns=(x)=>{const w=[];if(x.integrity)w.push(note("Integrity warning: "+clean(x.integrity.kind||"UNKNOWN")+". This test's evidence is unreliable and is excluded from any promotion. The recorded trades are not rewritten.","warn"));
+      if(x.evaluationError)w.push(note("Evaluation problem: "+clean(x.evaluationError.kind||"EVALUATION_FAILED")+" (it retries automatically; shown until the next success).","warn"));
+      if(x.openCount>1)w.push(note(x.openCount+" paper trades are open for this test; the newest is shown.","muted"));return w;};
     for(const x of M.tests){
       const st=x.status&&STATE[x.status.status]||["Not evaluated yet","grey"],o=x.open;
       if(x.kind==="points"){const p=v=>(v>=0?"+":"")+v.toFixed(1)+" pts",a=x.all||{};
@@ -2249,13 +2254,13 @@ function appMain(){
             [x.rule==="us30_stretch_fade"?"All trades":"All nights",a.trades?a.trades+(x.rule==="us30_stretch_fade"?(a.trades===1?" trade · ":" trades · ")+a.wins+" won · ":(a.trades===1?" night · ":" nights · ")+a.wins+" up · ")+p(a.netPoints)+" · "+(a.netPct>=0?"+":"")+a.netPct.toFixed(2)+"%":"None yet"],
             ["Open paper trade",o?(o.side<0?"SELL ":"BUY ")+o.entry.toFixed(1)+" · since "+when(o.entry_epoch):"None"]]),
           (x.recent||[]).length?table(["Entry","Exit","Result"],x.recent.map(t=>[when(t.entry_epoch),when(t.exit_epoch),p(t.r)])):note("No closed paper trade yet."),
-          note("Backtest: "+x.backtest,"muted")),"","live"));continue;}
+          ...warns(x),note("Backtest: "+x.backtest,"muted"),note("Exploratory paper test: it can never become a demo-eligibility candidate.","muted")),"","live"));continue;}
       root.append(card(x.label+" · M"+x.timeframe/60,el("div",null,
         kv([["Status",badge(st[0],st[1])],["Last candle checked",x.status?when(x.status.last):"—"],["Last signal",x.status&&x.status.lastSignal?when(x.status.lastSignal):"None yet"],
           ["Within your $9 risk cap",tot(x.withinCap)],["All trades",tot(x.all)],
           ["Open paper trade",o?(o.side>0?"BUY ":"SELL ")+o.entry.toFixed(2)+" · SL "+o.stop.toFixed(2)+" · TP "+o.target.toFixed(2)+" · risk $"+o.risk_usd.toFixed(2)+" · since "+when(o.entry_epoch):"None"]]),
         (x.recent||[]).length?table(["Entry","Side","Exit","Result"],x.recent.map(t=>[when(t.entry_epoch),t.side>0?"Buy":"Sell",clean(t.status)+" · "+when(t.exit_epoch),rr(t.r)+" · "+money(t.pnl_usd)+(t.fits_cap?"":" (over cap)")])):note("No closed paper trade yet."),
-        note("Backtest: "+x.backtest,"muted")),"","live"));
+        ...warns(x),note("Backtest: "+x.backtest,"muted"),note("Exploratory paper test: it can never become a demo-eligibility candidate.","muted")),"","live"));
     }
   }
   async function renderReports(root){
@@ -2893,7 +2898,7 @@ async function vtaSummary(db){
   const tot=(rule,capOnly)=>{const a=agg.filter(x=>x.rule===rule&&(!capOnly||x.fits_cap));
     return {trades:a.reduce((t,x)=>t+x.n,0),wins:a.reduce((t,x)=>t+x.w,0),netR:a.reduce((t,x)=>t+x.nr,0),netUsd:a.reduce((t,x)=>t+x.pu,0)};};
   const integ=Object.fromEntries(((await db.prepare("SELECT key,json FROM quorum_vta_state WHERE key LIKE 'integrity:%'").all()).results??[]).map(r=>{try{return [r.key.slice(10),JSON.parse(r.json)];}catch{return [r.key.slice(10),{kind:"UNREADABLE"}];}}));
-  const withErr=(o,parts)=>{const e=errFor(parts),f=integ[o.rule];let r=e?{...o,evaluationError:e}:o;if(f)r={...r,integrity:f,qualifiesForPromotion:false};return r;};
+  const withErr=(o,parts)=>{const e=errFor(parts),f=integ[o.rule];let r={...(e?{...o,evaluationError:e}:o),qualifiesForPromotion:false,openCount:openRows.filter(t=>t.rule===o.rule).length};if(f)r={...r,integrity:f};return r;};   // exploratory tests never qualify for promotion, flagged or not
   return Object.entries(VTA_TESTS).map(([rule,cfg])=>{const mine=rows.filter(t=>t.rule===rule);
     const st=status[rule]?{...status[rule],lastSignal:lastSig[rule]??null}:null;
     return withErr({rule,label:cfg.label,timeframe:cfg.tf,status:st,all:tot(rule,false),withinCap:tot(rule,true),open:openRows.find(t=>t.rule===rule)??null,

@@ -296,3 +296,25 @@ test("a candidate whose eligibility was withdrawn is never shown or counted as d
   assert.deepEqual(o.paper.filter(p=>p.demoEligible).map(p=>p.artifact_id),["a"]);
   assert.match(o.paper.find(p=>p.artifact_id==="b").note,/withdrawn/i);
 });
+
+test("strategies show their shared lineage; unregistered earlier records say so; no extra tab is involved",async()=>{
+  resetOverviewCache();
+  const db=d1();db.exec(schema());
+  db.exec(`CREATE TABLE rl_states(seq INTEGER PRIMARY KEY AUTOINCREMENT,artifact_id TEXT,root_id TEXT,state TEXT,at INTEGER,evidence TEXT);
+    CREATE TABLE rl_rejections(seq INTEGER PRIMARY KEY AUTOINCREMENT,artifact_id TEXT,reason TEXT,at INTEGER,detail TEXT);
+    CREATE TABLE rl_experiments(seq INTEGER PRIMARY KEY AUTOINCREMENT,artifact_id TEXT,kind TEXT,outcome TEXT,at INTEGER,detail TEXT);
+    CREATE TABLE pp_watch(artifact_id TEXT,symbol TEXT,state TEXT,reason TEXT,frozen_at INTEGER,last_ts INTEGER,last_issue TEXT,updated INTEGER);
+    CREATE TABLE pp_trades(artifact_id TEXT);
+    CREATE TABLE lab_strategies(artifact_id TEXT PRIMARY KEY,root_id TEXT,parent_id TEXT,filename TEXT,language TEXT,source_sha256 TEXT,source_text TEXT,symbol TEXT,provider TEXT,timeframe_seconds INTEGER,uploaded_at INTEGER,uploaded_by TEXT);`);
+  db.exec(readFileSync(new URL("./governance-schema.sql",import.meta.url),"utf8"));
+  const ins=db.raw.prepare("INSERT INTO lab_strategies(artifact_id,root_id,parent_id,filename,language,source_sha256,source_text,symbol,provider,timeframe_seconds,uploaded_at,uploaded_by) VALUES (?,?,NULL,?,'pine','abcdef0123456789','x','X','P',300,1,'o')");
+  for(const id of ["a","b","c"])ins.run(id.repeat(64),id.repeat(64),id+".pine");
+  const idn=db.raw.prepare("INSERT INTO rl_identity(artifact_id,engine,fp_version,semantic_fp,source_sha256,lineage_root,relation,linked_to,at) VALUES (?,?,?,?,?,?,?,?,?)");
+  idn.run("a".repeat(64),"lab","sfp-1","f".repeat(64),"s","a".repeat(64),"NEW",null,1);
+  idn.run("b".repeat(64),"discovery","sfp-1","f".repeat(64),"s2","a".repeat(64),"SEMANTIC_MATCH","a".repeat(64),2);
+  const o=await (await ask(db,"/api/lab/overview")).json();
+  const by=Object.fromEntries(o.strategies.map(s=>[s.artifact_id[0],s]));
+  assert.equal(by.a.lineage.relation,"NEW");assert.equal(by.b.lineage.relation,"SEMANTIC_MATCH");assert.equal(by.b.lineage.members,2);assert.equal(by.b.lineage.engine,"discovery");
+  assert.equal(by.c.lineage,null,"an earlier record without identity is shown as unregistered, never guessed");
+  assert.match(LAB_PAGE,/similarity, not proof of equivalence/);
+});
