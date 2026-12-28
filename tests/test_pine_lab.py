@@ -105,7 +105,7 @@ class LabTests(unittest.TestCase):
         with mock.patch.object(pine_lab, "HOLDOUT_REL_MARGIN", 0.0):
             first = run(L, S, data)
         second = run(L, S, data)
-        self.assertEqual(second["status"], "ALREADY_RESEARCHED" if first.get("candidate") else second["status"])
+        self.assertEqual(second["status"], "HYPOTHESIS_ALREADY_INVESTIGATED" if first.get("candidate") else second["status"])
         self.assertEqual(L.db.execute("SELECT COUNT(*) FROM rl_holdouts").fetchone()[0], 1 if first.get("holdout") else 0)
 
     def test_passed_candidate_exports_source_that_reproduces_the_same_trades(self):

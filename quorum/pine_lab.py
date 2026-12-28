@@ -467,6 +467,7 @@ def research_round(ledger, store, *, source, candles, tf, symbol, provider, now,
     kw = dict(source=source, candles=candles, tf=tf, symbol=symbol, provider=provider, now=now, spread=spread, calendar_version=calendar_version,
               source_label=source_label, instrument=instrument)
     claim = None
+    _ps = (instrument or {}).get("parity_status")
     try:
         parse(source)
         fp = None
@@ -475,7 +476,7 @@ def research_round(ledger, store, *, source, candles, tf, symbol, provider, now,
             fp = semantic_fingerprint(source, symbol, provider, tf, {k: v for k, v in (instrument or {}).items() if k != "parity_status"})
         except Exception:
             pass
-        if fp:
+        if fp and (_ps is None or _ps == "REVIEWED"):      # an unreviewed profile stops before anything is recorded, exactly as before
             train, _ = split(candles)
             ds = ledger.register_dataset(symbol=symbol, provider=provider, timeframe=tf, candles=train, source=source_label, now=now, calendar_version=calendar_version)
             claim = governance.claim_experiment(ledger.db, engine=engine, artifact_id="", lineage_root=fp, kind="research_round", dataset_id=ds,
