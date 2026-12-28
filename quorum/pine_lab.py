@@ -326,24 +326,20 @@ def _score(m):
     return m["net"] if m["trades"] >= MIN_TRADES and m["profit_factor"] >= MIN_PROFIT_FACTOR else -math.inf
 
 
-def _register_lineage(ledger, base, source, symbol, provider, tf, ident, now, new_root=None):
+def _register_lineage(ledger, base, source, symbol, provider, tf, ident, now, new_root=None, engine="lab"):
     """Exact identity always; normalized identity when the script is within the supported subset. Never raises for an unsupported construct."""
-    import hashlib
-    from .identity import FP_VERSION, semantic_fingerprint
-    try:
-        fp = semantic_fingerprint(source, symbol, provider, tf, ident)
-    except Exception:                      # unsupported or unparsable: exact identity only, nothing is claimed about equivalence
-        fp = None
-    rec = ledger.register_identity(base.artifact_id, source_sha256=hashlib.sha256(source.encode()).hexdigest(), semantic_fp=fp, now=now, fp_version=FP_VERSION, new_root=new_root)
-    out = {"lineage_root": rec["lineage_root"], "relation": rec["relation"], "linked_to": rec["linked_to"], "fp_version": rec["fp_version"]}
+    from . import governance
+    rec = governance.register_pine(ledger, base, source, symbol=symbol, provider=provider, timeframe=tf, settings=ident, engine=engine, now=now, new_root=new_root)
+    out = {"lineage_root": rec["lineage_root"], "relation": rec["relation"], "linked_to": rec["linked_to"], "fp_version": rec["fp_version"], "engine": rec["engine"]}
     if rec["relation"] == "SEMANTIC_MATCH" and rec["linked_to"] != base.artifact_id:
         out["note"] = "normalized structural match with an existing hypothesis; not proof of behavioural equivalence. Lineage, rejection history and holdout use are shared."
         ledger.record_experiment(base.artifact_id, "duplicate_hypothesis", "FLAGGED", {"linked_to": rec["linked_to"], "exact_source": rec["same_source_sha"]}, now=now)
     out["accounting"] = ledger.lineage_accounting(rec["lineage_root"])
+    out["related_holdout_looks"] = governance.look_count(ledger.db, symbol, provider)
     return out
 
 
-def research_round(ledger, store, *, source, candles, tf, symbol, provider, now, spread, calendar_version=None, source_label="uploaded", instrument=None):
+def _research_round(ledger, store, *, source, candles, tf, symbol, provider, now, spread, calendar_version=None, source_label="uploaded", instrument=None, engine="lab"):
     """Run one bounded, auditable research round. Returns a report dict; never raises for ordinary rejections."""
     try:
         parsed = parse(source)
@@ -360,7 +356,7 @@ def research_round(ledger, store, *, source, candles, tf, symbol, provider, now,
     ident = {k: v for k, v in (instrument or {}).items() if k != "parity_status"}      # the review state is not part of the strategy's identity
     base = register_strategy(source=source, language="pine", symbol=symbol, provider=provider, timeframe=tf, settings=({"instrument": ident} if ident else {}))
     store.save(base)
-    lineage = _register_lineage(ledger, base, source, symbol, provider, tf, ident, now)
+    lineage = _register_lineage(ledger, base, source, symbol, provider, tf, ident, now, engine=engine)
     if ledger.state(base.artifact_id) is None:
         ledger.open(base.artifact_id, root_id=lineage["lineage_root"], now=now)
     d_train = ledger.register_dataset(symbol=symbol, provider=provider, timeframe=tf, candles=train, source=source_label, now=now, calendar_version=calendar_version)
@@ -393,7 +389,7 @@ def research_round(ledger, store, *, source, candles, tf, symbol, provider, now,
                       reason="this exact candidate already went through the pipeline; its holdout is spent and its verdict stands")
         return report
     ledger.open(cid, root_id=ledger._root(base.artifact_id), now=now)
-    child_lineage = _register_lineage(ledger, child, text, symbol, provider, tf, ident, now, new_root=ledger._root(base.artifact_id))
+    child_lineage = _register_lineage(ledger, child, text, symbol, provider, tf, ident, now, new_root=ledger._root(base.artifact_id), engine=engine)
     if child_lineage["relation"] == "SEMANTIC_MATCH":
         report["candidate_lineage"] = child_lineage
     reparsed = parse(text)
@@ -463,3 +459,39 @@ def export_source(text, *, parent, change, why):
               "// Paste into TradingView yourself, compare its trade list with Quorum's, and only then consider demo testing.\n")
     first, _, rest = text.partition("\n")
     return first + "\n" + header + rest
+
+
+def research_round(ledger, store, *, source, candles, tf, symbol, provider, now, spread, calendar_version=None, source_label="uploaded", instrument=None, engine="lab"):
+    """Governed entry point. The round itself is unchanged; shared governance decides first whether this hypothesis, on this data, may be investigated again."""
+    from . import governance
+    kw = dict(source=source, candles=candles, tf=tf, symbol=symbol, provider=provider, now=now, spread=spread, calendar_version=calendar_version,
+              source_label=source_label, instrument=instrument)
+    claim = None
+    try:
+        parse(source)
+        fp = None
+        try:
+            from .identity import semantic_fingerprint
+            fp = semantic_fingerprint(source, symbol, provider, tf, {k: v for k, v in (instrument or {}).items() if k != "parity_status"})
+        except Exception:
+            pass
+        if fp:
+            train, _ = split(candles)
+            ds = ledger.register_dataset(symbol=symbol, provider=provider, timeframe=tf, candles=train, source=source_label, now=now, calendar_version=calendar_version)
+            claim = governance.claim_experiment(ledger.db, engine=engine, artifact_id="", lineage_root=fp, kind="research_round", dataset_id=ds,
+                                                params={"spread": spread}, now=now)
+            if not claim["granted"]:
+                return {"status": "HYPOTHESIS_ALREADY_INVESTIGATED" if claim["reason"] == "ALREADY_COMPLETED" else "INVESTIGATION_IN_PROGRESS",
+                        "orders_enabled": False,
+                        "explanation": "shared governance: this hypothesis (or a structural match under another name) was already investigated on this exact training data"}
+    except Exception:
+        claim = None                      # parse errors and unsupported constructs are reported by the round itself; no claim is held
+    try:
+        report = _research_round(ledger, store, engine=engine, **kw)
+    except BaseException:
+        if claim is not None:
+            governance.finish_experiment(ledger.db, claim, engine=engine, artifact_id="", now=now, aborted=True)
+        raise
+    if claim is not None:
+        governance.finish_experiment(ledger.db, claim, engine=engine, artifact_id=report.get("candidate") or "", now=now)
+    return report

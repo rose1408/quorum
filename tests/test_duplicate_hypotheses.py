@@ -69,8 +69,10 @@ class Lineage(unittest.TestCase):
         db, L, S = fresh(self)
         first = round_(L, S, SRC)
         self.assertEqual(first["lineage"]["relation"], "NEW")
-        for variant in (RENAMED, COSMETIC):
-            rep = round_(L, S, variant, now=11)
+        for seed, variant in ((4, RENAMED), (5, COSMETIC)):
+            same_data = round_(L, S, variant, now=11)
+            self.assertEqual(same_data["status"], "HYPOTHESIS_ALREADY_INVESTIGATED")                   # shared governance: same hypothesis, same data
+            rep = round_(L, S, variant, candles=planted(seed), now=11)                                    # new data: allowed, same lineage
             self.assertEqual(rep["lineage"]["relation"], "SEMANTIC_MATCH")
             self.assertEqual(rep["lineage"]["lineage_root"], first["lineage"]["lineage_root"])
         base = register_strategy(source=SRC, language="pine", symbol="XAUUSD", provider="P", timeframe=300, settings={}).artifact_id
@@ -81,7 +83,9 @@ class Lineage(unittest.TestCase):
         db, L, S = fresh(self)
         a = round_(L, S, SRC)
         b = round_(L, S, SRC, now=12)
-        self.assertEqual(b["lineage"]["lineage_root"], a["lineage"]["lineage_root"])
+        self.assertEqual(b["status"], "HYPOTHESIS_ALREADY_INVESTIGATED")
+        c = round_(L, S, SRC, candles=planted(4), now=13)
+        self.assertEqual(c["lineage"]["lineage_root"], a["lineage"]["lineage_root"])
         self.assertEqual(db.execute("SELECT COUNT(*) FROM rl_identity WHERE source_sha256=?", (hashlib.sha256(SRC.encode()).hexdigest(),)).fetchone()[0], 1)
 
     def test_duplicate_cannot_obtain_a_fresh_holdout(self):
@@ -91,7 +95,7 @@ class Lineage(unittest.TestCase):
         spent = db.execute("SELECT COUNT(*) FROM rl_holdouts").fetchone()[0]
         again = round_(L, S, RENAMED, candles=candles, now=20)
         self.assertEqual(db.execute("SELECT COUNT(*) FROM rl_holdouts").fetchone()[0], spent)         # no second look at the same range
-        self.assertIn(again["status"], ("REFUSED", "ALREADY_RESEARCHED", "NO_CANDIDATE", "REJECTED"))
+        self.assertIn(again["status"], ("REFUSED", "ALREADY_RESEARCHED", "NO_CANDIDATE", "REJECTED", "HYPOTHESIS_ALREADY_INVESTIGATED"))
         if spent:
             self.assertNotEqual(again["status"], "QUALIFIED")
 
@@ -139,7 +143,7 @@ class Lineage(unittest.TestCase):
         db, L, S = fresh(self)
         with mock.patch("quorum.identity.semantic_fingerprint", return_value="c" * 64):
             a = round_(L, S, SRC)
-            b = round_(L, S, SRC.replace("10,", "30,"), now=11)
+            b = round_(L, S, SRC.replace("10,", "30,"), candles=planted(4), now=11)
         self.assertEqual(b["lineage"]["relation"], "SEMANTIC_MATCH")
         self.assertFalse(L.identity(b["baseline"]["artifact"])["same_source_sha"])          # flagged as different source: further evaluation, no auto-reject
         self.assertNotEqual(b["status"], "REJECTED_AS_DUPLICATE")

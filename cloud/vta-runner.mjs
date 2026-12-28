@@ -251,3 +251,6 @@ export async function vtaSummary(db){
     return withErr({rule:R,label:cfg.label,timeframe:M5,kind:"points",status:status[R]?{...status[R],lastSignal:lastSig[R]??null}:null,
       all:{trades:a.reduce((t,x)=>t+x.n,0),wins:a.reduce((t,x)=>t+x.w,0),netPoints:a.reduce((t,x)=>t+x.nr,0),netPct:a.reduce((t,x)=>t+x.pc,0)},open:openRows.find(t=>t.rule===R)??null,recent:mine.slice(0,5),backtest:cfg.backtest},[R]);}));
 }
+
+// Governance view of the six paper tests: plain data, no labels or study text. For lineage visibility only; they stay exploratory and isolated.
+export function vtaSpecs(){return Object.entries(VTA_TESTS).map(([k,v])=>({engine:"vta",spec:{test:k,params:Object.fromEntries(Object.entries(v).filter(([n,x])=>typeof x==="number"))},symbol:k.startsWith("us30")?"US30":"XAUUSD",provider:"BIQUOTE_AGGREGATE",timeframe:v.tf||300}));}

@@ -1,3 +1,4 @@
+const govSha=async x=>[...new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(x)))].map(b=>b.toString(16).padStart(2,"0")).join("");
 import {ctraderRoute,configured as ctConfigured,withVault,demoSession} from "./ctrader.mjs";
 import * as V12 from "./research-v12.mjs";
 import * as Accept from "./v12-acceptance.mjs";
@@ -556,6 +557,8 @@ async function evaluateRules(db,now,rules=RULES){
   }
   return done;
 }
+
+function ruleSpecs(rules=RULES){return rules.map(r=>({engine:"rule_runner",spec:{rule:r.rule},symbol:r.symbol,provider:(r.sources||["ANY"]).join("+"),timeframe:r.tf}));}
 
 // ---- inlined from news-core.mjs ----
 const NewsCore=(()=>{
@@ -2900,9 +2903,81 @@ async function vtaSummary(db){
       all:{trades:a.reduce((t,x)=>t+x.n,0),wins:a.reduce((t,x)=>t+x.w,0),netPoints:a.reduce((t,x)=>t+x.nr,0),netPct:a.reduce((t,x)=>t+x.pc,0)},open:openRows.find(t=>t.rule===R)??null,recent:mine.slice(0,5),backtest:cfg.backtest},[R]);}));
 }
 
-return {evaluateVta,vtaSummary};
+// Governance view of the six paper tests: plain data, no labels or study text. For lineage visibility only; they stay exploratory and isolated.
+function vtaSpecs(){return Object.entries(VTA_TESTS).map(([k,v])=>({engine:"vta",spec:{test:k,params:Object.fromEntries(Object.entries(v).filter(([n,x])=>typeof x==="number"))},symbol:k.startsWith("us30")?"US30":"XAUUSD",provider:"BIQUOTE_AGGREGATE",timeframe:v.tf||300}));}
+
+return {evaluateVta,vtaSummary,vtaSpecs};
 })();
-const {evaluateVta,vtaSummary}=VtaCore;
+const {evaluateVta,vtaSummary,vtaSpecs}=VtaCore;
+// ---- inlined from governance.mjs ----
+const GovCore=(()=>{
+// Shared research governance for the Worker-side engines (V8, V12, rule runner, MTF paper tests). It uses the SAME tables as the Python research ledger
+// (rl_identity, rl_states, rl_holdouts), so a hypothesis registered by any engine is visible to every other one.
+//
+// Enforcement, not recordkeeping: promotionGate() is consulted before an engine starts a shadow/paper account for a candidate. Registration is
+// best-effort and can never stop market-data collection. Until the additive schema exists (a production migration that needs owner approval) the module
+// reports mode "UNMIGRATED" and changes no behaviour; once the table exists, a read failure FAILS CLOSED for promotion.
+//
+// A fingerprint match means "same normalized specification", never proven behavioural equivalence. Specs must be plain data (no labels or names),
+// ASCII, and must avoid floats with an integral value (JSON would print 1 for 1.0, unlike the Python side).
+const SPEC_VERSION="spec-1";
+const canon=v=>{if(v===null||typeof v!=="object")return JSON.stringify(v);if(Array.isArray(v))return "["+v.map(canon).join(",")+"]";
+  return "{"+Object.keys(v).sort().map(k=>JSON.stringify(k)+":"+canon(v[k])).join(",")+"}";};
+const sha=async s=>[...new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(s)))].map(b=>b.toString(16).padStart(2,"0")).join("");
+const specFingerprint=(spec,{symbol,provider,timeframe,settings={}})=>sha(canon({v:SPEC_VERSION,spec,m:[symbol,provider,Number(timeframe)],s:settings}));
+const HEX64=/^[0-9a-f]{64}$/,RELATIONS=new Set(["NEW","SEMANTIC_MATCH","EXACT_ONLY"]);
+const missing=e=>/no such table|does not exist/i.test(String(e?.message??e));
+
+async function mode(db){
+  try{await db.prepare("SELECT 1 FROM rl_identity LIMIT 1").first();return "ENFORCING";}
+  catch(e){return missing(e)?"UNMIGRATED":"UNAVAILABLE";}
+}
+// Atomic link: one statement decides the lineage, so concurrent registrations of the same fingerprint cannot create two lineages.
+async function registerHypothesis(db,{engine,artifactId,spec,symbol,provider,timeframe,settings={},now}){
+  try{
+    const m=await mode(db);if(m!=="ENFORCING")return {ok:false,mode:m};
+    const fp=await specFingerprint(spec,{symbol,provider,timeframe,settings}),srcSha=await sha(canon(spec));
+    await db.prepare("INSERT OR IGNORE INTO rl_identity(artifact_id,engine,fp_version,semantic_fp,source_sha256,lineage_root,relation,linked_to,at) "+
+      "SELECT ?,?,?,?,?,COALESCE((SELECT lineage_root FROM rl_identity WHERE fp_version=? AND semantic_fp=? ORDER BY seq LIMIT 1),?),"+
+      "CASE WHEN EXISTS(SELECT 1 FROM rl_identity WHERE fp_version=? AND semantic_fp=?) THEN 'SEMANTIC_MATCH' ELSE 'NEW' END,"+
+      "(SELECT artifact_id FROM rl_identity WHERE fp_version=? AND semantic_fp=? ORDER BY seq LIMIT 1),?")
+      .bind(artifactId,engine,SPEC_VERSION,fp,srcSha,SPEC_VERSION,fp,artifactId,SPEC_VERSION,fp,SPEC_VERSION,fp,now).run();
+    return {ok:true,mode:m,...(await db.prepare("SELECT engine,lineage_root,relation,linked_to FROM rl_identity WHERE artifact_id=?").bind(artifactId).first())};
+  }catch(e){return {ok:false,mode:"UNAVAILABLE",error:String(e?.message??e).slice(0,120)};}   // never throws: collection must continue
+}
+// Promotion = starting a shadow/paper account for a candidate. Denied when the registered identity is invalid, when the lineage has a REJECTED member
+// recorded by any engine (a relocated or renamed rejected hypothesis needs owner review), or when governance cannot be read while migrated.
+async function promotionGate(db,{artifactId}){
+  const m=await mode(db);
+  if(m==="UNMIGRATED")return {allowed:true,code:"UNMIGRATED",note:"governance tables not applied; no enforcement yet"};
+  if(m!=="ENFORCING")return {allowed:false,code:"GOVERNANCE_UNAVAILABLE"};
+  try{
+    const r=await db.prepare("SELECT lineage_root,relation,fp_version,source_sha256,semantic_fp FROM rl_identity WHERE artifact_id=?").bind(artifactId).first();
+    if(!r)return {allowed:false,code:"NOT_REGISTERED",note:"register the hypothesis before promoting it"};
+    if(!(r.lineage_root&&RELATIONS.has(r.relation)&&r.fp_version&&r.source_sha256&&(r.semantic_fp===null||HEX64.test(r.semantic_fp))))return {allowed:false,code:"REGISTRY_CORRUPT"};
+    const rej=await db.prepare("SELECT 1 AS x FROM rl_identity i JOIN rl_states s ON s.artifact_id=i.artifact_id WHERE i.lineage_root=? AND s.state='REJECTED' LIMIT 1").bind(r.lineage_root).first().catch(e=>missing(e)?null:Promise.reject(e));
+    if(rej)return {allowed:false,code:"LINEAGE_HAS_REJECTION",note:"owner review required"};
+    return {allowed:true,code:"OK",lineage_root:r.lineage_root};
+  }catch(e){return {allowed:false,code:"GOVERNANCE_UNAVAILABLE"};}
+}
+
+// Registers the engines' own hypotheses once per UTC day (one cheap read per run once registered). The VTA/MTF paper tests are registered for lineage
+// visibility only: they stay exploratory and isolated, they never reach a promotion path. Best effort; never throws; no-op until migrated.
+async function registerStatic(db,{specs,now}){
+  try{
+    if((await mode(db))!=="ENFORCING")return {ok:false};
+    const day=Math.floor(now/86400),sentinel=await sha("static|"+day);
+    if(await db.prepare("SELECT 1 AS x FROM rl_identity WHERE artifact_id=?").bind(sentinel).first())return {ok:true,already:true};
+    for(const sp of specs)await registerHypothesis(db,{...sp,artifactId:await sha("static|"+sp.engine+"|"+sp.symbol+"|"+sp.provider+"|"+sp.timeframe+"|"+canon(sp.spec)),now});
+    await db.prepare("INSERT OR IGNORE INTO rl_identity(artifact_id,engine,fp_version,semantic_fp,source_sha256,lineage_root,relation,linked_to,at) VALUES (?,?,?,NULL,?,?,?,NULL,?)")
+      .bind(sentinel,"registry",SPEC_VERSION,sentinel,sentinel,"EXACT_ONLY",now).run();
+    return {ok:true,registered:specs.length};
+  }catch(e){return {ok:false};}
+}
+
+return {registerHypothesis,promotionGate,registerStatic};
+})();
+const {registerHypothesis,promotionGate,registerStatic}=GovCore;
 
 // Quorum cloud V5: bounded research, frozen forward trials, private dashboard.
 const PAIRS = Object.freeze({
@@ -3332,7 +3407,8 @@ export async function v12JobStep(db,key,now){
   if(d.qualified){
    const prior=await db.prepare("SELECT account_json FROM quorum_shadow_accounts WHERE symbol=? AND timeframe_seconds=? AND state='COMPLETED' ORDER BY updated_at DESC,id DESC LIMIT 1").bind(key[0],tf).first();
    const equity=prior?JSON.parse(prior.account_json).equity:25;
-   if(equity>0)writes.push(db.prepare("INSERT OR IGNORE INTO quorum_shadow_accounts(id,symbol,provider,timeframe_seconds,strategy_json,forward_start,next_epoch,state,account_json,created_at,updated_at) SELECT ?,?,?,?,?,?,?,'ACTIVE',?,?,? WHERE NOT EXISTS (SELECT 1 FROM quorum_shadow_accounts WHERE symbol=? AND timeframe_seconds=? AND state IN ('ACTIVE','GAP_SUSPENDED'))").bind(job.id,...key,JSON.stringify({...d.variant,policy:V12.V12_POLICY}),forward,forward,JSON.stringify(Accept.initialBook(equity)),now,now,key[0],tf));
+   const govOk=(await promotionGate(db,{artifactId:await govSha("v12|"+key.join("|")+"|"+d.variant.id)})).allowed;     // shared governance: shadow start needs a clean, registered lineage
+   if(equity>0&&govOk)writes.push(db.prepare("INSERT OR IGNORE INTO quorum_shadow_accounts(id,symbol,provider,timeframe_seconds,strategy_json,forward_start,next_epoch,state,account_json,created_at,updated_at) SELECT ?,?,?,?,?,?,?,'ACTIVE',?,?,? WHERE NOT EXISTS (SELECT 1 FROM quorum_shadow_accounts WHERE symbol=? AND timeframe_seconds=? AND state IN ('ACTIVE','GAP_SUSPENDED'))").bind(job.id,...key,JSON.stringify({...d.variant,policy:V12.V12_POLICY}),forward,forward,JSON.stringify(Accept.initialBook(equity)),now,now,key[0],tf));
   }
   await db.batch(writes);
   return "V12_"+state;
@@ -3348,6 +3424,7 @@ export async function v12JobStep(db,key,now){
  // evaluated even when prior failures alter ordering. No holdout-based tuning.
  const past=(await db.prepare("SELECT decision_json FROM quorum_v12_jobs WHERE symbol=? AND provider=? AND timeframe_seconds=? AND state='COMPLETED' AND updated_at<? ORDER BY cutoff DESC LIMIT 30").bind(...key,rows[V12.WARM].epoch).all()).results;
  const variants=Accept.evolve(key[0],tf,past.flatMap(x=>{try{return [JSON.parse(x.decision_json)]}catch{return[]}}));
+ for(const v of variants)await registerHypothesis(db,{engine:"v12",artifactId:await govSha("v12|"+key.join("|")+"|"+v.id),spec:{definition:v},symbol:key[0],provider:key[1],timeframe:tf,now});
  await db.prepare("INSERT OR IGNORE INTO quorum_v12_jobs(id,symbol,provider,timeframe_seconds,cutoff,state,snapshot_json,hypotheses_json,scores_json,created_at,updated_at) VALUES (?,?,?,?,?,'RUNNING',?,?,?,?,?)").bind([...key,V12.V12_POLICY,cutoff].join(":"),...key,cutoff,JSON.stringify(rows),JSON.stringify(variants),JSON.stringify({done:[],parts:[]}),now,now).run();
  return "V12_JOB_STARTED";
 }
@@ -3970,6 +4047,7 @@ export default {
     if(budget.level==="NORMAL"){try{await refreshLive(db,started);}catch{console.warn("Quorum live conditions deferred");}}
     try{await evaluateRules(db,started);}catch{console.warn("Quorum rule evaluation deferred: schema or data not ready");}
     try{await evaluateVta(db,started);}catch{console.warn("Quorum VTA paper tests deferred: schema or data not ready");}
+    try{await registerStatic(db,{now:started,specs:[...ruleSpecs(),...vtaSpecs()]});}catch{}
     await db.prepare(`INSERT INTO quorum_workers(worker_id,worker_type,status,heartbeat_at)
       VALUES ('cloud-market-collector','MARKET_COLLECTOR','RUNNING',?)
       ON CONFLICT(worker_id) DO UPDATE SET status='RUNNING',heartbeat_at=excluded.heartbeat_at`).bind(started).run();
@@ -4472,9 +4550,12 @@ export async function v8Cycle(db,key,now){
     const adaptive=v8Hold(rows,rank(scores.slice(),true)[0]),control=v8Hold(rows,rank(scores.slice(0,3),false)[0]);
     const plan={policy:V8,adaptive,control,adaptiveQualified:!!adaptive?.qualified,controlQualified:!!control?.qualified,tested:scores.map(x=>({variant:x.variant,training:{closed:x.first.closed+x.second.closed,netR:x.first.netR+x.second.netR,drawdown:Math.max(x.first.drawdown,x.second.drawdown),halt:x.first.halt||x.second.halt},walkForward:[x.first,x.second],stress:x.stress})),forwardBars:V8FORWARD,regime:regimeAt(rows,rows.length-1)};
     const state=plan.adaptiveQualified||plan.controlQualified?"FROZEN":"HISTORICAL_REJECTED",forward=Math.max(barAdd(cal,job.cutoff,1,tf),firstBarAtOrAfter(cal,Math.ceil(now/tf)*tf,tf));
-    const writes=variants.map(v=>db.prepare("INSERT OR IGNORE INTO quorum_strategy_registry(symbol,provider,timeframe_seconds,strategy_id,definition_json,created_at) VALUES (?,?,?,?,?,?)").bind(...key,v.id,JSON.stringify(v),now));
+    // Shared governance: register every variant (best effort, never blocks collection) and gate the promotion to a shadow account below.
+    const govId=async v=>govSha("v8|"+key.join("|")+"|"+v.id);
+    for(const v of variants)await registerHypothesis(db,{engine:"v8",artifactId:await govId(v),spec:{definition:v},symbol:key[0],provider:key[1],timeframe:key[2],now});
+        const writes=variants.map(v=>db.prepare("INSERT OR IGNORE INTO quorum_strategy_registry(symbol,provider,timeframe_seconds,strategy_id,definition_json,created_at) VALUES (?,?,?,?,?,?)").bind(...key,v.id,JSON.stringify(v),now));
     writes.push(db.prepare("INSERT OR IGNORE INTO quorum_cloud_trials(id,symbol,provider,timeframe_seconds,policy,cutoff,created_at,forward_start,state,plan_json,completed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)").bind(job.id,...key,V8,job.cutoff,now,forward,state,JSON.stringify(plan),state==="HISTORICAL_REJECTED"?now:null),db.prepare("UPDATE quorum_v8_jobs SET state='FINISHED',updated_at=? WHERE id=?").bind(now,job.id),discoveryEvent(db,job.id+":decision",key,state==="FROZEN"?"CANDIDATE_FROZEN":"HISTORICAL_REJECTED","V8 two chronological training slices, separate holdout and cost stress; "+state,now));
-    if(plan.adaptiveQualified&&allowedProvider(key[0],key[2],key[1])){const prev=await db.prepare("SELECT account_json FROM quorum_shadow_accounts WHERE symbol=? AND timeframe_seconds=? AND state='COMPLETED' ORDER BY updated_at DESC,id DESC LIMIT 1").bind(key[0],tf).first();const equity=prev?JSON.parse(prev.account_json).equity:25;if(equity>0)writes.push(db.prepare("INSERT OR IGNORE INTO quorum_shadow_accounts(id,symbol,provider,timeframe_seconds,strategy_json,forward_start,next_epoch,state,account_json,created_at,updated_at) SELECT ?,?,?,?,?,?,?,'ACTIVE',?,?,? WHERE NOT EXISTS (SELECT 1 FROM quorum_shadow_accounts WHERE symbol=? AND timeframe_seconds=? AND state IN ('ACTIVE','GAP_SUSPENDED'))").bind(job.id,...key,JSON.stringify(plan.adaptive.variant),forward,forward,JSON.stringify({...initialShadow(),equity,peak:equity,dayStart:equity}),now,now,key[0],key[2]));}
+    if(plan.adaptiveQualified&&allowedProvider(key[0],key[2],key[1])&&(await promotionGate(db,{artifactId:await govId(plan.adaptive.variant)})).allowed){const prev=await db.prepare("SELECT account_json FROM quorum_shadow_accounts WHERE symbol=? AND timeframe_seconds=? AND state='COMPLETED' ORDER BY updated_at DESC,id DESC LIMIT 1").bind(key[0],tf).first();const equity=prev?JSON.parse(prev.account_json).equity:25;if(equity>0)writes.push(db.prepare("INSERT OR IGNORE INTO quorum_shadow_accounts(id,symbol,provider,timeframe_seconds,strategy_json,forward_start,next_epoch,state,account_json,created_at,updated_at) SELECT ?,?,?,?,?,?,?,'ACTIVE',?,?,? WHERE NOT EXISTS (SELECT 1 FROM quorum_shadow_accounts WHERE symbol=? AND timeframe_seconds=? AND state IN ('ACTIVE','GAP_SUSPENDED'))").bind(job.id,...key,JSON.stringify(plan.adaptive.variant),forward,forward,JSON.stringify({...initialShadow(),equity,peak:equity,dayStart:equity}),now,now,key[0],key[2]));}
     await db.batch(writes);return state==="FROZEN"?"TRIAL_FROZEN":"HISTORICAL_REJECTED";
   }
   const all=(await db.prepare("SELECT epoch,open,high,low,close FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? AND epoch<=? ORDER BY epoch DESC LIMIT 136").bind(...key,now-tf).all()).results.reverse();

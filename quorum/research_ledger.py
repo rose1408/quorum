@@ -39,8 +39,15 @@ CREATE TABLE IF NOT EXISTS rl_identity(
   seq INTEGER PRIMARY KEY AUTOINCREMENT, artifact_id TEXT NOT NULL UNIQUE, engine TEXT NOT NULL, fp_version TEXT NOT NULL,
   semantic_fp TEXT, source_sha256 TEXT NOT NULL, lineage_root TEXT NOT NULL, relation TEXT NOT NULL, linked_to TEXT, at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS rl_identity_fp ON rl_identity(fp_version, semantic_fp);
+CREATE TABLE IF NOT EXISTS rl_reservations(
+  seq INTEGER PRIMARY KEY AUTOINCREMENT, token TEXT NOT NULL UNIQUE, engine TEXT NOT NULL, artifact_id TEXT NOT NULL, lineage_root TEXT NOT NULL,
+  symbol TEXT NOT NULL, provider TEXT NOT NULL, timeframe INTEGER NOT NULL, start_ts INTEGER NOT NULL, end_ts INTEGER NOT NULL, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS rl_exp_claims(
+  seq INTEGER PRIMARY KEY AUTOINCREMENT, exp_key TEXT NOT NULL, token TEXT NOT NULL UNIQUE, phase TEXT NOT NULL, engine TEXT NOT NULL,
+  artifact_id TEXT NOT NULL, at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS rl_exp_claims_key ON rl_exp_claims(exp_key, seq);
 """
-APPEND_ONLY = ("rl_datasets", "rl_states", "rl_holdouts", "rl_experiments", "rl_rejections", "rl_identity")
+APPEND_ONLY = ("rl_datasets", "rl_states", "rl_holdouts", "rl_experiments", "rl_rejections", "rl_identity", "rl_reservations", "rl_exp_claims")
 
 
 class ResearchError(ValueError):
@@ -156,6 +163,13 @@ class ResearchLedger:
         def need(cond, msg):
             if not cond:
                 raise ResearchError(msg)
+        if to_state in ("STRESS_TESTED", "PROSPECTIVE_TESTING", "REVIEW_ELIGIBLE"):
+            from . import governance
+            try:
+                promo = governance.promotion_permission(self.db, artifact_id)
+            except Exception as exc:
+                raise ResearchError("GOVERNANCE_UNAVAILABLE: promotion refused because shared governance could not be consulted") from exc
+            need(promo["allowed"], f"{promo['code']}: {promo['message']}")
         if to_state == "VALIDATED":
             need(ev.get("parser_ok") is True and ev.get("parity_ok") is True,
                  "validation needs a clean parse and verified signal parity")
@@ -196,7 +210,7 @@ class ResearchLedger:
                         (artifact_id, kind, outcome, dataset_id, now, _json(detail)))
 
     # ---- holdout discipline -------------------------------------------------------------------
-    def consume_holdout(self, artifact_id, *, training_dataset, holdout_dataset, now):
+    def consume_holdout(self, artifact_id, *, training_dataset, holdout_dataset, now, engine="lab"):
         """The holdout may be looked at once per strategy lineage and must lie strictly after the training data."""
         root = self._root(artifact_id)
         tr, ho = self.dataset(training_dataset), self.dataset(holdout_dataset)
@@ -214,6 +228,14 @@ class ResearchLedger:
             self.record_experiment(artifact_id, "holdout", "REFUSED_REUSE", {"first_used_by": clash[0]},
                                    now=now, dataset_id=holdout_dataset)
             raise ResearchError("this holdout range was already used by this strategy lineage")
+        from . import governance
+        try:
+            decision = governance.holdout_permission(self.db, artifact_id, root, ho, engine=engine, now=now)
+        except Exception as exc:                                        # registry unavailable or corrupt: protected data stays closed
+            raise ResearchError("GOVERNANCE_UNAVAILABLE: holdout access refused because shared governance could not be consulted") from exc
+        if not decision["allowed"]:
+            self.record_experiment(artifact_id, "holdout", "REFUSED_" + decision["code"], decision.get("detail", {}), now=now, dataset_id=holdout_dataset)
+            raise ResearchError(f"{decision['code']}: {decision['message']}")
         self.db.execute("INSERT INTO rl_holdouts(root_id,artifact_id,symbol,provider,timeframe,start_ts,end_ts,dataset_id,at) "
                         "VALUES (?,?,?,?,?,?,?,?,?)",
                         (root, artifact_id, ho["symbol"], ho["provider"], ho["timeframe"],
