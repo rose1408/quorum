@@ -314,3 +314,12 @@ See docs/COMPLETION_LEDGER.md (last section): Premium Fusion M5 round died on a 
 - New `docs/CANDLESTICK_SMC_PLAYBOOK.md`: every candlestick, chart-pattern and SMC term from the owner's infographics (FVG, CHoCH,
   BOS, order blocks, liquidity, CRT, Power of 3), the multi-timeframe workflow, the owner's H1 FVG -> M5 checklist, and what the
   local backtests showed. `MTF_SCALPER_RESEARCH_PLAYBOOK.md` gains the H1 FVG pullback results. No code or schema change.
+
+## 2026-12-28 — H1 FVG + M5 CHoCH engulfing paper test (owner-approved)
+- New live-only gold paper test `vta_fvg_choch` (sixth card on the MTF Scalper research tab): H1 FVG pullback, then an M5 engulfing
+  candle that breaks the last 6-candle swing (CHoCH); stop beyond the pullback and the zone, 2R, 8 h exit, one trade per FVG,
+  no daily loss stop (as in the study). Logic: `fvgStep` in `cloud/vta.mjs`; runner hook in `evaluateM5`.
+- Read budget: no extra candle query. It reuses the M5 window rows already read for the other M5 tests and keeps H1 hours, open
+  zones and the last 7 candles in `quorum_vta_state` key "fvg" (one small state row read and written per new M5 candle).
+- Checked locally against the Python study on the owner's gold history: every JS signal matched the study's time and side.
+  Tests: `cloud/fvg-choch.test.mjs`. Matching Pine v6 script given to the owner for manual backtests (not stored here).

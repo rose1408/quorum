@@ -11,6 +11,8 @@ export const VTA_TESTS = Object.freeze({
     backtest:"Exness XAUUSDm M5 2023-2026, H1 filter, 3R, close after 8 h: +42.7R over 139 trades (PF 1.46, max drawdown 9.8R; 2023-24 +21.7R, 2025-26 +20.9R); ~0.7 a week"},
   vta_hypershot:{label:"HYP3RSHOT",tf:300,targetR:3,maxBars:48,
     backtest:"Exness XAUUSDm M5 2023-2026, EMA 5x20 + EMA 200 + H1 filter + key level + break of structure, 3R, close after 4 h: +28.4R over 345 trades (PF 1.13, max drawdown 22R); ~1.7 a week; borderline"},
+  vta_fvg_choch:{label:"H1 FVG + M5 CHoCH engulfing",tf:300,targetR:2,maxBars:96,lossStop:false,
+    backtest:"Owner's manual SMC method (docs/CANDLESTICK_SMC_PLAYBOOK.md). Tested locally on the owner's gold data 2024-2026: profitable in each year on one feed, but not proven (a random-direction placebo did nearly as well, a second gold feed was flat). About 2 a week. Judge it on live trades only."},
 });
 export const VTA_COST = 0.25;          // gold round-trip cost in price units (the study's spread floor); shorts trigger on bid + cost
 export const VTA_RISK_CAP_USD = 9;     // 1.5% of $600: what the owner's account can take at 0.01 lot
@@ -189,4 +191,52 @@ export function runPaper(rule,candles,signals,{cost=VTA_COST}={}){
     pos=openTrade(rule,c,s,{cost});
   }
   return {trades,open:pos};
+}
+
+// ---- H1 FVG pullback -> M5 CHoCH + engulfing (owner's manual method, 2026-12-28) ----
+// Long (short mirrored): an H1 bullish FVG (low of hour k above the high of hour k-2, hour k-1 an up candle) is usable from the
+// first M5 candle after hour k closes until hour k opened + 49 h, and dies once a later closed hour closes below it. An M5 wick
+// into the zone starts the count; within 24 M5 candles, while no M5 close is below the zone, an M5 bullish engulfing candle that
+// closes above the highest high of the previous 6 M5 candles (CHoCH) is the signal. Stop: lowest low since the touch, never above
+// the zone bottom. 2R target, 8 h time exit, one signal per FVG. Same rules as the owner's local study and the Pine script.
+// Stateful so each run reads only the M5 candles it already has: hours, zones and the last 7 candles live in the state.
+export const FVG_RULES=Object.freeze({life:49*3600,window:24,lookback:6,maxZones:30});
+const hourOf=t=>Math.floor(t/3600)*3600;
+export function fvgStep(state,candles){
+  const st=state?{...state,zones:state.zones.map(z=>({...z})),hours:[...state.hours],recent:[...state.recent]}:{last:0,cur:null,hours:[],zones:[],recent:[]};
+  const signals=[];
+  for(const c of candles){
+    if(c.ts<=st.last)continue;
+    const h=hourOf(c.ts);
+    if(st.cur&&h>st.cur.ts){               // the previous hour has closed
+      const done=st.cur;st.hours.push(done);if(st.hours.length>4)st.hours.shift();
+      for(const z of st.zones)if(!z.done&&done.ts>z.hour&&(z.dir===1?done.c<z.bot:done.c>z.top))z.done=true;
+      if(st.hours.length>=3){const [a,b,k]=st.hours.slice(-3);
+        if(k.l>a.h&&b.c>b.o)st.zones.push({dir:1,bot:a.h,top:k.l,hour:k.ts,touched:false,n:0,ext:null,done:false});
+        if(k.h<a.l&&b.c<b.o)st.zones.push({dir:-1,bot:k.h,top:a.l,hour:k.ts,touched:false,n:0,ext:null,done:false});}
+      st.cur=null;
+    }
+    st.cur=st.cur?{...st.cur,h:Math.max(st.cur.h,c.high),l:Math.min(st.cur.l,c.low),c:c.close}:{ts:h,o:c.open,h:c.high,l:c.low,c:c.close};
+    const R=st.recent,p=R[R.length-1];let fired=false;
+    for(const z of st.zones){
+      if(z.done)continue;
+      if(c.ts>=z.hour+FVG_RULES.life){z.done=true;continue;}
+      if(!z.touched){if(z.dir===1?c.low<=z.top:c.high>=z.bot){z.touched=true;z.n=0;z.ext=z.dir===1?c.low:c.high;}else continue;}
+      else{z.n++;z.ext=z.dir===1?Math.min(z.ext,c.low):Math.max(z.ext,c.high);}
+      if(z.n>FVG_RULES.window||(z.dir===1?c.close<z.bot:c.close>z.top)){z.done=true;continue;}
+      if(R.length<FVG_RULES.lookback||!p)continue;
+      const prev=R.slice(-FVG_RULES.lookback);
+      const eng=z.dir===1?(p.close<p.open&&c.close>c.open&&c.close>=p.open&&c.open<=p.close):(p.close>p.open&&c.close<c.open&&c.close<=p.open&&c.open>=p.close);
+      const ch=z.dir===1?c.close>Math.max(...prev.map(x=>x.high)):c.close<Math.min(...prev.map(x=>x.low));
+      if(eng&&ch){
+        const stop=z.dir===1?Math.min(z.ext,z.bot):Math.max(z.ext,z.top),risk=(c.close-stop)*z.dir;
+        z.done=true;
+        if(risk>0&&!fired){signals.push({ts:c.ts,side:z.dir,stop,risk,zone:[z.bot,z.top]});fired=true;}
+      }
+    }
+    st.zones=st.zones.filter(z=>!z.done).slice(-FVG_RULES.maxZones);
+    R.push({ts:c.ts,open:c.open,high:c.high,low:c.low,close:c.close});if(R.length>FVG_RULES.lookback+1)R.shift();
+    st.last=c.ts;
+  }
+  return {state:st,signals};
 }

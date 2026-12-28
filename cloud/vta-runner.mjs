@@ -4,7 +4,7 @@
 // window read per new M5 candle (300 rows, 1,000 while HYP3RSHOT's sessions are open: both proven identical to the full
 // history on 2023-2026 Exness data); the Asia test reads only today's M15 candles, and only in its window or while a trade is open.
 // Advisory paper research only. Nothing here places an order.
-import {VTA_TESTS,VTA_DAILY_LOSS_STOP,asiaSignals,stallSignals,hypershotSignals,h1TrendStep,trendAt,openTrade,stepTrade} from "./vta.mjs";
+import {VTA_TESTS,VTA_DAILY_LOSS_STOP,asiaSignals,stallSignals,hypershotSignals,h1TrendStep,trendAt,openTrade,stepTrade,fvgStep} from "./vta.mjs";
 
 export const VTA_SYMBOL="XAUUSD",VTA_PROVIDER="BIQUOTE_AGGREGATE";
 const M5=300,M15=900,PENDING=600;
@@ -64,7 +64,7 @@ async function advance(db,now,rule,tf,feed,signalsByTs,out){
     const s=signalsByTs.get(c.ts);
     if(!s||pos)continue;
     const wd=new Date(c.ts*1000).getUTCDay();
-    if(wd===0||wd===6||(VTA_TESTS[rule].maxBars&&losses>=VTA_DAILY_LOSS_STOP)||!(s.risk>0))continue;
+    if(wd===0||wd===6||(VTA_TESTS[rule].maxBars&&VTA_TESTS[rule].lossStop!==false&&losses>=VTA_DAILY_LOSS_STOP)||!(s.risk>0))continue;
     pos={...openTrade(rule,c,s),checked_epoch:c.ts,created_at:now};out.push(db.prepare(TRADE_PUT).bind(...tradeRow(pos,now)));
   }
 }
@@ -90,6 +90,16 @@ export async function evaluateM5(db,now,trend){
     if(!warming)await advance(db,now,rule,M5,feed,by,out);
     out.push(ruleStatus(db,rule,rows.length,upto,warming?"WARMING_UP":"EVALUATED",sigs.length?rows[sigs[sigs.length-1].i].ts:null,now));
   }
+  // H1 FVG + M5 CHoCH engulfing: uses the same window rows (no extra candle read); zones and hours are kept in state "fvg".
+  {const rule="vta_fvg_choch",fst=await getState(db,"fvg"),from5=fst?.last??0;
+    const {state:nst,signals}=fvgStep(fst,rows);
+    const live=signals.filter(s=>s.ts>from5&&isLive({ts:s.ts},M5,now));
+    const byTs=new Map(rows.map(c=>[c.ts,c])),by=new Map();
+    for(const s of live){const c=byTs.get(s.ts);if(!c)continue;by.set(s.ts,s);out.push(signalStmt(db,rule,M5,c,s,now));}
+    const fwarm=nst.hours.length<3;
+    await advance(db,now,rule,M5,rows.filter(c=>c.ts>from5),by,out);
+    out.push(putState(db,"fvg",nst,now));
+    out.push(ruleStatus(db,rule,nst.zones.length,nst.last,fwarm?"WARMING_UP":"EVALUATED",live.length?live[live.length-1].ts:null,now));}
   if(upto>st.last)out.push(putState(db,"m5",{last:upto},now));
   await db.batch(out);return warming?"WARMING_UP":"EVALUATED";
 }
