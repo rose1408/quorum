@@ -121,7 +121,7 @@ function appMain(){
   const MANILA={timeZone:"Asia/Manila",month:"short",day:"numeric",hour:"2-digit",minute:"2-digit",hour12:false};
   const STALE_AFTER=300;
   const PROVIDERS={BIQUOTE_AGGREGATE:"Biquote (aggregated)",DERIV_PUBLIC:"Deriv public feed",DERIV_CTRADER_DEMO:"Deriv cTrader demo (native)",CTRADER_DERIV_DEMO_NATIVE:"cTrader desktop export (native snapshot)"};
-  const STAGES={DRAFT:["Provisional","amber"],VALIDATED:["Provisional","amber"],BACKTESTED:["Provisional","amber"],STRESS_TESTED:["Research-qualified","blue"],PROSPECTIVE_TESTING:["Research-qualified · paper testing","blue"],REVIEW_ELIGIBLE:["Demo-eligible · human review","green"],REJECTED:["Rejected","red"]};
+  const STAGES={DRAFT:["Provisional","amber"],VALIDATED:["Provisional","amber"],BACKTESTED:["Provisional","amber"],STRESS_TESTED:["Research-qualified","blue"],PROSPECTIVE_TESTING:["Research-qualified · paper testing","blue"],REVIEW_ELIGIBLE:["Demo-eligible · human review","green"],ELIGIBILITY_WITHDRAWN:["Eligibility withdrawn","red"],REJECTED:["Rejected","red"]};
   // Tracked requirements and owner actions. These are NOT live measurements: they mirror docs/COMPLETION_LEDGER.md and are labelled as such.
   const TRACKED=[
     ["Live cTrader token refresh","Pending until a refresh genuinely becomes due and is observed."],

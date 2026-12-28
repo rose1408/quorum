@@ -277,3 +277,22 @@ test("the cached overview is never served to an unauthenticated caller or to the
   assert.equal(bot.status,403);
   const own=await ask(db,"/api/lab/overview");assert.equal(own.status,200);                   // the owner still gets the memo
 });
+
+test("a candidate whose eligibility was withdrawn is never shown or counted as demo-eligible",async()=>{
+  resetOverviewCache();
+  const db=d1();db.exec(schema());
+  db.exec(`CREATE TABLE rl_states(seq INTEGER PRIMARY KEY AUTOINCREMENT,artifact_id TEXT,root_id TEXT,state TEXT,at INTEGER,evidence TEXT);
+    CREATE TABLE rl_rejections(seq INTEGER PRIMARY KEY AUTOINCREMENT,artifact_id TEXT,reason TEXT,at INTEGER,detail TEXT);
+    CREATE TABLE rl_experiments(seq INTEGER PRIMARY KEY AUTOINCREMENT,artifact_id TEXT,kind TEXT,outcome TEXT,at INTEGER,detail TEXT);
+    CREATE TABLE pp_watch(artifact_id TEXT,symbol TEXT,state TEXT,reason TEXT,frozen_at INTEGER,last_ts INTEGER,last_issue TEXT,updated INTEGER);
+    CREATE TABLE pp_trades(artifact_id TEXT);`);
+  for(const id of ["a","b"]){db.raw.prepare("INSERT INTO rl_states(artifact_id,root_id,state,at,evidence) VALUES (?,?,?,?,?)").run(id,id,"REVIEW_ELIGIBLE",1,"{}");}
+  db.raw.prepare("INSERT INTO pp_watch VALUES ('a','X','REVIEW_ELIGIBLE',null,1,1,null,2)").run();
+  db.raw.prepare("INSERT INTO pp_watch VALUES ('b','X','SUSPENDED','ELIGIBILITY_WITHDRAWN',1,1,null,3)").run();
+  const o=await (await ask(db,"/api/lab/overview")).json();
+  assert.equal(o.stages.find(s=>s.artifactId==="a").state,"REVIEW_ELIGIBLE");
+  const b=o.stages.find(s=>s.artifactId==="b");
+  assert.equal(b.state,"ELIGIBILITY_WITHDRAWN");assert.equal(b.ledgerState,"REVIEW_ELIGIBLE","the append-only ledger row is preserved, only the display state changes");
+  assert.deepEqual(o.paper.filter(p=>p.demoEligible).map(p=>p.artifact_id),["a"]);
+  assert.match(o.paper.find(p=>p.artifact_id==="b").note,/withdrawn/i);
+});
