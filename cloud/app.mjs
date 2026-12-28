@@ -85,7 +85,8 @@ export async function appData(db,now,budget=null){
     q("SELECT kind,attempts,updated_at,error,params_json FROM lab_jobs WHERE status='DEAD' ORDER BY updated_at DESC LIMIT 10")]);
   if(streams)await Promise.all(streams.filter(s=>/CTRADER/.test(s.provider)).map(async s=>{s.stored=await boundedCount(db,s,now);}));
   const nextMidnight=(Math.floor(now/86400)+1)*86400;
-  return {asOf:now,orders:"DISABLED",streams,gateway,jobs,rounds:rounds?rounds.map(compactRound):null,events,
+  let governance;try{await db.prepare("SELECT 1 FROM rl_identity LIMIT 1").first();governance={mode:"ENFORCING"};}catch(e){governance={mode:/no such table|does not exist/i.test(String(e&&e.message||e))?"NOT_INITIALISED":"UNAVAILABLE"};}
+  return {asOf:now,orders:"DISABLED",governance,streams,gateway,jobs,rounds:rounds?rounds.map(compactRound):null,events,
     workers:workers?workers.map(w=>({id:w.worker_id,status:w.status,age:now-w.heartbeat_at})):null,
     deadJobs:dead?dead.map(j=>{let p={};try{p=JSON.parse(j.params_json||"{}");}catch{}return {kind:j.kind,attempts:j.attempts,at:j.updated_at,symbol:p.symbol||null,provider:p.provider||null,tf:p.tf||null,error:String(j.error||"").slice(0,200),note:deadNote(j.error)[0],action:deadNote(j.error)[1]};}):null,
     ctrader:vault&&vault[0]?{status:vault[0].status,updatedAt:vault[0].updated_at}:null,rejections:rej,budget,
@@ -342,6 +343,8 @@ function appMain(){
     if(!S.sum){root.append(unavailable("Summary"));if(S.err.sum)root.append(note(S.err.sum,"warn"));return;}
     const fr=freshness(["sum","lab"]);if(fr)root.append(fr);
     const ov=overall(),now=Date.now()/1000;
+    const gv=S.sum.governance&&S.sum.governance.mode;
+    if(gv&&gv!=="ENFORCING")root.append(note(gv==="NOT_INITIALISED"?"Research governance is not initialised: promotion and protected-data access are refused until the governance migration is applied. Market-data collection is unaffected. Owner action: approve the additive governance migration.":"Research governance is unavailable (cannot be read): promotion and protected-data access are refused. Market-data collection is unaffected; this clears by itself when it can be read.","warn"));
     root.append(el("section",{class:"hero "+ov.level},el("div",null,el("div",{class:"eyebrow",text:"Overall system health"}),el("h2",{text:ov.label}),el("ul",{class:"plain"},ov.reasons.map(r=>el("li",{text:r})))),
       el("div",{class:"herometa"},kv([["Orders","Disabled"],["Mode","Advisory research only"],["Updated",when(S.sum.asOf)]]))));
     const grid=el("div",{class:"grid"});

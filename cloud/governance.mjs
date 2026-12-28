@@ -3,7 +3,7 @@
 //
 // Enforcement, not recordkeeping: promotionGate() is consulted before an engine starts a shadow/paper account for a candidate. Registration is
 // best-effort and can never stop market-data collection. Until the additive schema exists (a production migration that needs owner approval) the module
-// reports mode "UNMIGRATED" and changes no behaviour; once the table exists, a read failure FAILS CLOSED for promotion.
+// reports mode "UNMIGRATED": registration is skipped, promotion is REFUSED (fail closed) and data collection is untouched. A read failure also fails closed.
 //
 // A fingerprint match means "same normalized specification", never proven behavioural equivalence. Specs must be plain data (no labels or names),
 // ASCII, and must avoid floats with an integral value (JSON would print 1 for 1.0, unlike the Python side).
@@ -36,7 +36,7 @@ export async function registerHypothesis(db,{engine,artifactId,spec,symbol,provi
 // recorded by any engine (a relocated or renamed rejected hypothesis needs owner review), or when governance cannot be read while migrated.
 export async function promotionGate(db,{artifactId}){
   const m=await mode(db);
-  if(m==="UNMIGRATED")return {allowed:true,code:"UNMIGRATED",note:"governance tables not applied; no enforcement yet"};
+  if(m==="UNMIGRATED")return {allowed:false,code:"GOVERNANCE_NOT_INITIALISED",note:"governance tables are not applied; promotion is refused (release blocker until the additive migration is applied)"};
   if(m!=="ENFORCING")return {allowed:false,code:"GOVERNANCE_UNAVAILABLE"};
   try{
     const r=await db.prepare("SELECT lineage_root,relation,fp_version,source_sha256,semantic_fp FROM rl_identity WHERE artifact_id=?").bind(artifactId).first();

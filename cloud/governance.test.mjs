@@ -7,11 +7,11 @@ const K={symbol:"XAUUSD",provider:"P",timeframe:300};
 test("the fingerprint equals the Python implementation (cross-language vector)",async()=>{
   assert.equal(await specFingerprint({b:2,a:[1,"x",null,true,1.5]},{symbol:"X",provider:"P",timeframe:300,settings:{z:1}}),"7b2e39d590eea271235dc078bc2939a314f5d0ac6936c1875b394e15beb2ce50");
 });
-test("unmigrated: nothing is enforced and nothing throws",async()=>{
+test("unmigrated: promotion FAILS CLOSED, registration never throws",async()=>{
   const db=d1(new DatabaseSync(":memory:"));
   assert.equal(await mode(db),"UNMIGRATED");
   assert.equal((await registerHypothesis(db,{engine:"v8",artifactId:"a",spec:{f:1},...K,now:1})).ok,false);
-  assert.deepEqual((await promotionGate(db,{artifactId:"a"})).code,"UNMIGRATED");
+  const g=await promotionGate(db,{artifactId:"a"});assert.equal(g.allowed,false);assert.equal(g.code,"GOVERNANCE_NOT_INITIALISED");
 });
 test("a hypothesis relocated between engines shares lineage; different spec, provider or timeframe stays independent",async()=>{
   const raw=new DatabaseSync(":memory:");raw.exec(schema());raw.exec(states);const db=d1(raw);

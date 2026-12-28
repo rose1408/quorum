@@ -56,6 +56,47 @@ class Migration(unittest.TestCase):
         for st in stmts:
             self.assertIn(st, py)
 
+    def test_interrupted_migration_resumes_and_converges(self):
+        """Applying the Worker SQL statement by statement and stopping part-way leaves a usable database; re-running completes it without touching rows."""
+        sql = "CREATE TABLE IF NOT EXISTS rl_identity" + rl.SCHEMA.split("CREATE TABLE IF NOT EXISTS rl_identity", 1)[1]    # the full additive part of the ledger schema
+        stmts, cur = [], ""
+        for line in re.sub(r"--[^\n]*", "", sql).splitlines():     # split on complete statements (trigger bodies contain semicolons)
+            cur += line + "\n"
+            if sqlite3.complete_statement(cur):
+                stmts.append(cur.strip())
+                cur = ""
+        self.assertGreater(len(stmts), 3)
+        for cut in range(1, len(stmts)):
+            db = self.legacy_db()
+            before = {t: db.execute(f"SELECT * FROM {t}").fetchall() for t in OLD_TABLES}
+            for st in stmts[:cut]:
+                db.execute(st)                                      # interrupted here
+            db.executescript(sql)                                   # the whole migration run again
+            db.executescript(sql)
+            names = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            self.assertTrue({"rl_identity", "rl_reservations", "rl_exp_claims"} <= names, cut)
+            self.assertEqual(before, {t: db.execute(f"SELECT * FROM {t}").fetchall() for t in OLD_TABLES}, cut)
+
+    def test_rollback_compatibility_old_code_ignores_the_new_tables_and_dropping_them_restores_the_old_schema(self):
+        db = self.legacy_db()
+        ResearchLedger(db)
+        db.execute("INSERT INTO rl_states(artifact_id,root_id,state,at,evidence) VALUES ('n','n','DRAFT',2,'{}')")   # what pre-governance code does
+        for t in ("rl_exp_claims", "rl_reservations", "rl_identity"):
+            db.execute(f"DROP TABLE {t}")                                                                       # rollback of the migration
+        names = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        self.assertFalse({"rl_identity", "rl_reservations", "rl_exp_claims"} & names)
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM rl_states").fetchone()[0], 2)
+
+    def test_migration_order_is_independent_of_worker_and_runner_deploy_order(self):
+        """Worker first (tables absent): promotion refused. Tables first, old Worker: nothing reads them. Either order converges."""
+        from quorum import governance
+        db = self.legacy_db()
+        with self.assertRaises(Exception):
+            db.execute("SELECT 1 FROM rl_identity LIMIT 1")        # Worker-visible state before the migration
+        ResearchLedger(db)
+        db.execute("SELECT 1 FROM rl_identity LIMIT 1")
+        self.assertEqual(governance.reconcile_report(db)["writes"], 0)
+
     def test_new_tables_are_append_only(self):
         db = sqlite3.connect(":memory:")
         L = ResearchLedger(db)

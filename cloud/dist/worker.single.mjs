@@ -1790,7 +1790,8 @@ async function appData(db,now,budget=null){
     q("SELECT kind,attempts,updated_at,error,params_json FROM lab_jobs WHERE status='DEAD' ORDER BY updated_at DESC LIMIT 10")]);
   if(streams)await Promise.all(streams.filter(s=>/CTRADER/.test(s.provider)).map(async s=>{s.stored=await boundedCount(db,s,now);}));
   const nextMidnight=(Math.floor(now/86400)+1)*86400;
-  return {asOf:now,orders:"DISABLED",streams,gateway,jobs,rounds:rounds?rounds.map(compactRound):null,events,
+  let governance;try{await db.prepare("SELECT 1 FROM rl_identity LIMIT 1").first();governance={mode:"ENFORCING"};}catch(e){governance={mode:/no such table|does not exist/i.test(String(e&&e.message||e))?"NOT_INITIALISED":"UNAVAILABLE"};}
+  return {asOf:now,orders:"DISABLED",governance,streams,gateway,jobs,rounds:rounds?rounds.map(compactRound):null,events,
     workers:workers?workers.map(w=>({id:w.worker_id,status:w.status,age:now-w.heartbeat_at})):null,
     deadJobs:dead?dead.map(j=>{let p={};try{p=JSON.parse(j.params_json||"{}");}catch{}return {kind:j.kind,attempts:j.attempts,at:j.updated_at,symbol:p.symbol||null,provider:p.provider||null,tf:p.tf||null,error:String(j.error||"").slice(0,200),note:deadNote(j.error)[0],action:deadNote(j.error)[1]};}):null,
     ctrader:vault&&vault[0]?{status:vault[0].status,updatedAt:vault[0].updated_at}:null,rejections:rej,budget,
@@ -2047,6 +2048,8 @@ function appMain(){
     if(!S.sum){root.append(unavailable("Summary"));if(S.err.sum)root.append(note(S.err.sum,"warn"));return;}
     const fr=freshness(["sum","lab"]);if(fr)root.append(fr);
     const ov=overall(),now=Date.now()/1000;
+    const gv=S.sum.governance&&S.sum.governance.mode;
+    if(gv&&gv!=="ENFORCING")root.append(note(gv==="NOT_INITIALISED"?"Research governance is not initialised: promotion and protected-data access are refused until the governance migration is applied. Market-data collection is unaffected. Owner action: approve the additive governance migration.":"Research governance is unavailable (cannot be read): promotion and protected-data access are refused. Market-data collection is unaffected; this clears by itself when it can be read.","warn"));
     root.append(el("section",{class:"hero "+ov.level},el("div",null,el("div",{class:"eyebrow",text:"Overall system health"}),el("h2",{text:ov.label}),el("ul",{class:"plain"},ov.reasons.map(r=>el("li",{text:r})))),
       el("div",{class:"herometa"},kv([["Orders","Disabled"],["Mode","Advisory research only"],["Updated",when(S.sum.asOf)]]))));
     const grid=el("div",{class:"grid"});
@@ -2921,7 +2924,7 @@ const GovCore=(()=>{
 //
 // Enforcement, not recordkeeping: promotionGate() is consulted before an engine starts a shadow/paper account for a candidate. Registration is
 // best-effort and can never stop market-data collection. Until the additive schema exists (a production migration that needs owner approval) the module
-// reports mode "UNMIGRATED" and changes no behaviour; once the table exists, a read failure FAILS CLOSED for promotion.
+// reports mode "UNMIGRATED": registration is skipped, promotion is REFUSED (fail closed) and data collection is untouched. A read failure also fails closed.
 //
 // A fingerprint match means "same normalized specification", never proven behavioural equivalence. Specs must be plain data (no labels or names),
 // ASCII, and must avoid floats with an integral value (JSON would print 1 for 1.0, unlike the Python side).
@@ -2954,7 +2957,7 @@ async function registerHypothesis(db,{engine,artifactId,spec,symbol,provider,tim
 // recorded by any engine (a relocated or renamed rejected hypothesis needs owner review), or when governance cannot be read while migrated.
 async function promotionGate(db,{artifactId}){
   const m=await mode(db);
-  if(m==="UNMIGRATED")return {allowed:true,code:"UNMIGRATED",note:"governance tables not applied; no enforcement yet"};
+  if(m==="UNMIGRATED")return {allowed:false,code:"GOVERNANCE_NOT_INITIALISED",note:"governance tables are not applied; promotion is refused (release blocker until the additive migration is applied)"};
   if(m!=="ENFORCING")return {allowed:false,code:"GOVERNANCE_UNAVAILABLE"};
   try{
     const r=await db.prepare("SELECT lineage_root,relation,fp_version,source_sha256,semantic_fp FROM rl_identity WHERE artifact_id=?").bind(artifactId).first();
