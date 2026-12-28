@@ -15,3 +15,18 @@ Rule: evidence first. No active rule was changed. Every row is reproduced by a t
 | 9 | Frozen version continuity | fingerprint test and rule-key test | Six rule definitions pinned by hash; names are stable keys | Enforced |
 
 Unreliable observations and promotion: the six tests are exploratory and have no path to promotion (`tests/test_vta_isolation.py`); every summary row also carries `qualifiesForPromotion:false`, and integrity flags and evaluation errors are displayed beside the statistics. Historical paper records are never rewritten (upserts touch only OPEN rows).
+
+
+## Classification (2026-12-28): confirmed defect, limitation or unverified suspicion
+| # | Class | Reproduced by a test | Challenger |
+|---|---|---|---|
+| 1 | LIMITATION (model assumption: fills are theoretical, never observable) | yes | reporting-only proposal; no semantic change needed |
+| 2 | NO DEFECT | yes | none |
+| 3 | CONFIRMED DEFECT (a late substitute candle is booked under the exact exit label) | yes | label-only correction proposed (changes no result) |
+| 4 | CONFIRMED DEFECT (a late daily close is skipped permanently) | yes | semantic: bounded re-read; NOT prepared, because the required comparison needs authorized identical datasets that are not available (register C); activation would need approval |
+| 5 | CONFIRMED DEFECT (incomplete hours used by default) | yes | strict mode exists as an opt-in, default off; comparison on authorized data is missing |
+| 6 | CONFIRMED DEFECT, FIXED AS A FLAG (evidence marked unreliable) | yes | none needed |
+| 7 | CONFIRMED DEFECT, FIXED AS A FLAG | yes | none needed |
+| 8 | CONFIRMED DEFECT, FIXED (stale concurrent write) | yes | none needed |
+| 9 | ENFORCED | yes | none needed |
+Unverified suspicions remaining: none. Every row has a reproducing test; none is a code-review-only observation any more. Evidence flagged unreliable (rows 5-7) has `qualifiesForPromotion:false` on the summary and cannot qualify.
