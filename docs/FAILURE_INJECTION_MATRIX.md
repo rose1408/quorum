@@ -13,3 +13,13 @@
 | Private overlay missing/tampered | `tests/test_private_runtime.py` | runner exits 3, no research |
 | Evaluation failure visibility | `paper-integrity.test.mjs` durable error state | shown, cleared on success |
 Gaps: no live-provider failure injection (needs real providers); GitHub scheduled-workflow disablement cannot be simulated (see `WORKFLOW_INACTIVITY_RUNBOOK.md` in the private repo); the dashboard banner for runner-heartbeat age is not implemented (the daily report's Overall line covers it).
+| Shared registry unavailable | `tests/test_governance.py::test_registry_unavailable_*`, `test_registry_failure_does_not_touch_unrelated_data_collection`, `test_discovery_stops_when_looks_cannot_be_counted`, `cloud/governance.test.mjs` read-failure test | holdout, promotion and discovery fail closed with `GOVERNANCE_UNAVAILABLE`; registration never throws; market-data collection unaffected; research resumes by itself when the registry is readable |
+| Registry corrupted | `test_a_corrupted_identity_row_closes_protected_data_and_promotion` | protected data and promotion closed, nothing rewritten |
+| Interrupted experiment claim | `test_interrupted_claims_expire_or_are_aborted_so_research_can_recover` | claim lapses after 1 h, another worker takes over |
+| Concurrent engines / duplicate requests | `test_concurrent_claims_*`, `test_concurrent_holdout_requests_*`, JS concurrent registration test | exactly one winner |
+
+## Minimum unavoidable owner intervention
+Routine failures (provider outage, 429, quota, restarts, expired leases, interrupted jobs, notification failure, registry read failure) recover by
+themselves and need no action. Owner action is needed only for: calendar evidence for unexplained data gaps, a missing or tampered private package
+(runner exits 3 and research stays suspended; collection continues), advisory-evidence provenance decisions, the additive governance migration, deployment,
+and the demo-eligibility decision itself.
