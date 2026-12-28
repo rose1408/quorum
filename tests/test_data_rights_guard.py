@@ -33,14 +33,12 @@ class DataRightsRemainsRemediated(unittest.TestCase):
                     bad.append(rel)                      # path only, never the matched text
         self.assertEqual(bad, [])
 
+    @unittest.skipIf(os.name == "nt", "the bundle is built and compared byte for byte on Linux (cloud/release-integrity.test.mjs in the Ubuntu CI job); a Windows checkout rewrites line endings in the build inputs")
     def test_the_generated_bundle_equals_a_rebuild_so_no_stale_text_rides_in_it(self):
-        bundle = os.path.join(ROOT, "cloud", "dist", "worker.single.mjs")
-        before = open(bundle, "rb").read()
-        subprocess.run(["node", "cloud/build-single.mjs"], cwd=ROOT, check=True, capture_output=True)
-        try:
-            self.assertEqual(open(bundle, "rb").read(), before)
-        finally:
-            open(bundle, "wb").write(before)
+        import tempfile
+        out = os.path.join(tempfile.mkdtemp(), "rebuilt.mjs")
+        subprocess.run(["node", "cloud/build-single.mjs"], cwd=ROOT, check=True, capture_output=True, env={**os.environ, "QUORUM_BUNDLE_OUT": out})
+        self.assertEqual(open(out, "rb").read(), open(os.path.join(ROOT, "cloud", "dist", "worker.single.mjs"), "rb").read())
 
     def test_frozen_strategy_rule_files_hold_no_result_text(self):
         for rel in ("cloud/vta.mjs", "cloud/rules.mjs", "cloud/stepq.mjs", "cloud/rule-runner.mjs", "cloud/vta-runner.mjs"):
