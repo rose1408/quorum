@@ -201,6 +201,6 @@ test("CHARACTERISATION theoretical fill: a paper trade enters at the CLOSE of it
   assert.equal(t.target,2004+3*10);
   assert.ok(t.cost>0,"a fixed cost is charged, but no slippage versus the first observable price is modelled");
 });
-test("a trade's rule identity is a stable key: a versioned challenger would need a new rule name, never an edit of an existing one",()=>{
-  assert.deepEqual(Object.keys(VTA_TESTS).sort(),["us30_overnight","us30_stretch_fade","vta_asia_breakout","vta_fvg_choch","vta_hypershot","vta_momentum_stall"]);
+test("the four gold tests' rule identity is a stable key (the two US30 tests are pinned in us30-stretch/overnight tests): a versioned challenger would need a new rule name, never an edit of an existing one",()=>{
+  assert.deepEqual(Object.keys(VTA_TESTS).sort(),["vta_asia_breakout","vta_fvg_choch","vta_hypershot","vta_momentum_stall"]);
 });
