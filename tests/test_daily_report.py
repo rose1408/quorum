@@ -576,3 +576,28 @@ class OverallHealth(unittest.TestCase):
         self.assertIn("- Overall:", text)
         self.assertIn("temporarily degraded", text)
         self.assertNotIn("needs your attention", text.split("Overall:")[1].splitlines()[0])
+
+    def _overall(self, workers, **extra):
+        d = db()
+        f = gather(d, T)
+        f["workers"] = workers
+        f["streams"] = []
+        f["unavailable"] = []
+        f["collection_errors_24h"] = 0
+        f.update(extra)
+        return render(f).split("Overall:")[1].splitlines()[0]
+
+    def test_a_stale_or_stopped_system_is_never_reported_healthy(self):
+        from quorum.daily_report import STALE_HEARTBEAT
+        fresh = {"id": "cloud-market-collector", "status": "ONLINE", "age": 30}
+        ok = {"id": "lab-runner", "status": "RUNNING", "age": 30}
+        self.assertIn("healthy", self._overall([ok, fresh]).lower())
+        for workers in ([{**ok, "age": STALE_HEARTBEAT + 60}, fresh],           # runner heartbeat stale
+                        [{**ok, "status": "STOPPED"}, fresh],                   # runner stopped
+                        [ok, {**fresh, "age": STALE_HEARTBEAT + 60}],           # collector stale
+                        [ok, {**fresh, "status": "FAILED_HTTP_500"}],           # collector failed
+                        [fresh]):                                               # no runner record at all
+            line = self._overall(workers)
+            self.assertNotIn("healthy", line.lower().replace("not healthy", ""), line)
+            self.assertIn("attention", line.lower())
+
