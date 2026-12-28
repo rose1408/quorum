@@ -43,3 +43,10 @@ provider (any engine). Method, family definition and limits are documented in `q
 (deterministic, synthetic). Entry, exit, indicator, risk and execution semantics are unchanged. Records qualified under qp-1 keep their verdicts;
 `governance.reassess_report` lists them read-only (no history invented: if the qp-2 test was never recorded the assessment is INSUFFICIENT_RECORD).
 Discovery already applied a Sidak-adjusted random-entry test; its look count now also includes looks by other engines.
+
+## F. Defect found by the end-to-end Lab acceptance test (not a trading-rule change)
+A challenger that passed the research gates was never stored in `lab_strategies`, so its demo package could not carry its rules, and the strategy
+history/export could not show it (the fixtures in earlier tests inserted it by hand and hid this). The runner now stores the passed challenger as an
+immutable versioned artifact (parent and root recorded) and the scheduler only researches originals (`parent_id IS NULL`). Verified by
+`tests/test_lab_acceptance.py`: upload -> validation -> governed research round -> qp-2 multiple-testing record -> prospective watch -> eligibility ->
+COMPLETE package (all required fields) -> retirement, with only the separate daily report queued.

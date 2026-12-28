@@ -438,7 +438,7 @@ class Runner:
                 pass        # no imported datasets yet
             # research: one round per strategy per UTC day (the same experiment is never repeated within the day)
             day = now // 86400
-            for r in self.backend.query("SELECT artifact_id,symbol,provider,timeframe_seconds FROM lab_strategies ORDER BY uploaded_at LIMIT 20"):
+            for r in self.backend.query("SELECT artifact_id,symbol,provider,timeframe_seconds FROM lab_strategies WHERE parent_id IS NULL ORDER BY uploaded_at LIMIT 20"):
                 self.queue.enqueue("RESEARCH_ROUND", f"{r['artifact_id']}:{day}",
                                    {"artifact_id": r["artifact_id"], "symbol": r["symbol"], "provider": r["provider"], "tf": r["timeframe_seconds"], "day": day}, now)
                 n += 1
@@ -668,6 +668,14 @@ class Runner:
         rep = research_round(ledger, store, source=row[0]["source_text"], candles=candles, tf=p["tf"], symbol=p["symbol"],
                              provider=p["provider"], now=self.clock(), spread=spread if spread is not None else 0.0,
                              calendar_version=SESSION_MARKETS.get(p["symbol"]), source_label="cloud-runner", instrument=instrument)
+        if rep.get("status") == "PASSED_RESEARCH_GATES" and rep.get("candidate") and rep.get("exportable_source"):
+            # The challenger that passed is stored as its own immutable, versioned artifact (parent and root recorded), so its exact rules are available to
+            # the strategy history, export and the manual demo package. It is never itself researched again (the scheduler only walks originals).
+            import hashlib
+            txt = rep["exportable_source"]
+            conn.execute("INSERT OR IGNORE INTO lab_strategies VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                         (rep["candidate"], ledger._root(p["artifact_id"]), p["artifact_id"], "challenger-" + rep["candidate"][:12] + ".pine", "pine",
+                          hashlib.sha256(txt.encode()).hexdigest(), txt, p["symbol"], p["provider"], p["tf"], self.clock(), "quorum-challenger"))
         from .research_alerts import from_round
         if not is_fixture(p["symbol"]) and alerts_allowed(self.backend, p["symbol"]):
             from_round(conn, rep, now=self.clock())      # fixtures never raise notifications; provisional execution assumptions stay silent
