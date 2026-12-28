@@ -53,3 +53,12 @@ history/export could not show it (the fixtures in earlier tests inserted it by h
 immutable versioned artifact (parent and root recorded) and the scheduler only researches originals (`parent_id IS NULL`). Verified by
 `tests/test_lab_acceptance.py`: upload -> validation -> governed research round -> qp-2 multiple-testing record -> prospective watch -> eligibility ->
 COMPLETE package (all required fields) -> retirement, with only the separate daily report queued.
+
+## G. Independent review corrections (2026-12-29): gates tightened, no strategy semantics changed
+Governance, notification and display behaviour only; no rule, indicator, risk or execution semantics of any frozen strategy changed.
+1. Execution evidence is scoped to instrument + provider + account profile (finding 1). Stricter: owner terminal evidence recorded before scoping carries no scope, so it no longer opens any gate until it is re-recorded with one. No gate was open before, so no behaviour that was permitted is now refused.
+2. A DEMO_REVIEW_ELIGIBLE notice is re-checked against current eligibility at hand-out; withdrawn notices are marked WITHDRAWN, never deleted (finding 2).
+3. The owner-facing withdrawal notice depends on actual delivery history, with a reconciliation for delivery acknowledged after withdrawal (finding 3).
+4. Alert insertion reports success only for the caller whose INSERT happened (ON CONFLICT DO NOTHING RETURNING) (finding 4).
+5. A failed database read is shown as unavailable and never cached or counted as zero; runner health and eligibility are never derived from failed reads (finding 5).
+6. Route diagnostics select by total cost, costliest single request and frequency, same bounded size (finding 6).

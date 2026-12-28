@@ -953,3 +953,6 @@ Existing market-data collection and Worker paper-observation schedules are uncha
 | Stale-run recovery | VERIFIED: a killed run is reaped by the next run (INTERRUPTED/STALE_HEARTBEAT), its minutes counted at the worst case, its held job resumed once after lease expiry (attempts 2, one DONE) |
 | Monthly cap vs next invocation and overhead | FIXED and VERIFIED: the earlier cap checked only past usage and billed minutes ignored workflow overhead. Now billed = ceil((loop + 90 s overhead)/60), a run starts only if past estimate + its own worst case (47 min at LOOP_MINUTES 35) fits, and unfinished runs count at the worst case. Loop bound lowered 40 to 35 so loop + one job + overhead (46.5 min) fits the 50-minute hard timeout |
 | GitHub billing controls | PRESERVED as a separate MANDATORY activation gate (private `docs/DRAIN_RUNNER_ACTIVATION.md`, lint-enforced); the runner's cap is explicitly not a billing control |
+
+## 2026-12-29 checkpoint 7: independent code review corrections (findings 1-7)
+Exact files and regression evidence are in `docs/REVIEW_FINDINGS_2026-12-29.md`. Commit 36618ed on `batch7/eligibility-withdrawal`. Reconciliation with #109/#112 and full CI remain pending their merge.
