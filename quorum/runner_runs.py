@@ -10,8 +10,9 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS lab_runner_runs(
     jobs_done INTEGER NOT NULL DEFAULT 0, jobs_failed INTEGER NOT NULL DEFAULT 0, jobs_stale INTEGER NOT NULL DEFAULT 0,
     duration_s INTEGER, billed_minutes_est INTEGER, backlog_start INTEGER, backlog_end INTEGER, oldest_pending_age_start INTEGER, oldest_pending_age_end INTEGER)"""
 INDEX = "CREATE INDEX IF NOT EXISTS lab_runner_runs_started ON lab_runner_runs(started_at)"
-SETUP_MINUTES = 1                 # checkout + interpreter start: charged even for an idle run
-STALE_AFTER = 1200                # a RUNNING row whose heartbeat is older than this is an interrupted run
+OVERHEAD_SECONDS = 90             # two checkouts, interpreter setup and the summary step: billed even for an idle run (GitHub rounds the whole job up to a minute)
+STALE_AFTER = 1200                # a RUNNING row whose heartbeat is older than this is an interrupted run (heartbeats are renewed at least every 300 s)
+JOB_TIME_LIMIT = 600              # mirrors lab_runner.JOB_TIME_LIMIT: the longest a started job may still run after the loop's deadline
 
 
 def ensure(backend):
@@ -20,8 +21,13 @@ def ensure(backend):
 
 
 def billed_minutes(duration_s):
-    """GitHub bills each job in whole minutes, rounded up; setup is included. An estimate, to be checked against the account's billing page."""
-    return max(1, math.ceil(duration_s / 60.0)) + SETUP_MINUTES - 1 if duration_s >= 1 else SETUP_MINUTES
+    """Estimated billed minutes of one invocation: measured loop time plus fixed workflow overhead, rounded UP to a whole minute. An estimate; the Billing page is authoritative."""
+    return max(1, math.ceil((max(0, duration_s) + OVERHEAD_SECONDS) / 60.0))
+
+
+def worst_case_minutes(max_seconds):
+    """Most a single invocation can bill: the loop deadline, one more job allowed to finish, and the overhead."""
+    return billed_minutes(max_seconds + JOB_TIME_LIMIT)
 
 
 def backlog(backend, now):
@@ -31,9 +37,16 @@ def backlog(backend, now):
     return n, (max(0, now - oldest) if oldest is not None else 0)
 
 
-def month_minutes(backend, now, window=30 * 86400):
-    r = backend.query("SELECT COALESCE(SUM(billed_minutes_est),0) AS m FROM lab_runner_runs WHERE started_at>=? AND billed_minutes_est IS NOT NULL", [now - window])
+def month_minutes(backend, now, window=30 * 86400, unfinished_cost=0):
+    """Estimated minutes over the window. A run with no recorded cost (still running, or killed before it could record one) is counted at `unfinished_cost`, never at zero."""
+    r = backend.query("SELECT COALESCE(SUM(COALESCE(billed_minutes_est,?)),0) AS m FROM lab_runner_runs WHERE started_at>=?", [unfinished_cost, now - window])
     return int(r[0]["m"]) if r else 0
+
+
+def reap_stale(backend, now, worst_case):
+    """Close runs that were killed (cancelled, timed out, runner crash) so history is truthful and their minutes count at the worst case, not zero."""
+    backend.query("UPDATE lab_runner_runs SET status='INTERRUPTED',stop_reason='STALE_HEARTBEAT',ended_at=heartbeat_at,billed_minutes_est=? "
+                  "WHERE status='RUNNING' AND heartbeat_at<?", [worst_case, now - STALE_AFTER])
 
 
 def other_active_run(backend, run_id, now):
@@ -63,4 +76,4 @@ def finish(backend, run_id, now, started, stop_reason, stats, *, status="ENDED")
 def record_unstarted(backend, run_id, now, stop_reason, interval_s):
     """A run that could not start research (private package unavailable, budget self-limit, another run active) still leaves a visible, honest record."""
     backend.query("INSERT OR REPLACE INTO lab_runner_runs(run_id,started_at,heartbeat_at,ended_at,status,stop_reason,interval_s,duration_s,billed_minutes_est) "
-                  "VALUES (?,?,?,?,?,?,?,?,?)", [run_id, now, now, now, "ENDED", stop_reason, interval_s, 0, SETUP_MINUTES])
+                  "VALUES (?,?,?,?,?,?,?,?,?)", [run_id, now, now, now, "ENDED", stop_reason, interval_s, 0, billed_minutes(0)])

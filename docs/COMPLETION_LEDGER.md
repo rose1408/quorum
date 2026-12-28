@@ -938,9 +938,18 @@ Owner decision 2026-12-29 04:24 Manila (2026-12-28 20:24 UTC): private-repo sche
 |---|---|
 | Bounded drain invocation (time, jobs), clean exit, durable run record, fenced exactly-once resume | IMPLEMENTED and VERIFIED in isolation (`tests/test_drain_runner.py`, 11 tests) |
 | Concurrency guard, monthly self-limit (cap 1200 estimated minutes), no research when run history is unavailable | IMPLEMENTED and VERIFIED in isolation |
-| Stop reasons: governance unavailable, D1 budget, crash/interrupted, private package unavailable | IMPLEMENTED; private-unavailable record is best-effort on the exit-3 path (not covered by an end-to-end test here) |
+| Stop reasons: governance unavailable, D1 budget, crash/interrupted, private package unavailable | IMPLEMENTED and VERIFIED end to end through `main()` (exit 3, one PRIVATE_UNAVAILABLE record, nothing claimed) |
 | Dashboard classification (`runnerHealth`, 9 states plus legacy fallback; silent schedule never healthy) | IMPLEMENTED and VERIFIED (6 JS tests); real-data behaviour AWAITING OBSERVATION |
 | Private-repo workflow example (inert, pinned SHAs, least privilege, no artifacts/cache) | PREPARED; lint 11 tests in the private repo; NOT ACTIVE |
 | Actual account allowance, billed minutes, unattended reliability, GitHub schedule delay | UNVERIFIED / EXTERNAL; measured only by the separately authorized 7-day trial |
 | Activation, credentials, trial, deployment, migration | NOT DONE (owner-only); procedure in private `docs/DRAIN_RUNNER_ACTIVATION.md` |
 Existing market-data collection and Worker paper-observation schedules are unchanged. Frozen semantics, qp-3, the 19 classifications and the unapplied calendar SQL are unchanged.
+
+### Checkpoint 6 addendum: drain-runner verification gaps (2026-12-29)
+| Gap | Result |
+|---|---|
+| Private-package-unavailable, end to end | VERIFIED (`tests/test_drain_runner.py::Gaps`) |
+| Heartbeat and duplicate protection over a 40-minute run | VERIFIED with a simulated clock: heartbeat gaps stay under the 1200 s stale threshold and a duplicate invocation at every job boundary is refused (ALREADY_RUNNING). Limit: a single job cannot renew mid-execution, so the invariants STALE_AFTER 1200 > job limit 600 + heartbeat 300 and lease 900 > job limit 600 are asserted instead |
+| Stale-run recovery | VERIFIED: a killed run is reaped by the next run (INTERRUPTED/STALE_HEARTBEAT), its minutes counted at the worst case, its held job resumed once after lease expiry (attempts 2, one DONE) |
+| Monthly cap vs next invocation and overhead | FIXED and VERIFIED: the earlier cap checked only past usage and billed minutes ignored workflow overhead. Now billed = ceil((loop + 90 s overhead)/60), a run starts only if past estimate + its own worst case (47 min at LOOP_MINUTES 35) fits, and unfinished runs count at the worst case. Loop bound lowered 40 to 35 so loop + one job + overhead (46.5 min) fits the 50-minute hard timeout |
+| GitHub billing controls | PRESERVED as a separate MANDATORY activation gate (private `docs/DRAIN_RUNNER_ACTIVATION.md`, lint-enforced); the runner's cap is explicitly not a billing control |

@@ -911,8 +911,12 @@ class Runner:
         self.idle = IDLE_SLEEP if idle is None else max(MIN_IDLE, min(MAX_IDLE, int(idle)))
         self.load_baseline(self.clock())
         last_flush = self.clock()
+        last_prog = self.clock()
         while self.clock() < end:
             now = self.clock()
+            if on_progress and now - last_prog >= HEARTBEAT_EVERY:
+                last_prog = now
+                on_progress(stats)                 # renews the run record's heartbeat even while no job has finished
             if self._day(now) != self._day_loaded:
                 self.flush_usage(now)
                 self.load_baseline(now)
@@ -1059,7 +1063,13 @@ def drain_main(d1, owner, minutes, idle, *, clock=None, env=None):
         rr.record_unstarted(d1, run_id, now, "ALREADY_RUNNING", interval)
         print(json.dumps({"stop_reason": "ALREADY_RUNNING"}))
         return 0
-    if rr.month_minutes(d1, now) >= cap:
+    worst = rr.worst_case_minutes(int(minutes * 60))
+    try:
+        rr.reap_stale(d1, now, worst)
+    except Exception:
+        pass
+    # The cap must hold AFTER this invocation: refuse unless the worst case of THIS run still fits (loop deadline + one more job + overhead), counting unfinished runs at the worst case.
+    if rr.month_minutes(d1, now, unfinished_cost=worst) + worst > cap:
         rr.record_unstarted(d1, run_id, now, "MONTHLY_MINUTE_CAP", interval)       # self-limit BEFORE the account allowance is touched; recorded, visible, no spending
         print(json.dumps({"stop_reason": "MONTHLY_MINUTE_CAP"}))
         return 0
