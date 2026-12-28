@@ -61,7 +61,11 @@ class Acceptance(unittest.TestCase):
         self.assertIn("execution_assumptions", missing)
         # synthetic verified instrument evidence -> complete package
         self.assertTrue(self.d1.query("SELECT name FROM sqlite_master WHERE name='lab_instrument_evidence'"))
-        self.d1.query("INSERT INTO lab_instrument_evidence VALUES (?,?,?,?,?,?,?,?,?,?)", ["e1", "BTCUSD", "tick_size", '"0.01"', "VERIFIED", "synthetic acceptance test", None, "n", 1, "test"])
+        from quorum import step_index_spec as spec
+        st = self.d1.query("SELECT symbol,provider,root_id FROM lab_strategies WHERE artifact_id=?", [cid])[0]
+        self.d1.query("INSERT INTO lab_control(k,v,updated_at,updated_by) VALUES (?,?,1,'owner')", ["strategy_profile:" + st["root_id"], "acct-1"])
+        for f in spec.required_for(st["symbol"]):        # synthetic evidence recorded for THIS instrument, provider and account profile only
+            spec.record_verification(self.d1, f, "ok", "synthetic acceptance test", 1, recorded_by="test", provider=st["provider"], profile="acct-1", symbol=st["symbol"])
         pkg, missing = build_package(self.d1, cid)
         if True:
             if True:
