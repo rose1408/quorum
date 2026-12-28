@@ -459,7 +459,7 @@ class UploadAndOutbox(unittest.TestCase):
 
     def test_outbox_dedupe_cooldown_retry_dead_letter(self):
         from quorum import lab_outbox as ob
-        k = "VERIFIED_RESEARCH_DISCOVERY"
+        k = "CRITICAL_RESEARCH_BLOCKER"      # not execution-gated; the dedupe, cooldown, retry and dead-letter mechanics are identical for every kind
         self.assertEqual(ob.enqueue(self.d1, k, artifact_id="a", key="1", message="m", evidence_ref="e", now=100), "QUEUED")
         self.assertEqual(ob.enqueue(self.d1, k, artifact_id="a", key="1", message="m", evidence_ref="e", now=101), "DUPLICATE")
         self.assertEqual(ob.enqueue(self.d1, k, artifact_id="a", key="2", message="m", evidence_ref="e", now=102), "COOLDOWN")
@@ -532,7 +532,9 @@ class EndToEnd(unittest.TestCase):
         frozen = d1.query("SELECT frozen_at FROM pp_watch")[0]["frozen_at"]
         self.assertEqual(d1.query("SELECT COUNT(*) n FROM pp_trades WHERE entry_ts<=?", [frozen])[0]["n"], 0)
         self.assertEqual(d1.query("SELECT COUNT(*) n FROM lab_jobs WHERE status IN ('FAILED','DEAD')")[0]["n"], 0)
-        self.assertGreaterEqual(d1.query("SELECT COUNT(*) n FROM lab_outbox WHERE kind='VERIFIED_RESEARCH_DISCOVERY'")[0]["n"], 1)  # hourly ALERT_CHECK moved the discovery into the outbox
+        # Owner policy 2026-12-23: a research-gate pass without prospective evidence is recorded (rl_alerts, daily report) but never queued to the owner.
+        self.assertGreaterEqual(d1.query("SELECT COUNT(*) n FROM rl_alerts WHERE kind='VERIFIED_RESEARCH_DISCOVERY'")[0]["n"], 1)
+        self.assertEqual(d1.query("SELECT COUNT(*) n FROM lab_outbox WHERE kind='VERIFIED_RESEARCH_DISCOVERY'")[0]["n"], 0)
 
 
 from quorum.lab_runner import PAPER_STEP_SECONDS as PAPER_BUCKET  # noqa: E402
@@ -654,13 +656,16 @@ class ExecutionGateCannotBeBypassed(unittest.TestCase):
             spec.record_verification(d1, f, "ok", "unit-test source", clk.t, recorded_by="test")
         self.assertEqual(lab_outbox.enqueue(d1, "DEMO_REVIEW_ELIGIBLE", artifact_id="a1", key="k", message="m", evidence_ref="e", now=clk.t), "BLOCKED_EXECUTION_UNVERIFIED")
         spec.record_verification(d1, spec.REQUIRED_VERIFICATIONS[-1], "ok", "unit-test source", clk.t, recorded_by="test")
-        self.assertEqual(lab_outbox.enqueue(d1, "DEMO_REVIEW_ELIGIBLE", artifact_id="a1", key="k", message="m", evidence_ref="e", now=clk.t), "QUEUED")
+        # execution is verified now, but a demo-eligibility notice also needs a complete manual demo package (research and prospective evidence)
+        self.assertEqual(lab_outbox.enqueue(d1, "DEMO_REVIEW_ELIGIBLE", artifact_id="a1", key="k", message="m", evidence_ref="e", now=clk.t), "BLOCKED_PACKAGE_INCOMPLETE")
 
-    def test_other_markets_are_not_affected_by_the_step_index_gate(self):
+    def test_other_markets_are_blocked_until_their_own_execution_evidence_is_verified(self):
+        """Owner policy 2026-12-23: unverified execution assumptions never produce a discovery or demo notice, for any instrument."""
         from quorum import lab_outbox
         d1, clk, r = make()
         d1.query("INSERT INTO lab_strategies VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", ["x", "x", None, "s.pine", "pine", "h", "src", "BTCUSD", "BIQUOTE_AGGREGATE", 300, 1, "owner"])
-        self.assertEqual(lab_outbox.enqueue(d1, "DEMO_REVIEW_ELIGIBLE", artifact_id="x", key="k", message="m", evidence_ref="e", now=clk.t), "QUEUED")
+        self.assertEqual(lab_outbox.enqueue(d1, "DEMO_REVIEW_ELIGIBLE", artifact_id="x", key="k", message="m", evidence_ref="e", now=clk.t), "BLOCKED_EXECUTION_UNVERIFIED")
+        self.assertEqual(lab_outbox.enqueue(d1, "DEMO_REVIEW_ELIGIBLE", artifact_id="missing", key="k", message="m", evidence_ref="e", now=clk.t), "BLOCKED_EXECUTION_UNVERIFIED")   # unresolved artifact fails closed
 
 
 class DiscoveryCrashRecovery(unittest.TestCase):

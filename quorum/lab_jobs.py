@@ -27,6 +27,8 @@ SCHEMA = [
         created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, result_json TEXT, error TEXT,
         UNIQUE(kind, idem_key))""",
     "CREATE INDEX IF NOT EXISTS lab_jobs_status ON lab_jobs(status, lease_until)",
+    # Additive: lets the dashboard read the latest rounds per kind from the end of the index. Rollback: DROP INDEX lab_jobs_kind_updated;
+    "CREATE INDEX IF NOT EXISTS lab_jobs_kind_updated ON lab_jobs(kind, updated_at)",
     # A write batch inserts NULL here when its fence is stale; the NOT NULL violation rolls the whole batch back.
     "CREATE TABLE IF NOT EXISTS lab_fence_guard(token INTEGER NOT NULL)",
 ]

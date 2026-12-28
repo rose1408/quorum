@@ -49,6 +49,9 @@ def compose(row, cfg):
     body = (["*** TEST NOTIFICATION - NOT A STRATEGY DISCOVERY ***", ""] if test else []) + [str(p.get("message", "")), "",
             f"Evidence: {p.get('evidence_ref', 'n/a')}", f"Artifact: {p.get('artifact_id', 'n/a')}",
             "Orders: DISABLED. Independent Quorum research, advisory only. This is not a trading instruction."]
+    if row["kind"] == "DEMO_REVIEW_ELIGIBLE" and isinstance(p.get("package"), dict):
+        from .demo_package import render
+        body += ["", render(p["package"])]
     msg.set_content("\n".join(body))
     return msg
 

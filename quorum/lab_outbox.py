@@ -16,30 +16,44 @@ MAX_ATTEMPTS = 5
 
 
 GATED_KINDS = ("VERIFIED_RESEARCH_DISCOVERY", "DEMO_REVIEW_ELIGIBLE")
+# Owner policy (2026-12-23): the owner is notified of a strategy only when it genuinely qualifies for MANUAL DEMO EVALUATION, i.e. after
+# prospective evidence. A research-gate pass without prospective evidence (VERIFIED_RESEARCH_DISCOVERY) stays in rl_alerts and the daily report;
+# it is never queued to the owner. Blockers are system health, not discovery, and keep their own cooldown.
+OWNER_NOTIFICATION_KINDS = ("DEMO_REVIEW_ELIGIBLE", "CRITICAL_RESEARCH_BLOCKER")
+
+
+class AlertPathError(RuntimeError):
+    """The alert path itself failed (schema or read). Raised, never swallowed, so the job is visibly failed and retried."""
 
 
 def _execution_blocked(b, artifact_id):
     """Last line of defence: a discovery or demo-eligibility notice for an instrument whose execution specifications are not fully
-    VERIFIED is never queued, whatever the caller did. Fails closed when the artifact's market cannot be resolved for a cost-required one."""
+    VERIFIED is never queued, whatever the caller did. Fails closed when the artifact or its market cannot be resolved."""
     from .step_index_spec import execution_status
     try:
         rows = b.query("SELECT symbol FROM lab_strategies WHERE artifact_id=?", [artifact_id])
     except Exception:
-        return False
-    sym = rows[0]["symbol"] if rows else None
-    if sym == "STEP_INDEX":
-        return not execution_status(b, sym)["verified"]
-    return False
+        return True
+    if not rows:
+        return True
+    return not execution_status(b, rows[0]["symbol"])["verified"]
 
 
 def enqueue(b, kind, *, artifact_id, key="", message, evidence_ref, now):
-    """Returns 'QUEUED', 'DUPLICATE' or 'COOLDOWN'. Requires an evidence reference: no evidence, no notification."""
+    """Returns 'QUEUED', 'DUPLICATE', 'COOLDOWN', 'BLOCKED_EXECUTION_UNVERIFIED' or 'BLOCKED_PACKAGE_INCOMPLETE'. Requires an evidence reference:
+    no evidence, no notification. A demo-eligibility notice additionally needs a complete manual demo package."""
     if kind not in ALLOWED_KINDS:
         raise ValueError("unknown notification kind")
     if not evidence_ref and kind != "TEST_NOTIFICATION":
         raise ValueError("a notification must reference its evidence")
     if kind in GATED_KINDS and _execution_blocked(b, artifact_id):
         return "BLOCKED_EXECUTION_UNVERIFIED"
+    package = None
+    if kind == "DEMO_REVIEW_ELIGIBLE":
+        from .demo_package import build_package
+        package, missing = build_package(b, artifact_id)
+        if missing:
+            return "BLOCKED_PACKAGE_INCOMPLETE"
     dedupe = hashlib.sha256(f"{kind}|{artifact_id}|{key}".encode()).hexdigest()
     cool_key = f"{kind}|{artifact_id}"
     if b.query("SELECT 1 FROM lab_outbox WHERE dedupe_key=?", [dedupe]):
@@ -47,8 +61,10 @@ def enqueue(b, kind, *, artifact_id, key="", message, evidence_ref, now):
     cd = COOLDOWN[kind]
     if cd and b.query("SELECT 1 FROM lab_outbox WHERE cooldown_key=? AND created_at>?", [cool_key, now - cd]):
         return "COOLDOWN"
-    payload = json.dumps({"kind": kind, "artifact_id": artifact_id, "message": message, "evidence_ref": evidence_ref,
-                          "orders_enabled": False}, sort_keys=True)
+    body = {"kind": kind, "artifact_id": artifact_id, "message": message, "evidence_ref": evidence_ref, "orders_enabled": False}
+    if package is not None:
+        body["package"] = package
+    payload = json.dumps(body, sort_keys=True, default=str)
     b.query("INSERT OR IGNORE INTO lab_outbox(outbox_id,kind,dedupe_key,cooldown_key,evidence_ref,payload_json,next_attempt_at,created_at) VALUES (?,?,?,?,?,?,?,?)",
             [dedupe[:24], kind, dedupe, cool_key, evidence_ref or "test", payload, now, now])
     return "QUEUED"
@@ -80,14 +96,23 @@ def acknowledge(b, outbox_id, outcome, now, note=""):
 
 
 def collect_alerts(b, now, since=30 * 86400):
-    """Move new rl_alerts rows into the outbox (idempotent). Returns counts."""
+    """Move new rl_alerts rows into the outbox (idempotent). Alerts that policy keeps away from the owner are counted as RECORDED_ONLY.
+    Raises AlertPathError if the alert schema cannot be ensured or read: that failure must be visible, not silent."""
+    from .d1 import D1QuotaError
+    from .research_alerts import ensure_schema
     try:
+        ensure_schema(b)
         rows = b.query("SELECT id,kind,artifact_id,message FROM rl_alerts WHERE created>=?", [now - since])
-    except Exception:
-        return {"QUEUED": 0, "DUPLICATE": 0, "COOLDOWN": 0}
-    out = {"QUEUED": 0, "DUPLICATE": 0, "COOLDOWN": 0}
+    except D1QuotaError:
+        raise
+    except Exception as e:
+        raise AlertPathError(f"alert path unavailable ({type(e).__name__}): {str(e)[:150]}") from e
+    out = {"QUEUED": 0, "DUPLICATE": 0, "COOLDOWN": 0, "RECORDED_ONLY": 0}
     for r in rows:
+        if r["kind"] not in OWNER_NOTIFICATION_KINDS:
+            out["RECORDED_ONLY"] += 1
+            continue
         res = enqueue(b, r["kind"], artifact_id=r["artifact_id"] or "-", key=r["id"], message=r["message"],
                       evidence_ref=f"rl_alerts:{r['id']}", now=now)
-        out[res] += 1
+        out[res] = out.get(res, 0) + 1
     return out
