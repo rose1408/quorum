@@ -872,3 +872,17 @@ Baseline: public main 41d1584 (includes #101-#111); private branch prep/private-
 | Batch 13 history exposure, `advisory-evidence.sql` / D1 rows | EXTERNALLY BLOCKED (owner/legal decision) | docs/DATA_RIGHTS_NOTE.md | - |
 | Batch 8 semantic changes to frozen strategies | AWAITING OWNER APPROVAL | none activated | register |
 | Batches 3, 5, 6, 7(Lab E2E), 11, 12 (health, failure injection), 14, 15, 17 operating guide refresh | MISSING for this execution | see continuation checkpoint in the report | - |
+
+## 2026-12-28 checkpoint 2 (branch batch7/eligibility-withdrawal, tested commit 92b4348)
+| Item | Status | Evidence |
+|---|---|---|
+| Full Python suite | 908 tests OK (1 skipped) | run on 92b4348 |
+| Full JavaScript suite | 420/420 | `node --test cloud/*.test.mjs cloud/collector/*.test.mjs` on 92b4348 |
+| Semantic fingerprint `sfp-1` wired into the research lineage | Done | tests/test_duplicate_hypotheses.py (20) |
+| Stale concurrent write reopening a closed paper trade | Defect found and fixed | interleaved test failed first, passes after |
+| Withdrawn eligibility counted as demo-eligible on the dashboard | Defect found and fixed | cloud/lab.test.mjs |
+| Lab lifecycle acceptance (immutability, mutations, comparison, withdrawal, retirement, interrupted recovery) | Done | tests/test_lab_lifecycle.py |
+| Private runtime execution / removal continuity / isolation | Done | tests/test_private_runtime.py (14) |
+| Gold, US30 gap deterioration | Cause established; evidence rows NOT applied (owner decision) | docs/GOLD_QUALIFICATION_DETERIORATION.md |
+| GitHub Free environments | Verified: public repos only | private repo PRIVATE_RUNNER_INTEGRATION.md |
+| Not done yet | Release rebuild on final main, workerd validation, rollback rehearsal, leak scan, cross-engine registry, vta in removal tooling, 19-row provenance classification | all wait for merges or owner decisions |
