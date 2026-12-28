@@ -6,13 +6,13 @@
 
 export const VTA_TESTS = Object.freeze({
   vta_asia_breakout:{label:"Asia breakout",tf:900,targetR:1.5,stopCapPrice:9,flatHourUtc:16,
-    backtest:"Exness XAUUSDm M15 2023-2026, H1 EMA 50/200 trend filter, stop limit $9 at 0.01 lot: +19.4R over 333 trades (PF 1.10, max drawdown 21R; 2023-24 +1.6R, 2025-26 +17.8R); ~1-2 a week"},
+    backtest:"Study figures are not published here: they were derived from restricted provider data. Judge this test by its live paper record only."},
   vta_momentum_stall:{label:"Momentum stall",tf:300,targetR:3,maxBars:96,
-    backtest:"Exness XAUUSDm M5 2023-2026, H1 filter, 3R, close after 8 h: +42.7R over 139 trades (PF 1.46, max drawdown 9.8R; 2023-24 +21.7R, 2025-26 +20.9R); ~0.7 a week"},
+    backtest:"Study figures are not published here: they were derived from restricted provider data. Judge this test by its live paper record only."},
   vta_hypershot:{label:"HYP3RSHOT",tf:300,targetR:3,maxBars:48,
-    backtest:"Exness XAUUSDm M5 2023-2026, EMA 5x20 + EMA 200 + H1 filter + key level + break of structure, 3R, close after 4 h: +28.4R over 345 trades (PF 1.13, max drawdown 22R); ~1.7 a week; borderline"},
+    backtest:"Study figures are not published here: they were derived from restricted provider data. Judge this test by its live paper record only."},
   vta_fvg_choch:{label:"H1 FVG + M5 CHoCH engulfing",tf:300,targetR:2,maxBars:96,lossStop:false,
-    backtest:"Owner's manual SMC method (docs/CANDLESTICK_SMC_PLAYBOOK.md). Tested locally on the owner's gold data 2024-2026: profitable in each year on one feed, but not proven (a random-direction placebo did nearly as well, a second gold feed was flat). About 2 a week. Judge it on live trades only."},
+    backtest:"Study figures are not published here: they were derived from restricted provider data. Judge this test by its live paper record only."},
 });
 export const VTA_COST = 0.25;          // gold round-trip cost in price units (the study's spread floor); shorts trigger on bid + cost
 export const VTA_RISK_CAP_USD = 9;     // 1.5% of $600: what the owner's account can take at 0.01 lot

@@ -545,7 +545,7 @@ function appMain(){
     root.append(card("About these tests",el("div",null,
       note("Paper tests from your MTF Scalper research: four gold (XAUUSD) tests and two US30 tests, run online by Quorum on its own candles. Gold: entry at the signal candle's close, stop checked before target, $0.25 cost per trade, 0.01 lot ($1 per $1 move). No orders are ever placed.","muted"),
       note("Live only: a trade is opened only when its signal candle has just closed (within 15 minutes for M5, 20 for M15). Signals found later, after an outage or a late feed, are never filled in afterwards.","muted"),
-      note("Judge each test only after 15 to 30 closed trades, and compare it with its backtest line. Do not change the rules while a test is running.","muted")),"span2","live"));
+      note("Judge each test only after 15 to 30 closed trades, and treat that as a minimum, not proof. Do not change the rules while a test is running.","muted")),"span2","live"));
     const warns=(x)=>{const w=[];if(x.integrity)w.push(note("Integrity warning: "+clean(x.integrity.kind||"UNKNOWN")+". This test's evidence is unreliable and is excluded from any promotion. The recorded trades are not rewritten.","warn"));
       if(x.evaluationError)w.push(note("Evaluation problem: "+clean(x.evaluationError.kind||"EVALUATION_FAILED")+" (it retries automatically; shown until the next success).","warn"));
       if(x.openCount>1)w.push(note(x.openCount+" paper trades are open for this test; the newest is shown.","muted"));return w;};

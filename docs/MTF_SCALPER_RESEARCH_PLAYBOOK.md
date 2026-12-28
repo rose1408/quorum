@@ -2,15 +2,15 @@
 
 Source: every lesson of the Vanguard / Top Gun Trading Academy classroom (Beginner 22, Intermediate 12, Advanced 18,
 Masterclass 24), read from slides, storyboard frames and caption tracks (Dec 2026), and tested in the owner's MTF Scalper
-research on Exness XAUUSDm 2023-2026 (0.01 lot, cost at least 0.25 USD per ounce, shorts filled on the ask).
+research on owner-local XAUUSDm data (0.01 lot, cost at least 0.25 USD per ounce, shorts filled on the ask).
 Advisory research and paper trading only. Times are UTC unless marked PH (Manila, UTC+8).
 
 ## What is running as paper tests
-| Test | Rule | 2023-2026 result |
+| Test | Rule | Study result |
 |---|---|---|
-| Asia breakout, $9 stop limit (M15) | First close outside the 00-07 UTC range, 07-11 UTC, H1 EMA 50/200 direction, stop at range middle capped at $9, 1.5R, flat 16:00 | +19.4R / 333, PF 1.10, DD 21R (2023-24 +1.6R) |
-| Momentum stall (M5) | 3 strong candles, 1-3 small, reversal close beyond them, against the leg, H1 trend, 3R, 8 h | +42.7R / 139, PF 1.46, DD 9.8R |
-| HYP3RSHOT (M5) | EMA 5x20 cross with EMA 200, H1 trend, key level, break of last 5 candles, 3R, 4 h | +28.4R / 345, PF 1.13, DD 22R (borderline) |
+| Asia breakout, $9 stop limit (M15) | First close outside the 00-07 UTC range, 07-11 UTC, H1 EMA 50/200 direction, stop at range middle capped at $9, 1.5R, flat 16:00 | not published (restricted data) |
+| Momentum stall (M5) | 3 strong candles, 1-3 small, reversal close beyond them, against the leg, H1 trend, 3R, 8 h | not published (restricted data) |
+| HYP3RSHOT (M5) | EMA 5x20 cross with EMA 200, H1 trend, key level, break of last 5 candles, 3R, 4 h | not published (restricted data) |
 | H1 FVG + M5 CHoCH engulfing (M5) | H1 FVG pullback, M5 engulfing that breaks the last 6-candle swing, stop beyond pullback and zone, 2R, 8 h | not proven locally; live since 2026-12-28 |
 
 Code: `cloud/vta.mjs`, `cloud/vta-runner.mjs`. Judge them only after 15-30 closed paper trades each.
@@ -58,20 +58,19 @@ Many live sessions are spoken in Tagalog; their automatic English captions are s
 read from slides and storyboard frames. Rules taught only verbally in Tagalog may be missing.
 
 ## US30 overnight hold (paper test since 2026-12-23)
-Rule: long at the 16:00 New York close, flat at the next weekday's 09:30 New York open; no stop; 3-point cost. Backtest (Exness US30m
-2024-2026): +7,783 points over 760 nights, 2024 +2,038 / 2025 -1,061 / 2026 +6,806. Judge only after 30+ nights; one losing year means
-the edge may be the 2024-2026 bull market rather than a time-of-day effect.
+Rule: long at the 16:00 New York close, flat at the next weekday's 09:30 New York open; no stop; 3-point cost. Study figures are not published here (derived from restricted provider data). Judge only after 30+ nights; a single losing period would mean
+the edge may be market drift (bull-market bias) rather than a time-of-day effect.
 
 ## US30 stretch fade (paper test since 2026-12-23)
-- Source: owner-supplied research on overreaction reversals; tested on the owner's Exness US30m data 2024-2026.
+- Source: owner-supplied research on overreaction reversals; tested by the owner on local data (not reproduced here).
 - Rule: if a daily close is 2 standard deviations above its 20-day average, sell; 2 below, buy; exit at the next daily close. No stop, 3-point cost.
-- Study: +5,558 points over 139 trades, 51% winners, every year positive; all 15 lookback/threshold variations profitable, each weak alone (t about 0.8-2). The research paper's own definition (abnormal one-day return) did not hold up.
+- Study figures are not published here (derived from restricted provider data). The research paper's own definition (abnormal one-day return) did not hold up in the owner's check.
 - Judge it after about 30 live trades (2-4 signals a month, so several months).
 
 ## H1 FVG pullback -> M5 CHoCH + engulfing (owner's manual method, tested locally 2026-12-28)
 Rule: H1 FVG left by a strong candle; an M5 wick returns into it within 48 h; inside the zone, within 24 M5 bars, an M5 close
 beyond the last 6-bar swing (CHoCH) on an engulfing candle; stop beyond the pullback extreme, 1:2, one trade per FVG, 8 h exit.
-Local result (figures kept off this repo): profitable on the Exness gold feed in each year and across most CHoCH/window
+Local result (figures kept off this repo): profitable on the owner's primary gold feed in each year and across most CHoCH/window
 settings, but a random-direction placebo at the same moments did nearly as well, a second gold feed was flat and US30 lost.
 Trend filter and OB confluence made it smaller; engulfing without the CHoCH lost.
 Verdict: most promising SMC entry so far, not proven. Running as a live-only paper test since 2026-12-28 (`vta_fvg_choch`).
