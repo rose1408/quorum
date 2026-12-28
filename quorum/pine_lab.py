@@ -326,7 +326,7 @@ def _score(m):
     return m["net"] if m["trades"] >= MIN_TRADES and m["profit_factor"] >= MIN_PROFIT_FACTOR else -math.inf
 
 
-def _register_lineage(ledger, base, source, symbol, provider, tf, ident, now):
+def _register_lineage(ledger, base, source, symbol, provider, tf, ident, now, new_root=None):
     """Exact identity always; normalized identity when the script is within the supported subset. Never raises for an unsupported construct."""
     import hashlib
     from .identity import FP_VERSION, semantic_fingerprint
@@ -334,7 +334,7 @@ def _register_lineage(ledger, base, source, symbol, provider, tf, ident, now):
         fp = semantic_fingerprint(source, symbol, provider, tf, ident)
     except Exception:                      # unsupported or unparsable: exact identity only, nothing is claimed about equivalence
         fp = None
-    rec = ledger.register_identity(base.artifact_id, source_sha256=hashlib.sha256(source.encode()).hexdigest(), semantic_fp=fp, now=now, fp_version=FP_VERSION)
+    rec = ledger.register_identity(base.artifact_id, source_sha256=hashlib.sha256(source.encode()).hexdigest(), semantic_fp=fp, now=now, fp_version=FP_VERSION, new_root=new_root)
     out = {"lineage_root": rec["lineage_root"], "relation": rec["relation"], "linked_to": rec["linked_to"], "fp_version": rec["fp_version"]}
     if rec["relation"] == "SEMANTIC_MATCH" and rec["linked_to"] != base.artifact_id:
         out["note"] = "normalized structural match with an existing hypothesis; not proof of behavioural equivalence. Lineage, rejection history and holdout use are shared."
@@ -393,7 +393,7 @@ def research_round(ledger, store, *, source, candles, tf, symbol, provider, now,
                       reason="this exact candidate already went through the pipeline; its holdout is spent and its verdict stands")
         return report
     ledger.open(cid, root_id=ledger._root(base.artifact_id), now=now)
-    child_lineage = _register_lineage(ledger, child, text, symbol, provider, tf, ident, now)
+    child_lineage = _register_lineage(ledger, child, text, symbol, provider, tf, ident, now, new_root=ledger._root(base.artifact_id))
     if child_lineage["relation"] == "SEMANTIC_MATCH":
         report["candidate_lineage"] = child_lineage
     reparsed = parse(text)

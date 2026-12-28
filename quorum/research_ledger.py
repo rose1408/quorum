@@ -99,7 +99,7 @@ class ResearchLedger:
         self.db.execute("INSERT INTO rl_states(artifact_id,root_id,state,at,evidence) VALUES (?,?,?,?,?)",
                         (artifact_id, root_id or artifact_id, "DRAFT", now, "{}"))
 
-    def register_identity(self, artifact_id, *, source_sha256, semantic_fp, now, engine="lab", fp_version="sfp-1"):
+    def register_identity(self, artifact_id, *, source_sha256, semantic_fp, now, engine="lab", fp_version="sfp-1", new_root=None):
         """Record exact and normalized identity once per artifact and return its lineage. A normalized match (same fingerprint version) links the new artifact to the
         EARLIEST lineage so rejection history, holdout use and trial counts are shared. A match is evidence of structural similarity only: relation SEMANTIC_MATCH
         means 'flagged, not proven equivalent'; nothing is rejected, merged or deleted. The link is decided inside one INSERT...SELECT, so concurrent registrations
@@ -109,7 +109,7 @@ class ResearchLedger:
             "SELECT ?,?,?,?,?, COALESCE((SELECT lineage_root FROM rl_identity WHERE fp_version=? AND semantic_fp=? AND ? IS NOT NULL ORDER BY seq LIMIT 1), ?), "
             "CASE WHEN ? IS NULL THEN 'EXACT_ONLY' WHEN EXISTS(SELECT 1 FROM rl_identity WHERE fp_version=? AND semantic_fp=?) THEN 'SEMANTIC_MATCH' ELSE 'NEW' END, "
             "(SELECT artifact_id FROM rl_identity WHERE fp_version=? AND semantic_fp=? AND ? IS NOT NULL ORDER BY seq LIMIT 1), ?",
-            (artifact_id, engine, fp_version, semantic_fp, source_sha256, fp_version, semantic_fp, semantic_fp, artifact_id,
+            (artifact_id, engine, fp_version, semantic_fp, source_sha256, fp_version, semantic_fp, semantic_fp, new_root or artifact_id,
              semantic_fp, fp_version, semantic_fp, fp_version, semantic_fp, semantic_fp, now))
         return self.identity(artifact_id)
 
