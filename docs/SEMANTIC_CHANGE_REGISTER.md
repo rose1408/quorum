@@ -29,3 +29,9 @@ pinned by `cloud/paper-integrity.test.mjs` and the existing `vta*.test.mjs`, `fv
 ## C. Items not investigated to a conclusion
 Per section 3A.7: items marked "Code review" above are recorded, not corrected. Missing evidence: authorised identical comparison datasets,
 the owner's Pine v6 FVG script (not available to me), TradingView parity artifacts.
+
+## D. Governance additions (not trading-semantic changes)
+The shared registry (`rl_identity`, `rl_reservations`, `rl_exp_claims`) changes research access control only: no strategy rule, parameter, signal or
+trade changes. Behavioural differences that are intended: a hypothesis already investigated on the same dataset returns `HYPOTHESIS_ALREADY_INVESTIGATED`
+instead of re-running; Discovery's holdout-look count can only grow; promotion and holdout access fail closed when the registry cannot be read. VTA
+exploratory tests always report `qualifiesForPromotion:false` (display flag only; they were never promotable).
