@@ -1790,7 +1790,7 @@ async function appData(db,now,budget=null){
     q("SELECT kind,attempts,updated_at,error,params_json FROM lab_jobs WHERE status='DEAD' ORDER BY updated_at DESC LIMIT 10")]);
   if(streams)await Promise.all(streams.filter(s=>/CTRADER/.test(s.provider)).map(async s=>{s.stored=await boundedCount(db,s,now);}));
   const nextMidnight=(Math.floor(now/86400)+1)*86400;
-  let governance;try{await db.prepare("SELECT 1 FROM rl_identity LIMIT 1").first();governance={mode:"ENFORCING"};}catch(e){governance={mode:/no such table|does not exist/i.test(String(e&&e.message||e))?"NOT_INITIALISED":"UNAVAILABLE"};}
+  let governance;try{await db.prepare("SELECT 1 FROM rl_identity LIMIT 1").bind().first();governance={mode:"ENFORCING"};}catch(e){governance={mode:/no such table|does not exist/i.test(String(e&&e.message||e))?"NOT_INITIALISED":"UNAVAILABLE"};}
   return {asOf:now,orders:"DISABLED",governance,streams,gateway,jobs,rounds:rounds?rounds.map(compactRound):null,events,
     workers:workers?workers.map(w=>({id:w.worker_id,status:w.status,age:now-w.heartbeat_at})):null,
     deadJobs:dead?dead.map(j=>{let p={};try{p=JSON.parse(j.params_json||"{}");}catch{}return {kind:j.kind,attempts:j.attempts,at:j.updated_at,symbol:p.symbol||null,provider:p.provider||null,tf:p.tf||null,error:String(j.error||"").slice(0,200),note:deadNote(j.error)[0],action:deadNote(j.error)[1]};}):null,
@@ -2193,7 +2193,7 @@ function appMain(){
       "Upload the original TradingView strategy source (Pine). Quorum validates it and stores an unchanged copy.",
       "Quorum checks the data it needs is qualified and that the instrument details (such as tick size) are known.",
       "It backtests on training data only, then stress-tests nearby settings and costs.",
-      "Only survivors get one fresh holdout test and then forward paper testing. Both metadata scenarios stay training-only and unverified until the broker is verified.",
+      "Only survivors get one fresh holdout test (it must also pass the multiple-testing policy qp-3, which counts every holdout look on that market across all engines) and then forward paper testing. Both metadata scenarios stay training-only and unverified until the broker is verified.",
       "Nothing here changes your original strategy or places an order."].map(t=>el("li",{text:t})))));
     const blockers=((S.sum&&S.sum.rounds)||[]).filter(r=>r.status==="INSTRUMENT_METADATA_REQUIRED");
     root.append(card("Required metadata and blockers",blockers.length?el("ul",{class:"plain"},blockers.slice(0,3).map(b=>el("li",null,badge("Blocked","amber")," ",reasonText(b.status)+" ("+when(b.at)+")"))):note("No strategy is currently blocked on missing metadata.")));
@@ -2204,7 +2204,7 @@ function appMain(){
     root.append(card("Upload a strategy",el("div",{class:"form"},el("label",null,"File name",fn),el("label",null,"Instrument",sym),el("label",null,"Timeframe",tf),el("label",null,"Pine source",src),up,msg)));
     // library
     const lib=L.strategies||[];
-    root.append(card("Strategy library",lib.length?table(["Strategy","Market","Stage","Original SHA-256","Uploaded","Actions"],lib.map(s=>{const st=STAGES[s.state]||[clean(s.state),"grey"];return [s.filename,clean(s.symbol),badge(st[0],st[1]),el("code",{text:s.source_sha256.slice(0,12)}),when(s.uploaded_at),el("span",{class:"actions"},el("button",{class:"link",text:"History",onclick:()=>showStrategy(s.artifact_id)}),el("a",{class:"link",href:"/api/lab/export?id="+s.artifact_id,download:"",text:"Export for cTrader/TradingView"}))];})):note("No strategies uploaded yet."),"strategies"));
+    root.append(card("Strategy library",lib.length?table(["Strategy","Market","Stage","Lineage","Original SHA-256","Uploaded","Actions"],lib.map(s=>{const st=STAGES[s.state]||[clean(s.state),"grey"];const ln=s.lineage;return [s.filename,clean(s.symbol),badge(st[0],st[1]),ln?(ln.relation==="SEMANTIC_MATCH"?badge("Shared lineage","amber"):badge("Own lineage","grey")):badge("Not registered","grey"),el("code",{text:s.source_sha256.slice(0,12)}),when(s.uploaded_at),el("span",{class:"actions"},el("button",{class:"link",text:"History",onclick:()=>showStrategy(s.artifact_id)}),el("a",{class:"link",href:"/api/lab/export?id="+s.artifact_id,download:"",text:"Export for cTrader/TradingView"}))];})):note("No strategies uploaded yet."),"strategies"));
     root.append(el("div",{id:"strategy-detail"}));
     // uploads
     root.append(card("Uploads and validation",(L.uploads||[]).length?table(["File","Market","Status","Reason","When"],L.uploads.map(u=>[u.filename,clean(u.symbol),badge(clean(u.status),/ACCEPT|VALID/.test(u.status)?"green":"amber"),u.reason?reasonText(u.reason):"—",when(u.uploaded_at)])):note("No uploads yet.")));

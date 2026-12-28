@@ -19,3 +19,12 @@ Everything here is read-only observation behind your own Cloudflare Access login
 
 ## Owner-only decisions still open
 Calendar-evidence rows (needs provider closure/reopen times), the Step Index cost verification, the advisory-evidence provenance rows, private-runner deploy key, public proprietary removal, production deployment.
+
+## Additions 2026-12-28 (authenticated owner checks, after the migration is approved and applied)
+- [ ] Overview: no "Research governance is not initialised/unavailable" banner. Before the migration this banner is expected and promotion is refused.
+- [ ] Strategy Lab, "How the Strategy Lab works": step 4 names the multiple-testing policy qp-3.
+- [ ] Strategy Lab library: a Lineage column shows Own lineage / Shared lineage / Not registered; a duplicate upload shows Shared lineage (similarity, not proof of equivalence).
+- [ ] Strategy Lab: a REVIEW_ELIGIBLE candidate that is later suspended shows "Eligibility withdrawn" (red), never "Eligible".
+- [ ] MTF Scalper tab: every test shows "Exploratory paper test"; an integrity warning or evaluation problem appears beside the statistics and the numbers are not rewritten.
+- [ ] Reports: only the daily report is queued; no demo-eligibility message exists unless a candidate is genuinely REVIEW_ELIGIBLE with a COMPLETE package.
+- [ ] System: governance status, provider limits, notification status and worker heartbeats agree with the Cloudflare dashboard.

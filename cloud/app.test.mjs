@@ -90,3 +90,11 @@ test("page adds assessment state, scroll handling and stacked mobile tables",asy
   const {APP_PAGE}=await import("./app.mjs");
   for(const n of ["Assessment pending","Last assessed","window.scrollTo(0,0)","cardwrap","data-label","Historical failures (kept as evidence)"])assert.ok(APP_PAGE.includes(n),n);
 });
+
+test("governance availability is reported by the summary: not initialised without the tables, enforcing with them",async()=>{
+  const raw=world();const a=await appData(d1(raw),1000);
+  assert.equal(a.governance.mode,"NOT_INITIALISED");
+  raw.exec("CREATE TABLE rl_identity(seq INTEGER PRIMARY KEY,artifact_id TEXT)");
+  assert.equal((await appData(d1(raw),1000)).governance.mode,"ENFORCING");
+  assert.match(APP_PAGE,/governance migration/);assert.match(APP_PAGE,/multiple-testing policy qp-3/);assert.match(APP_PAGE,/Shared lineage/);
+});
