@@ -67,15 +67,11 @@ the edge may be the 2024-2026 bull market rather than a time-of-day effect.
 - Study: +5,558 points over 139 trades, 51% winners, every year positive; all 15 lookback/threshold variations profitable, each weak alone (t about 0.8-2). The research paper's own definition (abnormal one-day return) did not hold up.
 - Judge it after about 30 live trades (2-4 signals a month, so several months).
 
-## H1 FVG pullback -> M5 CHoCH + engulfing (owner's manual method, tested 2026-12-28)
+## H1 FVG pullback -> M5 CHoCH + engulfing (owner's manual method, tested locally 2026-12-28)
 Rule: H1 FVG left by a strong candle; an M5 wick returns into it within 48 h; inside the zone, within 24 M5 bars, an M5 close
 beyond the last 6-bar swing (CHoCH) on an engulfing candle; stop beyond the pullback extreme, 1:2, one trade per FVG, 8 h exit.
-Script: owner's local research (`pics/fvg_h1_m5.py`, `pics/fvg_robust.py`); data not stored here.
-- Exness XAUUSDm M5 2024-2026: +49R / 289 trades, PF 1.35, positive every year; most CHoCH/window variants +42 to +58R.
-- But the same entry moments with a **random direction** averaged +21R (best +59R of 30), so the direction rule adds only
-  about +28R and does not beat chance clearly.
-- Second gold feed (low-spread XAUUSD): about 0R at the same settings (-17R to +19R across variants). US30: -16R (1:2), -35R (1:3).
-- Adding the H1 EMA 50/200 trend filter or order-block confluence made it smaller, not better. Engulfing without the CHoCH lost.
-Verdict: the CHoCH + engulfing confirmation is the most promising SMC entry tested so far on gold, but not proven: one feed only,
-weak against the placebo. A live-only paper test is the honest next step if the owner wants it. Candlestick and SMC reference:
-`CANDLESTICK_SMC_PLAYBOOK.md`.
+Local result (figures kept off this repo): profitable on the Exness gold feed in each year and across most CHoCH/window
+settings, but a random-direction placebo at the same moments did nearly as well, a second gold feed was flat and US30 lost.
+Trend filter and OB confluence made it smaller; engulfing without the CHoCH lost.
+Verdict: most promising SMC entry so far, not proven. A live-only paper test is the honest next step if the owner wants it.
+Reference: `CANDLESTICK_SMC_PLAYBOOK.md`.

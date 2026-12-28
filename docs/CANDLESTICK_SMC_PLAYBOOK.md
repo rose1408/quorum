@@ -3,8 +3,8 @@
 Owner request (2026-12-28): Quorum should know every candlestick pattern and the Smart Money Concepts (SMC) toolkit used by
 manual traders (FVG, CHoCH, BOS, order blocks, liquidity), to help with manual setups. Sources: about 60 owner-supplied
 infographics (Fintrade with Deb, Trading India; many labelled "AI content"), the VTA classroom (see
-`MTF_SCALPER_RESEARCH_PLAYBOOK.md`) and backtests on the owner's local Exness data (2024-2026, 0.01 lot, cost at least
-0.25 USD per ounce on gold and 3 points on US30). Advisory research only: nothing here places orders.
+`MTF_SCALPER_RESEARCH_PLAYBOOK.md`) and backtests run locally on the owner's own data (2024-2026, with spread costs). Broker data and derived figures stay
+local and are not stored in this repository. Advisory research only: nothing here places orders.
 
 **How to use this file.** Patterns and SMC terms describe *where* and *why* a trade might be taken. On their own they do not
 predict direction (see "What the data says"). Use them as a checklist on top of a bias and a level, and judge any rule only by
@@ -99,15 +99,14 @@ risk 1-2% per trade, always place the stop beyond the pattern or zone.
 4. Extra confluence: the FVG sits next to an order block, or the pullback swept a nearby low (high).
 5. Stop beyond the lowest (highest) point of the pullback; target 1:2 or the last H1 swing.
 
-## 6. What the data says (owner's local data, 2024-2026, with costs)
-- **Candlestick "accuracy" claims are not supported.** Across 24 patterns on gold M15/H1 and US30 M15, price moved the claimed
-  way 44-58% of the time over the next 3 and 10 candles, against 51-54% for any random candle. Three-line strike (claimed 84%)
-  48-52%, three black crows (claimed 78%) 43-48%, evening star (claimed 72%) 40-50%.
-- **Rules that lost after costs:** candle patterns at 50-bar support/resistance, ICT 9/15 EMA sweep setup, sweep + order block
-  (1:2 and 1:4), 9/21 EMA cross retest, double top/bottom, CRT on 1h/4h/daily candles, 200 EMA pullback (M15 negative, H1 flat),
-  ICT Power of 3, inducement sweep + structure shift, S/R + candle + EMA cross checklist.
-- **H1 FVG -> M5 CHoCH + engulfing (owner's checklist above):** the best SMC entry tested on gold so far (Exness XAUUSDm +49R over
-  289 trades at 1:2, positive each year), but weak against a random-direction placebo, flat on a second gold feed and negative
-  on US30. Details in `MTF_SCALPER_RESEARCH_PLAYBOOK.md`, section "H1 FVG pullback". The CHoCH matters: engulfing alone lost.
+## 6. What the local tests showed (owner's own data; figures kept locally, not in this repo)
+- **Candlestick "accuracy" claims are not supported.** For 24 patterns on gold M15/H1 and US30 M15, price moved the claimed way
+  about as often as after any random candle (close to a coin flip), far below the 70-84% the infographics claim.
+- **Rules that lost after costs:** candle patterns at support/resistance, ICT 9/15 EMA sweep setup, sweep + order block,
+  9/21 EMA cross retest, double top/bottom, CRT on 1h/4h/daily candles, 200 EMA pullback, ICT Power of 3, inducement sweep +
+  structure shift, S/R + candle + EMA cross checklist.
+- **H1 FVG -> M5 CHoCH + engulfing (owner's checklist above):** the most promising SMC entry tested on gold so far (profitable
+  on the Exness gold feed in each year), but not proven: a random-direction placebo did nearly as well, a second gold feed was
+  flat and US30 lost. The CHoCH matters: engulfing alone lost. Trend filter and OB confluence did not improve it.
 - **What did survive:** rules that add a trend filter, a time window and a fixed exit (VTA momentum stall, HYP3RSHOT, Asia
   breakout with the H1 EMA 50/200 filter), now running as live-only paper tests.
