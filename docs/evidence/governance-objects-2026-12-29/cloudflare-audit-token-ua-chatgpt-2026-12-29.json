@@ -1,0 +1,7 @@
+{"source":"Cloudflare Audit Logs V2, second query by ChatGPT, reported to Claude by the owner 2026-12-29 15:28 Manila. Claude has not seen the raw events.",
+ "window_utc":"2026-12-29T05:37:15Z to 2026-12-29T05:37:40Z","events":67,
+ "api_token_identifier":"83a6db0f1309217ad5a2e8fd540efe4e (identifier only; not a credential; token name not reported)",
+ "user_agent":"Python-urllib/3.12 on every request using that token in the window",
+ "changed_db_true_events":8,"changed_db_true_changes_each":1,"first_changed_db_event_utc":"2026-12-29T05:37:33.259Z",
+ "sql_text_visible":false,
+ "open_question":"Whether events carrying DDL set changed_db=true and how many events in the window had changed_db=true with changes=0; the 05:37:15-05:37:33 events are reported as not changing the database."}
