@@ -1,11 +1,13 @@
-// Quorum final-1 production upload with INHERITED configuration. Two separate, individually confirmed steps: --apply uploads a version (NOT live), --deploy <versionId> makes it live.
-// usage: node deploy-inherit.mjs <accountId> <scriptName> <bundle> <before-settings.json> [--apply | --deploy <versionId>]       (no flag = dry run, nothing is sent except reads)
-// Needs CF_API_TOKEN in the environment (type it into your own window only; it is never printed, written or sent anywhere except api.cloudflare.com).
-// DEPLOY_TEST=1 is for the throwaway Worker quorum-deploy-test only (no bundle-hash or production-shape checks).
-import {readFileSync} from "node:fs";import {createHash} from "node:crypto";import {createInterface} from "node:readline/promises";
+// Quorum final-1 production upload with INHERITED configuration. Two separate, individually confirmed steps:
+//   --apply            uploads a version that is NOT live and writes upload-evidence-<name>.json (version id, bundle hash, version number, script etag, the active version at that moment)
+//   --deploy <id>      makes exactly that uploaded version live, only if everything still matches the evidence; then verifies the active version and 100% traffic
+// usage: node deploy-inherit.mjs <accountId> <scriptName> <bundle> <before-settings.json> [--apply | --deploy <versionId>]       (no flag = dry run: reads only)
+// Needs CF_API_TOKEN in the environment (type it into your own window only; never printed, written or sent anywhere except the official Cloudflare API).
+// DEPLOY_TEST=1 is for the throwaway Worker quorum-deploy-test only. Requests always go to the official HTTPS API; only a LOCAL mock (QUORUM_TEST_API_BASE=http://127.0.0.1:<port>) may override it, never for quorum-ai.
+import {readFileSync,writeFileSync,existsSync} from "node:fs";import {createHash} from "node:crypto";import {createInterface} from "node:readline/promises";
 const [acct,name,bundle,beforeFile,mode,vid]=process.argv.slice(2);
 const TEST=process.env.DEPLOY_TEST==="1",EXPECT="96996b3955c3eb4449643cd125ad46657953e397f81c5689189b42dc4482e987",TOKEN=process.env.CF_API_TOKEN;
-const OFFICIAL="https://api.cloudflare.com/client/v4",TESTBASE=process.env.QUORUM_TEST_API_BASE;   // production requests ALWAYS use the official HTTPS API; only a local mock may override it
+const OFFICIAL="https://api.cloudflare.com/client/v4",TESTBASE=process.env.QUORUM_TEST_API_BASE;
 const BASE=TESTBASE||OFFICIAL;
 const PROD_SHAPE={plain_text:7,secret_text:3,d1:1};      // 11 production bindings as inspected on 2026-12-29; edit ONLY if a fresh snapshot proves a legitimate change
 const die=m=>{console.error("STOP: "+m);process.exit(1);};
@@ -23,43 +25,63 @@ const code=readFileSync(bundle);const h=createHash("sha256").update(code).digest
 if(!TEST&&h!==EXPECT)die("bundle SHA-256 is "+h+", expected "+EXPECT);
 const call=async(m,p,b,extra={})=>{const r=await fetch(BASE+p,{method:m,headers:{Authorization:"Bearer "+TOKEN,...extra},body:b,signal:AbortSignal.timeout(90000)});const j=await r.json().catch(()=>({}));if(!r.ok||j.success===false)die(m+" "+p.replace(/\?.*/,"")+" -> HTTP "+r.status+" "+JSON.stringify((j.errors||[]).map(e=>({code:e.code,message:e.message}))).slice(0,300));return j.result;};
 const confirm=async w=>{const rl=createInterface({input:process.stdin,output:process.stdout});const a=(await rl.question(`Type exactly  ${w}  to continue, anything else aborts: `)).trim();rl.close();if(a!==w)die("not confirmed; nothing was changed");};
-const names=a=>JSON.stringify([...new Set((a||[]).map(b=>b.name))].sort());
-const A=`/accounts/${acct}/workers/scripts/${name}`;
+const nt=a=>JSON.stringify((a||[]).map(b=>[b.type,b.name]).sort());
+const A=`/accounts/${acct}/workers/scripts/${name}`,EVID=`upload-evidence-${name}.json`;
+const activeOf=async()=>{const d=await call("GET",A+"/deployments");const cur=((d.deployments||[])[0])||{};const v=cur.versions||[];return v.length===1&&v[0].percentage===100?{id:v[0].version_id}:{bad:v.map(x=>x.version_id+" "+x.percentage+"%").join(", ")||"(unknown)"};};
+const versionsDesc=async()=>{const vl=await call("GET",A+"/versions");const it=Array.isArray(vl)?vl:(vl&&(vl.items||vl.versions))||[];
+  if(!it.length||!it.every(i=>typeof i.number==="number"&&i.id))die("cannot read the version list shape; send the dashboard version list to ChatGPT");return [...it].sort((a,b)=>b.number-a.number);};
+// ---- live configuration must still equal the recorded snapshot and the inspected shape
 const live=await call("GET",A+"/settings");
 const before=JSON.parse(readFileSync(beforeFile,"utf8"));const beforeS=before.result||before;
-const key=s=>JSON.stringify((s.bindings||[]).map(b=>[b.type,b.name]).sort());
-if(key(live)!==key(beforeS))die("live bindings differ from the recorded before-settings.json; re-take the snapshot and investigate");
+if(nt(live.bindings)!==nt(beforeS.bindings))die("live bindings differ from the recorded before-settings.json; re-take the snapshot and investigate");
 if(!live.compatibility_date)die("live settings have no compatibility_date");
 if(!(live.bindings||[]).length)die("live Worker has no bindings: wrong script or wrong account");
-{const c={};for(const b of live.bindings)c[b.type]=(c[b.type]||0)+1;if(TEST&&JSON.stringify(Object.entries(c).sort())===JSON.stringify(Object.entries(PROD_SHAPE).sort()))die("this Worker has the production binding shape; refusing to treat it as the throwaway test Worker");}
-if(!TEST){const c={};for(const b of live.bindings)c[b.type]=(c[b.type]||0)+1;if(JSON.stringify(Object.entries(c).sort())!==JSON.stringify(Object.entries(PROD_SHAPE).sort()))die("binding counts "+JSON.stringify(c)+" do not match the inspected production shape "+JSON.stringify(PROD_SHAPE));}
-const dep=await call("GET",A+"/deployments");const cur=(dep.deployments||[])[0];
-const curV=cur&&cur.versions||[];console.log("active deployment:",curV.map(v=>v.version_id+" "+v.percentage+"%").join(", ")||"(unknown)");
-if(curV.length!==1||curV[0].percentage!==100)die("the active deployment is not a single version at 100%; resolve that first");
-{const vl=await call("GET",A+"/versions");const items=Array.isArray(vl)?vl:(vl&&(vl.items||vl.versions))||[];
- if(!items.length||!items.every(i=>typeof i.number==="number"&&i.id))die("cannot read the version list shape; inheritance resolves against the LATEST uploaded version, which must be the active one. Send the dashboard version list to ChatGPT");
- const latest=items.reduce((a,b)=>b.number>a.number?b:a);
- if(latest.id!==curV[0].version_id)die("the latest uploaded version ("+latest.id+") is not the active one ("+curV[0].version_id+"); inherited bindings would come from the wrong version. Investigate first.");}
+{const c={};for(const b of live.bindings)c[b.type]=(c[b.type]||0)+1;const same=JSON.stringify(Object.entries(c).sort())===JSON.stringify(Object.entries(PROD_SHAPE).sort());
+ if(TEST&&same)die("this Worker has the production binding shape; refusing to treat it as the throwaway test Worker");
+ if(!TEST&&!same)die("binding counts "+JSON.stringify(c)+" do not match the inspected production shape "+JSON.stringify(PROD_SHAPE));}
+const act=await activeOf();console.log("active deployment:",act.id?act.id+" 100%":act.bad);
+if(!act.id)die("the active deployment is not a single version at 100%; resolve that first");
+const vs=await versionsDesc();
+console.log("bundle sha256:",h);console.log("bindings to inherit ("+live.bindings.length+", names only):",live.bindings.map(b=>b.name).join(", "));
+if(mode!=="--deploy"){   // ---- before an upload: inheritance resolves against the LATEST uploaded version, which must be the active one
+  if(vs[0].id!==act.id)die("the latest uploaded version ("+vs[0].id+") is not the active one ("+act.id+"); inherited bindings would come from the wrong version. Investigate first.");
+}
 const meta={main_module:"worker.single.mjs",compatibility_date:live.compatibility_date,compatibility_flags:live.compatibility_flags||[],
   bindings:(live.bindings||[]).map(b=>({type:"inherit",name:b.name})),annotations:{"workers/message":(TEST?"method test ":"final-1 bundle ")+h.slice(0,12),"workers/tag":TEST?"method-test":"final-1"}};
-if(live.placement)meta.placement=live.placement;     // only fields the documented version upload accepts; logpush, tail_consumers, observability and limits are script settings that a version upload does not carry: the snapshot compare proves them unchanged
-console.log("bundle sha256:",h);console.log("bindings to inherit ("+meta.bindings.length+", names only):",meta.bindings.map(b=>b.name).join(", "));
-console.log("settings carried:",JSON.stringify({compatibility_date:meta.compatibility_date,compatibility_flags:meta.compatibility_flags,placement:meta.placement}));
+if(live.placement)meta.placement=live.placement;     // only fields the documented version upload accepts; observability, logpush, tail consumers, limits are not carried by a version upload: the snapshot compare proves them unchanged
 if(mode==="--apply"){
+  console.log("settings carried:",JSON.stringify({compatibility_date:meta.compatibility_date,compatibility_flags:meta.compatibility_flags,placement:meta.placement}));
   await confirm("UPLOAD "+name);
   const fd=new FormData();fd.append("metadata",new Blob([JSON.stringify(meta)],{type:"application/json"}),"metadata.json");
   fd.append("worker.single.mjs",new Blob([code],{type:"application/javascript+module"}),"worker.single.mjs");
   const v=await call("POST",A+"/versions?bindings_inherit=strict",fd);
-  console.log("VERSION UPLOADED, NOT LIVE. version id:",v.id,"\nTraffic is unchanged. Next: --deploy "+v.id);
+  const ev={name,versionId:v.id,number:v.number,etag:(v.resources&&v.resources.script&&v.resources.script.etag)||null,bundleSha256:h,activeVersionAtUpload:act.id,
+    previousVersionId:vs[0].id,bindingsAtUpload:nt(live.bindings),uploadedAt:new Date().toISOString()};
+  writeFileSync(EVID,JSON.stringify(ev,null,2));
+  console.log("VERSION UPLOADED, NOT LIVE. version id:",v.id,"\nEvidence written to",EVID,(ev.etag?"":"\nNOTE: the upload response carried no script etag; activation will rely on the version id, number and bundle hash only."),"\nTraffic is unchanged. Next: --deploy "+v.id);
 }else if(mode==="--deploy"){
+  if(!existsSync(EVID))die("no "+EVID+" in this folder: activation needs the evidence written by --apply in this same folder");
+  const ev=JSON.parse(readFileSync(EVID,"utf8"));
+  if(ev.name!==name)die("evidence is for "+ev.name+", not "+name);
+  if(ev.versionId!==vid)die("evidence records version "+ev.versionId+", not the requested "+vid+"; refusing an unrelated version");
+  if(ev.bundleSha256!==h)die("the bundle file now hashes to "+h+" but the upload recorded "+ev.bundleSha256+"; refusing");
+  if(act.id!==ev.activeVersionAtUpload)die("the active version changed since the upload ("+ev.activeVersionAtUpload+" -> "+act.id+"); investigate before activating anything");
+  if(vs[0].id!==vid||vs[0].number!==ev.number&&ev.number!==undefined)die("the requested version is not the latest uploaded version (or its number changed); another version was staged after the upload; refusing");
+  if(!vs[1]||vs[1].id!==ev.activeVersionAtUpload)die("the version uploaded just before this one is not the version that was active at upload; refusing");
   const v=await call("GET",A+"/versions/"+vid);
   const resolved=(v.resources&&v.resources.bindings)||null;
   if(!resolved)die("cannot read the version's resolved bindings; do not deploy; inspect the version in the dashboard and send the output to ChatGPT");
-  const nt=a=>JSON.stringify((a||[]).map(b=>[b.type,b.name]).sort());
-  if(names(resolved)!==names(live.bindings)||nt(resolved)!==nt(live.bindings))die("the version's bindings (name and type) differ from live; not deploying. version: "+nt(resolved)+" live: "+nt(live.bindings));
-  console.log("version "+vid+" resolves exactly the live binding names.");
+  if(nt(resolved)!==nt(live.bindings))die("the version's bindings (name and type) differ from live; not deploying. version: "+nt(resolved)+" live: "+nt(live.bindings));
+  for(const lb of live.bindings){const r=resolved.find(x=>x.name===lb.name);for(const k of Object.keys(lb)){if(k==="text"||!(k in r))continue;if(JSON.stringify(lb[k])!==JSON.stringify(r[k]))die("binding "+lb.name+" field "+k+" differs between the version and live");}}
+  const etag=v.resources&&v.resources.script&&v.resources.script.etag;
+  if(ev.etag){if(etag!==ev.etag)die("the version's script etag differs from the one recorded at upload; refusing");}
+  else if(!TEST)die("the upload recorded no script etag, so the version cannot be tied to the uploaded content; ask ChatGPT before continuing");
+  console.log("version "+vid+" matches the upload evidence (version id, number, bundle hash, etag, binding names and types, previous active version).");
+  console.log("NOTE: matching names and types is not proof that variable values or resource ids are identical: the snapshot compare after deployment is the proof.");
   await confirm("DEPLOY "+name+" "+vid.slice(0,8));
-  const d=await call("POST",A+"/deployments",JSON.stringify({strategy:"percentage",versions:[{version_id:vid,percentage:100}],annotations:{"workers/message":TEST?"method test":"final-1"}}),{"Content-Type":"application/json"});
-  const after=await call("GET",A+"/deployments");const nv=((after.deployments||[])[0]||{}).versions||[];
-  console.log("DEPLOYED. active deployment now:",nv.map(x=>x.version_id+" "+x.percentage+"%").join(", "),"\nNow run the snapshot compare.");
+  await call("POST",A+"/deployments",JSON.stringify({strategy:"percentage",versions:[{version_id:vid,percentage:100}],annotations:{"workers/message":TEST?"method test":"final-1"}}),{"Content-Type":"application/json"});
+  const after=await activeOf();
+  if(!after.id||after.id!==vid)die("DEPLOYMENT NOT CONFIRMED: the active deployment is "+(after.id||after.bad)+" instead of "+vid+" at 100%. Check the dashboard; follow the rollback procedure if traffic is wrong");
+  const l2=await call("GET",A+"/settings");if(nt(l2.bindings)!==nt(live.bindings))die("DEPLOYED but the live binding list changed afterwards: roll back now and compare the snapshots");
+  console.log("DEPLOYED and VERIFIED: active deployment is "+after.id+" at 100%.\nNow run the snapshot take and compare.");
 }else console.log("DRY RUN only. Nothing was uploaded or changed.");

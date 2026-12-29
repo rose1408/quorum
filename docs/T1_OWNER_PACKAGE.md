@@ -78,7 +78,7 @@ Stop and report if: the script prints STOP (copy the line exactly), `strict` upl
 node snapshot.mjs take %ACCT% quorum-deploy-test t1-after t1-before
 node snapshot.mjs compare t1-before t1-after
 ```
-Expected: `RESULT: IDENTICAL (timestamps and ids ignored)` (the cron, URL settings, secret names, variable hashes, bindings and compatibility settings all unchanged). Any `DIFFERS` line: do not continue; keep both folders.
+Expected: `RESULT: IDENTICAL for the API-visible items` (exit code 0). `RESULT: UNVERIFIED` (exit code 2) means an endpoint was unavailable in both snapshots, which is NOT proof of sameness: check that item in the dashboard. Zone routes and the Access application are never covered by the tool; check them in the dashboard and send ChatGPT a screenshot. Matching binding names and types alone do not prove identical variable values or resource ids; the variable hashes and the D1 id in the snapshot do.  (the cron, URL settings, secret names, variable hashes, bindings and compatibility settings all unchanged). Any `DIFFERS` line: do not continue; keep both folders.
 
 ## 6. Rollback verification
 1. List versions: `npx wrangler@4.177.0 deployments list --name quorum-deploy-test` and note the id of the first deployment (v1).
@@ -116,4 +116,8 @@ Zip the folders `t1-before`, `t1-after`, `t1-rollback`, `t1-drift` WITHOUT the h
 All of: section 4 curl after upload shows v1 and after activation shows v2 with secret present, plain=hello, d1 bound; section 5 compare IDENTICAL; section 7 gives 14, re-run clean, update refused; cleanup confirmed and nothing else touched. Section 6 is an observation, not pass/fail. If section 4 or 5 fails, the production method is replaced by the Wrangler fallback and T1 is repeated with it; no production change happens meanwhile.
 
 ## File hashes (verify before use)
-`deploy-inherit.mjs` SHA-256 `7395601288d0f071b49b106a08ac89eee1c476a69bfeda3e8aa4770ba0d3dfda`; `snapshot.mjs` SHA-256 `af575aae6a124f6acd589884ff8e0c2809c0f942a45399317972c958b19cb5b8`; `governance-schema.sql` SHA-256 `b9462195a8b2e8ff9dc9617d5d7ddf6a1692b8b23fe6fee7900d247b979be20d`.
+`deploy-inherit.mjs` SHA-256 `3833967ab961808d6ab5e70153f6d196e8b514dd71ed29fcc4e51b9dedb5459b`; `snapshot.mjs` SHA-256 `983b076659451dfdcb1c0e817486c827fdb826437649e9243c105d8201fe1d01`; `governance-schema.sql` SHA-256 `b9462195a8b2e8ff9dc9617d5d7ddf6a1692b8b23fe6fee7900d247b979be20d`.
+
+
+## Activation evidence (added)
+`--apply` writes `upload-evidence-<name>.json` (version id, version number, bundle hash, script etag, the version active at upload time) in the folder where you ran it. Run `--deploy` from the SAME folder: it refuses if the evidence is missing, the version id or bundle differs, the active version changed since the upload, another version was staged after the upload, or the version's resolved bindings or etag no longer match. After the deployment it re-reads the active deployment and prints success only if it is exactly that version at 100%. Keep the evidence file with the other results.
