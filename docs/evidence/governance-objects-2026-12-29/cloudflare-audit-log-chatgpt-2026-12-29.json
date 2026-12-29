@@ -1,0 +1,7 @@
+{"source":"Cloudflare Audit Logs V2, queried by ChatGPT through its connected Cloudflare API; reported to Claude by the owner on 2026-12-29 15:18 Manila. Claude did not query it and has not seen the raw events.",
+ "resource":"D1 database quorum-ai-research-db f1aabc02-5767-4b88-be14-25677092e369",
+ "queried_window_utc":"2026-12-29T05:37:15Z to 2026-12-29T05:37:40Z",
+ "matching_events":67,"result":"all successful D1 database query events","authentication_context":"api_token",
+ "earliest_event_utc":"2026-12-29T05:37:22.846Z","earliest_event_manila":"2026-12-29 13:37:22.846",
+ "latest_event_in_window_utc":"2026-12-29T05:37:39.890Z","latest_event_manila":"2026-12-29 13:37:39.890",
+ "not_established":["the SQL text of each event","which token or which client issued them"]}
