@@ -49,12 +49,61 @@ class Migration(unittest.TestCase):
         self.assertEqual((r["tracked"], r["legacy_unregistered"], r["writes"]), (1, 1, 0))
         self.assertEqual(L.state("old"), "DRAFT")
 
-    def test_worker_sql_matches_the_python_schema(self):
+    def sql_statements(self):
         sql = (ROOT / "cloud" / "governance-schema.sql").read_text(encoding="utf-8")
-        stmts = [norm(s) for s in re.sub(r"--[^\n]*", "", sql).split(";") if s.strip()]
-        py = [norm(s) for s in rl.SCHEMA.split(";") if s.strip()]
-        for st in stmts:
-            self.assertIn(st, py)
+        stmts, cur = [], ""
+        for line in re.sub(r"--[^\n]*", "", sql).splitlines():     # trigger bodies contain semicolons: split on complete statements
+            cur += line + "\n"
+            if sqlite3.complete_statement(cur):
+                stmts.append(cur.strip())
+                cur = ""
+        self.assertEqual(cur.strip(), "")
+        return sql, stmts
+
+    @staticmethod
+    def objects(db):
+        return {(r[0], r[1], r[2]) for r in db.execute("SELECT type,name,tbl_name FROM sqlite_master WHERE tbl_name IN ('rl_identity','rl_reservations','rl_exp_claims')")}
+
+    def test_worker_sql_is_the_complete_additive_governance_set(self):
+        """The production migration SQL creates exactly the objects the Python ledger creates on a pre-governance database: 3 tables, 2 indexes, 6 append-only triggers."""
+        sql, stmts = self.sql_statements()
+        a, b = self.legacy_db(), self.legacy_db()
+        before = self.objects(a)
+        a.executescript(sql)
+        ResearchLedger(b)
+        added = self.objects(a) - before
+        self.assertEqual(self.objects(a), self.objects(b))
+        self.assertEqual(len([o for o in added if not o[1].startswith('sqlite_autoindex')]), 11)     # plus 3 implicit UNIQUE indexes
+        self.assertEqual({t for t, _, _ in added}, {"table", "index", "trigger"})
+        self.assertEqual(len(stmts), 11)
+
+    def test_sql_alone_enforces_append_only_and_keeps_old_rows(self):
+        sql, _ = self.sql_statements()
+        db = self.legacy_db()
+        old = {t: db.execute(f"SELECT * FROM {t}").fetchall() for t in OLD_TABLES}
+        db.executescript(sql)
+        db.execute("INSERT INTO rl_identity(artifact_id,engine,fp_version,semantic_fp,source_sha256,lineage_root,relation,linked_to,at) VALUES ('a','lab','sfp-1','f','s','a','NEW',NULL,1)")
+        db.execute("INSERT INTO rl_reservations(token,engine,artifact_id,lineage_root,symbol,provider,timeframe,start_ts,end_ts,at) VALUES ('t','lab','a','a','X','P',300,1,2,1)")
+        db.execute("INSERT INTO rl_exp_claims(exp_key,token,phase,engine,artifact_id,at) VALUES ('k','c','CLAIM','lab','a',1)")
+        for t in ("rl_identity", "rl_reservations", "rl_exp_claims"):
+            for verb in (f"UPDATE {t} SET engine='x'", f"DELETE FROM {t}"):
+                with self.assertRaises(sqlite3.DatabaseError):
+                    db.execute(verb)
+        self.assertEqual(old, {t: db.execute(f"SELECT * FROM {t}").fetchall() for t in OLD_TABLES})
+
+    def test_sql_interrupted_at_every_statement_resumes_and_converges(self):
+        sql, stmts = self.sql_statements()
+        ref = self.legacy_db()
+        ResearchLedger(ref)
+        for cut in range(1, len(stmts)):
+            db = self.legacy_db()
+            old = {t: db.execute(f"SELECT * FROM {t}").fetchall() for t in OLD_TABLES}
+            for st in stmts[:cut]:
+                db.execute(st)
+            db.executescript(sql)
+            db.executescript(sql)
+            self.assertEqual(self.objects(db), self.objects(ref), cut)
+            self.assertEqual(old, {t: db.execute(f"SELECT * FROM {t}").fetchall() for t in OLD_TABLES}, cut)
 
     def test_interrupted_migration_resumes_and_converges(self):
         """Applying the Worker SQL statement by statement and stopping part-way leaves a usable database; re-running completes it without touching rows."""

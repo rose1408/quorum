@@ -32,6 +32,7 @@ test("promotion is enforced: unregistered, rejected lineage and corrupt registry
   raw.prepare("INSERT INTO rl_states(artifact_id,root_id,state,at,evidence) VALUES (?,?,?,?,?)").run(ids[1],a.lineage_root,"REJECTED",3,"{}");
   assert.equal((await promotionGate(db,{artifactId:ids[0]})).code,"LINEAGE_HAS_REJECTION");
   await registerHypothesis(db,{engine:"v8",artifactId:ids[2],spec:{f:2},...K,now:4});
+  raw.exec("DROP TRIGGER rl_identity_no_update");   // out-of-band tampering simulation: the append-only trigger would otherwise refuse it
   raw.exec("UPDATE rl_identity SET relation='???' WHERE artifact_id='"+ids[2]+"'");
   assert.equal((await promotionGate(db,{artifactId:ids[2]})).code,"REGISTRY_CORRUPT");
 });

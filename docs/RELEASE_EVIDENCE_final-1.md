@@ -54,3 +54,7 @@ Executed by Claude through the Cloudflare D1 connector. Throwaway database `quor
 | Real Wrangler D1 migration | 11 statements OK; 14 objects; rerun wrote 0 rows and kept 14; `rl_identity` UPDATE/DELETE refused; dummy row intact |
 | Cleanup | Temporary Worker and database deleted; the five pre-existing databases present; token revoked; ChatGPT confirmed the Worker absent and production `43b343b6-dd9e-4c16-a169-25a7a839e200` at 100% |
 Formal T1 certification is NOT declared. Open: re-evaluation of the preserved evidence with the corrected tools, and the short repeat T1B (section 11 of `T1_OWNER_PACKAGE.md`) for active-version verification, bounded rollback polling and runtime confirmation on Cloudflare.
+
+
+## Addendum: merges 2026-12-29
+PR #116 (`82e7402db19282a6077293abc2d8548d22f1f9e0`, Python CI limit 45 to 90 minutes) and PR #115 (`a79dc97eb41e90f8bc2484e1ccce5a7e6f44e6b4`, complete additive governance SQL) were merged by ChatGPT with owner authorization; `main` is `a79dc97`. final-1 bundle and manifest are unchanged. The governance objects were found already present in production (see `GOVERNANCE_OBJECTS_FINDING_2026-12-29.md`); the SQL was not applied by Claude.

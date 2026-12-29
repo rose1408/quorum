@@ -22,6 +22,9 @@ def get_info():
 info = get_info()
 if info.get("name") != NAME or info.get("uuid", dbid) != dbid:
     sys.exit(f"STOP: database name is {info.get('name')!r}, expected exactly {NAME!r}")
+if stage != "baseline":   # a write stage needs the owner to type the exact name and the first 8 characters of the UUID noted in the notes
+    typed = input(f"Type exactly  USE {NAME} {dbid[:8]}  to continue (anything else aborts): ").strip()
+    if typed != f"USE {NAME} {dbid[:8]}": sys.exit("STOP: not confirmed; nothing was changed")
 print("database verified:", info["name"], info["uuid"], "file_size", info.get("file_size"), "num_tables", info.get("num_tables"))
 log = []
 def opener(req, timeout=30):
