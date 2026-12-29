@@ -1,82 +1,128 @@
-# Final cutover package (prepared 2026-12-29, corrected after independent review; NOT executed)
+# Final cutover package v3 (prepared 2026-12-29; NOT executed)
 
-Nothing here has been run against production. Every step marked OWNER needs the owner's own action and separate approval. Record Manila (UTC+08:00) and UTC for each step in the ledger. Bundle and manifest are the validated final-1 files and are never rebuilt (`docs/RELEASE_EVIDENCE_final-1.md`).
+Nothing here has been run against production. Items marked OWNER need the owner's own action and approval. Record Manila (UTC+08:00) and UTC for every step in the ledger. The validated final-1 bundle and manifest are never rebuilt for documentation changes (`docs/RELEASE_EVIDENCE_final-1.md`). Ordered owner steps with copy-and-paste commands: `docs/OWNER_ACTION_PACKAGE.md`.
 
-Recommendation: **NO-GO** until Gate 1 below is satisfied. Later gates are not prerequisites for authorizing deployment.
+**Recommendation: G1 is NO-GO today.** The software is sound; four prerequisites listed in section 0 are open. None needs further development.
 
-## 0. Gates (each is a separate decision)
-| Gate | Decision | Prerequisites (and only these) |
+## 0. Gates
+| Gate | Decision | Prerequisites (only these) |
 |---|---|---|
-| G1 | GO for governance migration and production deployment | #114 merged; ChatGPT certification of the final package; owner approval; section 2 pre-deployment snapshot taken; section 3 dry-run comparison clean; D1 read budget not CRITICAL; D1 Time Travel bookmark recorded |
-| G2 | Post-deployment acceptance | G1 executed; section 5 checks pass (schema, records, configuration diff, dashboard) |
-| G3 | GO for the seven-day runner trial | G2 passed; section 6 credential and billing checklist complete; separate owner authorization (`docs/TRIAL_AUTHORIZATION_REQUEST.md`) |
-| G4 | Trial acceptance | seven-day trial finished against section 7 criteria |
-| G5 | Fourteen-day operational acceptance | starts after G2 passes; criteria in section 8 |
-| G6 | Proprietary source removal authorization | separate approval after G2 and a healthy full UTC day with the private path verified; `docs/PROPRIETARY_REMOVAL_APPROVAL_PACKAGE.md` |
-Credentials, billing limits and the runner are NOT prerequisites for G1.
+| G1 | GO for governance migration and production deployment | PR #115 (migration SQL) and PR #114 (docs) merged by ChatGPT with green CI; ChatGPT certification; isolated deployment-method test T1 passed and returned (section 4); production before-snapshot taken and independently compared; D1 read budget not CRITICAL; Time Travel bookmark recorded; owner approval |
+| G2 | Post-deployment acceptance | correct deployed version and remote checksum; configuration after-snapshot identical to before; migration verified at database level; collectors healthy; authenticated dashboard acceptance (section 6); no unexpected data or governance change; trading disabled |
+| G3 | GO for private runner trial | G2 passed; private package verified; owner credentials entered securely; $0 billing protection verified; allowance sufficient; explicit owner authorization (`docs/TRIAL_AUTHORIZATION_REQUEST.md`) |
+| G4 | Seven-day trial acceptance | measured results meet section 8 |
+| G5 | Fourteen-day operational acceptance | section 9 |
+| G6 | Proprietary source removal | separate authorization after the private Worker and runner are verified (`docs/PROPRIETARY_REMOVAL_APPROVAL_PACKAGE.md`) |
+Post-deployment observations are never a prerequisite for authorizing deployment itself.
 
-## 1. What a Worker rollback does and does not restore
-Cloudflare documents that a rollback creates a new deployment sending 100% of traffic to the selected earlier version, and that "resources connected to your Worker will not be changed" (bindings point at the same D1 and other resources; no data is reverted). It is refused if a Durable Object lifecycle change or a deleted R2/KV/queue is involved. The documentation does NOT state that secrets, variables, cron triggers, custom domains or routes, compatibility settings, or Access policy are restored. Therefore:
-- Treat ONLY the script code and traffic assignment as restored by rollback.
-- Treat every other item as unrestored and verify it separately after any rollback, against the section 2 snapshot: bindings, variable names, secret names, cron triggers, routes and custom domains, workers.dev setting, compatibility date and flags, observability settings, Access application and policy (Access is a separate account-level resource that neither deploy nor rollback touches).
-- D1 data is never changed by rollback. The governance migration is not undone by rollback and is not to be dropped.
-- Secret values cannot be read back from Cloudflare; the owner must keep them. Never delete secrets during deploy or rollback.
-Rollback target: Worker `quorum-ai`, version `43b343b6-dd9e-4c16-a169-25a7a839e200` (100% traffic, verified by ChatGPT, unchanged through the rehearsal). Action: dashboard, Workers & Pages, `quorum-ai`, Deployments, select that version, Rollback. Rollback triggers: any failed check in section 5, an error-rate rise, or D1 reads above the same hour of the previous day. After rollback run the section 5 configuration diff and repair any drift by hand from the snapshot.
+## 1. Four different recovery operations (do not conflate)
+| Operation | What it does | What it does NOT do |
+|---|---|---|
+| Worker version rollback | Creates a new deployment sending 100% of traffic to an earlier version. Cloudflare: "Resources connected to your Worker will not be changed during a rollback." Refused if a Durable Object lifecycle change or a deleted R2/KV/queue is involved. | The retrieved documentation does not say that secrets, variables, cron triggers, custom domains, compatibility settings or Access are restored. Treat them as NOT restored. D1 data is untouched. |
+| Configuration restoration | Manual repair of any drifted setting (cron, domains, variable names, secret values, observability) from the before-snapshot. Secret VALUES are not readable from Cloudflare: the owner must hold them. | Nothing is automatic. Never delete secrets. |
+| Database recovery | D1 Time Travel restore to a bookmark or minute: 7 days on the Workers Free plan, 30 days on Paid; Wrangler 4.177.0 supports `wrangler d1 time-travel info/restore`. Restore "overwrites the database in place", cancels in-flight queries, and returns a previous bookmark that can undo it. The production database is on the production backend (`v3-prod`). | It discards every legitimate record written after the recovery point (research history, alerts, run records). Needs separate owner authorization; never part of a routine rollback. |
+| Additive schema compatibility | The governance objects are additive: old Worker code never reads them (tested: `tests/test_governance_migration.py`), so a Worker rollback needs no schema action and the objects are left in place. Dropping them is NOT part of any rollback. | |
 
-## 2. Pre-deployment snapshot (OWNER, read-only)
-Save each result as a file, redact nothing but never include secret values (names only), compute SHA-256 of every file, and give copies to ChatGPT for independent comparison. Use the dashboard or the Cloudflare API (confirm endpoint names against the current API reference):
-1. Script settings: bindings (type, name, resource id), compatibility date and flags, observability, logpush/tail settings (`GET /accounts/{id}/workers/scripts/quorum-ai/settings`) saved as `before-settings.json`.
-2. Cron triggers (`.../scripts/quorum-ai/schedules`) as `before-schedules.json`.
-3. Routes, custom domains, workers.dev state (`.../scripts/quorum-ai/subdomain`, Workers domains list for service `quorum-ai`, zone routes) as `before-routes.json`.
-4. Variable names and secret names (secrets: names only) as `before-names.txt`.
-5. Access applications and policies for the dashboard host as `before-access.json`.
-6. Active deployment: version id (expect `43b343b6-…`), time, traffic split.
-7. D1 Time Travel bookmark for `quorum-ai-research-db`; row counts of `rl_holdouts`, `rl_rejections`, `rl_experiments`, `quorum_strategy_registry`, `lab_jobs`, `rl_identity` (if present); a list of all `rl_holdouts` ids; `lab_control` keys; Gold `parity_status` (must read `PENDING_TRAINING_PARITY`).
+Rollback target: Worker `quorum-ai`, version `43b343b6-dd9e-4c16-a169-25a7a839e200` (verified by ChatGPT; reconfirm immediately before cutover).
+Objective triggers (any one): after deploy, `/api/health` not OK for 10 minutes; a collector heartbeat stops advancing for 15 minutes; configuration diff not identical; an unexplained Worker error rate above the same hour of the previous day; D1 rows read for an hour above 3 times the same hour of the previous day; any `trading_enabled` not false.
+Emergency procedure (about 10 minutes): (1) dashboard, Workers & Pages, `quorum-ai`, Deployments, select the recorded previous version, Rollback; (2) `node snapshot.mjs take ...` into `after-rollback` and `compare` with the before-folder; (3) repair drift by hand; (4) check `/api/health` and heartbeats; (5) record times; (6) do NOT touch D1 unless the owner separately authorizes a Time Travel restore.
 
-## 3. Exact configuration-preserving deployment method (OWNER; never the preview configuration)
-Wrangler treats its config file as the source of truth: dashboard variables are overridden unless `keep_vars` is true, routes in the config override the dashboard, secrets are never deleted unless you run `wrangler secret delete`, and the documentation does not say what happens to dashboard-set bindings that are missing from the config. So the config must reproduce production exactly, and the dry run must prove it before any upload.
-1. Create `wrangler.production.jsonc` by hand from the section 2 files (not from `wrangler.jsonc` in the release zip, which is the isolated preview configuration with name `quorum-preview-rehearsal-partc1`, no bindings and no crons). It must contain: `name` `quorum-ai`; `main` `worker.single.mjs`; `no_bundle` true; compatibility date and flags equal to `before-settings.json`; every binding exactly as recorded (D1 and any other: type, binding name, resource id); `keep_vars` true (or vars exactly equal to the recorded values); `triggers.crons` equal to `before-schedules.json`; routes and custom domains equal to `before-routes.json` (or, if they are managed in the dashboard, omit routes and set `workers_dev` to the recorded value); observability as recorded. Nothing else.
-2. Hard stops: the config `name` is not `quorum-ai`; any binding, cron or route differs from the snapshot; the config contains no bindings; it is the preview config; the file SHA-256 of `worker.single.mjs` is not `96996b3955c3eb4449643cd125ad46657953e397f81c5689189b42dc4482e987` or `MANIFEST.json` is not `9b8890c393803dbac1f450e16d9971d5024b28bc2417354ba09a0a663e037602`; `SHA256SUMS.txt` has a mismatch.
-3. Dry run: `npx wrangler@4.177.0 deploy --config wrangler.production.jsonc --dry-run --outdir dryrun`. Compare the bindings, vars and triggers it prints with the snapshot (give the output to ChatGPT). `dryrun/worker.single.mjs` must hash to the bundle SHA-256 above. Any difference: stop, fix the config, repeat; do not deploy.
-4. Only with G1 approved: `npx wrangler@4.177.0 deploy --config wrangler.production.jsonc`. No `--var`, no secrets options, no `secret delete`.
-5. Immediately take the post snapshot with the same commands as section 2 (`after-*.json`, `after-names.txt`, `after-access.json`) and diff: `diff <(jq -S . before-settings.json) <(jq -S . after-settings.json)` (PowerShell: `Compare-Object (Get-Content before-settings.json) (Get-Content after-settings.json)` on files normalised with `jq -S`). The only permitted differences are version id, deployment time and modified timestamps. Cron triggers, routes and domains, workers.dev state, variable names, secret names, Access and every binding must be identical.
-6. ChatGPT independently compares the before and after files. Any unexplained difference: roll back (section 1), then repair drift manually and re-diff.
-This method has not been exercised on `quorum-ai`; the isolated rehearsal used a different Worker. That is why the dry-run comparison and the independent diff are mandatory.
+## 2. Production inventory (read-only, taken by Claude on 2026-12-29 through the D1 connector)
+Database `quorum-ai-research-db` (`f1aabc02-5767-4b88-be14-25677092e369`), served by the production backend. Worker `quorum-ai` id `e340bd47cd8c4d93adec756223261719` (the connector exposes no bindings, secrets, cron, routes or Access: those need the owner snapshot, section 4).
+| Item | Value on 2026-12-29 |
+|---|---|
+| `rl_holdouts` | 3 (STEP_INDEX / DERIV_PUBLIC; BTCUSD / BIQUOTE_AGGREGATE; US30 / BIQUOTE_AGGREGATE; no Gold holdout) |
+| `rl_rejections` / `rl_experiments` / `rl_states` / `rl_datasets` | 274 / 326 / 568 / 23 |
+| `rl_alerts` | 0 |
+| `quorum_strategy_registry` | 38 |
+| `lab_jobs` / `lab_outbox` | 3,883 (growing) / 22 |
+| `lab_calendar_evidence` | 0 (calendar SQL unapplied) |
+| `lab_control` keys | `email_status`, `cost:STEP_INDEX` (no Gold binding, no holdout release) |
+| Governance tables | `rl_identity`, `rl_reservations`, `rl_exp_claims`: NONE present; no governance indexes or triggers |
+| Runner objects | `lab_jobs_kind_updated` present; `lab_runner_runs` absent (created on first runner start) |
+These counts are the baseline for section 3 and for G2: after migration and deployment no count may fall; growth must be explained by normal operation. Take a fresh baseline in the owner snapshot because jobs and outbox keep changing.
 
-## 4. Governance migration (part of G1; OWNER)
-Order: section 2 snapshot, then migration, then deployment.
-- The only schema file in this release is `cloud/governance-schema.sql`: `CREATE TABLE IF NOT EXISTS rl_identity` and `CREATE INDEX IF NOT EXISTS rl_identity_fp`. Additive, idempotent, no row changes. Re-read the file at deployment time; `docs/RESEARCH_GOVERNANCE_MAP.md` mentions three tables, so confirm the object list from the file itself rather than from that sentence.
-- Before the new Worker is deployed the old Worker ignores the table; after deployment, an unapplied schema shows `UNMIGRATED` and promotion is refused.
-- The drain runner creates `lab_runner_runs` and `lab_jobs_kind_updated` itself on its first start (only after G3). Rollback for the index is `DROP INDEX lab_jobs_kind_updated`.
-Verify the migration at the database level immediately after applying it (before any dashboard check):
-1. `SELECT name, type FROM sqlite_master WHERE name IN ('rl_identity','rl_identity_fp');` returns the table and the index; `PRAGMA table_info(rl_identity);` lists exactly the ten columns in the SQL file.
-2. Every count recorded in section 2 is equal or higher only through normal growth (never lower); `rl_holdouts` ids identical to the saved list; `lab_control` keys unchanged; Gold `parity_status` still `PENDING_TRAINING_PARITY`.
-3. Re-run the SQL file: no error and no change (idempotence).
-The dashboard governance banner is checked only AFTER the new Worker is deployed (section 5), because the old Worker's dashboard does not reflect the migration.
-A failed or partial apply is safe to re-run. If it cannot complete, stop and keep the old Worker.
+## 3. Governance migration (final)
+Finding: the discrepancy was a genuine gap, not documentation only. The Python ledger creates 3 tables, 2 indexes and 6 append-only triggers; `cloud/governance-schema.sql` created only `rl_identity` and its index, so applying it alone would have left `rl_identity` without append-only protection and without the two runner tables. Corrected in PR #115 (SQL, tests; no bundled code change).
+Object inventory (14 catalogue entries): tables `rl_identity`, `rl_reservations`, `rl_exp_claims`; indexes `rl_identity_fp`, `rl_exp_claims_key` plus three implicit UNIQUE indexes (`sqlite_autoindex_*`); triggers `rl_identity_no_update`, `rl_identity_no_delete`, `rl_reservations_no_update`, `rl_reservations_no_delete`, `rl_exp_claims_no_update`, `rl_exp_claims_no_delete`.
+SQL identity: SHA-256 of `cloud/governance-schema.sql` at PR #115 head `442763e`: `b9462195a8b2e8ff9dc9617d5d7ddf6a1692b8b23fe6fee7900d247b979be20d`. Re-hash after merge; the migration may be applied only if the hash equals this value.
+Behaviour by state: tables absent: Worker mode UNMIGRATED, promotion refused (`GOVERNANCE_NOT_INITIALISED`), registration skipped, collection unaffected; read failure: `GOVERNANCE_UNAVAILABLE`, refused; tables present: ENFORCING. The Python runner creates all objects itself on first start, so activating the runner before the SQL would self-migrate; the explicit SQL exists so the owner controls and verifies the moment. Keep the order: SQL, verify, deploy, accept, only then the runner.
+Evidence (executed in the build workspace on an isolated database built from the pre-governance schema, which mirrors the production inventory above): SQL equals the ledger's governance objects; append-only enforced by the SQL alone; interrupted at every statement then re-run converges with identical objects; old rows byte-identical; idempotent; old-code compatibility and drop-restores-old-schema; claims, concurrent claims, reservations, lineage, duplicate detection, rejection history and promotion gates (`tests/test_governance.py`, `test_research_ledger.py`, `cloud/governance.test.mjs`); fail-closed in both Python and Worker. Not done: applying it to a copy of the real production database (not available) and applying it through Cloudflare's D1 tooling (that is test T1).
+Apply (OWNER, after T1): `npx wrangler@4.177.0 d1 execute quorum-ai-research-db --remote --file governance-schema.sql`.
+Verify at database level straight after:
+1. `SELECT type,name,tbl_name FROM sqlite_master WHERE tbl_name IN ('rl_identity','rl_reservations','rl_exp_claims') ORDER BY type,name;` returns exactly 14 rows (3 tables, 5 indexes including implicit, 6 triggers).
+2. `SELECT (SELECT COUNT(*) FROM rl_identity),(SELECT COUNT(*) FROM rl_reservations),(SELECT COUNT(*) FROM rl_exp_claims);` returns 0,0,0.
+3. Section 2 counts not lower; `SELECT seq,symbol,provider FROM rl_holdouts ORDER BY seq;` unchanged; `lab_control` keys unchanged.
+4. Re-run the SQL: no error, rows of step 1 unchanged.
+Failure handling: partial application is safe to re-run. If it cannot complete, stop; the old Worker ignores the objects.
 
-## 5. Post-deployment acceptance (G2; read-only except where stated)
-1. Configuration diff clean (section 3 step 5) and ChatGPT's independent comparison.
-2. Active version is the new one; previous id recorded as rollback target; downloaded script SHA-256 equals the bundle hash (record both if normalised).
-3. Within 10 minutes: `/api/health` answers; collectors' heartbeats advance; `quorum_rule_state.evaluated_at` advances; counts did not decrease; no new D1 read spike; every `trading_enabled` is false.
-4. Authenticated dashboard (OWNER), desktop and phone width: all six tabs load with no error banner; **now** the "governance not initialised" banner is absent; runner health shows one of the nine states with correct wording (a silent schedule is never HEALTHY; unavailable data is shown as unavailable, never as zero); Gold shows parity PENDING and no holdout use; Step Index and US30 labelled with provider and account scope; no order-placement control; legacy owner terminal evidence re-recorded with provider and account scope.
-5. Notifications: only `DEMO_REVIEW_ELIGIBLE` and `CRITICAL_RESEARCH_BLOCKER` can notify; an owner-facing withdrawal follows only a delivered notice.
+## 4. Configuration-preserving deployment (decision)
+Evidence from current Cloudflare documentation (retrieved 2026-12-29) and what remains unproven:
+| Method | Documented | Not documented / unverified |
+|---|---|---|
+| Wrangler deploy with a config | The config file is the source of truth: dashboard variables are overridden unless `keep_vars` is true; dashboard route changes are overridden by config routes; "Wrangler will not delete your secrets" unless `wrangler secret delete` is run. | What happens to dashboard-set bindings or cron triggers absent from the config. The pages say nothing, so a config must reproduce production exactly and success cannot be assumed from a dry run. |
+| API version upload (`POST /workers/scripts/{name}/versions`) with `inherit` bindings and `bindings_inherit=strict` | A version captures code, assets, bindings and compatibility settings; `inherit` bindings carry over from the previous version; with `strict` the upload FAILS if an inherit binding cannot be resolved, whereas without it unresolvable ones are silently dropped; uploading via API without a compatibility date defaults to 2021-11-02, so the date and flags must be sent explicitly; versions are uploaded without deploying, deployment is a separate step. | Exact treatment of cron triggers, routes, custom domains, workers.dev and observability on this path; the retrieved reference page for the content-only endpoint contained no usable text, so it is NOT relied upon. |
+Decision: recommend the API version upload with `inherit` for every existing binding and `strict`, driven by `docs/owner-tools/deploy-inherit.mjs`, because it fails closed on a missing binding instead of silently dropping it, never carries a secret value and never edits triggers, routes or domains. The wrangler path with a hand-built production config is the fallback, only if T1 shows the API path unsuitable.
+Classification: IMPLEMENTED BUT UNVERIFIED against real Cloudflare. The script was tested only against a local mock server (dry run, upload, deploy, wrong name refused, wrong bundle hash refused, drifted bindings refused). Real preservation of every item below is therefore proven by test T1 and by the before/after comparison, not assumed.
+Test T1 (OWNER, isolated, harmless, before G1): create a throwaway Worker `quorum-deploy-test` with a plain variable, a DUMMY secret, a cron trigger, workers.dev disabled, and a binding to a throwaway empty D1 database `quorum-deploy-test-db`. Take a snapshot, run `DEPLOY_TEST=1 node deploy-inherit.mjs ... --apply`, then `--deploy`, then take a second snapshot and compare. Also apply `governance-schema.sql` to the throwaway D1 and run the section 3 verification (this tests Cloudflare's own execution of the trigger statements). PASS: compare says IDENTICAL for settings, schedules, subdomain, secret names and domains; the new version is active; the dummy secret still answers from the Worker; 14 governance objects. Then delete both throwaway resources and confirm. Never copy a real production secret into it.
+Production commands, permissions, abort conditions and ChatGPT's verification are in `OWNER_ACTION_PACKAGE.md`. Required token permissions: read for the snapshot (Workers Scripts Read, Workers Routes/Domains read where used, D1 read); for upload and deployment Workers Scripts Write; create a short-lived token and revoke it afterwards. Never paste it into chat.
+Abort conditions: script refuses (name, hash, binding drift); `strict` upload error; any compare difference other than timestamps and ids; bundle hash of the downloaded script differs; any prior step not recorded. On abort do nothing further; the active version is unchanged because a version upload does not deploy.
+Never use the isolated preview configuration (`wrangler.jsonc` in the zip) for production.
 
-## 6. Owner credential and zero-cost billing checklist (prerequisite for G3, not G1)
-- [ ] Billing page: record the real Actions allowance, this month's usage and other repositories drawing on it; abort if it cannot support the projection (idle run about 1-2 billed minutes; 12 runs/day; busy runs up to 50 minutes).
-- [ ] Actions spending limit is **$0** and no payment-bearing Actions budget exists; record the value and date.
-- [ ] Private-repository secrets `CF_ACCOUNT_ID`, `CF_D1_DATABASE_ID`, `CF_API_TOKEN` (D1-only, least privilege). The owner types them; never pasted into chat or committed. Environments are unavailable for private Free repositories, so these are repository-level.
-- [ ] Workflow added only from `release/lab-runner-in-private-repo.yml.example` in the private repository; re-verify the pinned action SHAs on the day.
-- [ ] No paid infrastructure or paid AI API.
-The runner's monthly cap (1200 estimated minutes) is a self-limit, not a billing control; the $0 limit is the control.
+## 5. Post-deployment acceptance (G2)
+Snapshot compare IDENTICAL (and ChatGPT's independent comparison); active version is the new one with the old id recorded; downloaded script SHA-256 equals the bundle hash (record both if normalised); within 10 minutes `/api/health` OK, collector heartbeats advance, `quorum_rule_state.evaluated_at` advances, section 2 counts not lower, no D1 read spike; every `trading_enabled` false; section 3 verification already passed; then section 6.
 
-## 7. Seven-day trial and acceptance (G3 then G4)
-Request: `docs/TRIAL_AUTHORIZATION_REQUEST.md` (prepared; the trial is not started). Record daily: billed minutes (Billing page versus the runner estimate), run duration, jobs per run, oldest pending job age, queued-to-done latency, GitHub schedule delay, one injected interruption and its recovery, duplicate-run refusals, D1 rows read per day.
-Pass: every run has a durable record; no stretch of more than 3 intervals without the dashboard saying so; billed minutes below the allowance and the **billing estimate within 20%** of the invoice (more than 20% difference: stop and recalibrate before continuing); no duplicate completion; no D1 budget CRITICAL caused by the runner; zero charges.
-Abort immediately: any charge or billing warning, allowance exhausted, repeated CRASHED or D1_ERRORS, any sign of credential exposure. Disable the schedule and report.
+## 6. Authenticated dashboard acceptance (OWNER; screenshots only of real pages, never edited)
+A. Before deployment (can be done now, on the old Worker): access is enforced (open the dashboard host in a private window: you must be sent to the Cloudflare Access login, not shown content); note the Access application and policy.
+B. After deployment (live, authenticated), desktop and phone width. Evidence per item: one screenshot with the page URL visible.
+| View | Expected |
+|---|---|
+| Unified dashboard `/app` and all six tabs | each loads, no error banner |
+| Overview, market status | four markets (XAUUSD, US30, BTCUSD, Step Index) each with provider, instrument and account scope |
+| Research and Strategy Evolution Lab | runner state is one of the nine states; a silent schedule is never HEALTHY; "unavailable" is shown as unavailable, never 0; governance banner absent after migration |
+| Strategy library and lineage | lineage roots shown; no strategy marked eligible without verified scoped evidence |
+| Paper research and MTF | paper only; no order control anywhere |
+| System health and governance | mode ENFORCING; collectors ONLINE |
+| Notifications and delivery history | only DEMO_REVIEW_ELIGIBLE and CRITICAL_RESEARCH_BLOCKER kinds; withdrawn notices show WITHDRAWN_BEFORE_DELIVERY or an owner withdrawal only after a delivered notice; no stale queued eligibility notice delivered |
+| Legacy owner terminal evidence | all five items listed as missing until re-recorded with provider and account scope |
+Do not fabricate evidence: an item not seen is reported as not seen.
 
-## 8. Fourteen-day operational acceptance (G5)
-Starts when G2 passes. Collectors fresh daily; daily report exactly once per day; runner records continuous once the runner is authorized; no unexplained DATA_UNAVAILABLE; no regression in `rl_*` counts; only the two permitted alert kinds; rollback target still available. Close the ledger after day 14.
+## 7. Credentials and zero-cost operation (G3; OWNER; none done)
+- Billing page: record real included Actions minutes, usage this month, and every other repository drawing on the allowance; abort if the projection (idle run about 1-2 billed minutes; 12 runs/day; busy runs up to 50) does not fit. Do not assume the allowance.
+- Actions spending limit $0 recorded with date; no payment-bearing Actions budget. The runner's 1200-minute cap is NOT a billing control.
+- Private repository settings: Actions allowed; workflow permissions read-only default; secrets `CF_ACCOUNT_ID`, `CF_D1_DATABASE_ID`, `CF_API_TOKEN` (D1-only least privilege) entered by the owner in the repository secrets page; no deploy key from the public repository; no secret in logs.
+- Workflow file only from `release/lab-runner-in-private-repo.yml.example`; verified against the approved limits on 2026-12-29: cron `17 */2 * * *`, `timeout-minutes: 50`, `LOOP_MINUTES: 35`, `RUNNER_MAX_JOBS: 40`, `RUNNER_INTERVAL_SECONDS: 7200`, `RUNNER_MONTHLY_MINUTES_CAP: 1200`, `RUNNER_MODE: drain`, `permissions: {contents: read}`, `persist-credentials: false`, `QUORUM_PRIVATE_MODE: required`. Re-verify the pinned action SHAs (`actions/checkout`, `actions/setup-python`) on the day and set the package version and manifest pin `9b8890c3…7602`.
+- Emergency disable: repository, Actions, the workflow, Disable workflow; or delete the three secrets. Verify the dashboard shows the schedule silent.
 
-## 9. Remaining blockers
-G1 prerequisites not yet met: #114 unmerged, ChatGPT certification pending, owner approval absent, snapshots and dry-run comparison not yet produced. Unchanged: Gold calendar SQL unapplied, no holdout release before parity evidence, no strategy semantic change, all real and automated demo trading disabled.
+## 8. Seven-day trial (G3 then G4)
+Overlap rule: the trial counts toward the 14-day acceptance only if production configuration is unchanged during it and every section 9 criterion was measured from its first day.
+Measure daily: billed Actions minutes (Billing page) against the runner estimate; run duration and schedule delay; jobs per run; oldest pending job age; queue backlog and recovery; duplicate-run refusals; interrupted-job recovery; D1 rows read; private-package validation result per run; notification reliability; dashboard health accuracy against what actually happened.
+Pass (all): zero charges; billing estimate within 20% of the invoice; no duplicate job completion; no unauthorized strategy promotion; no credential exposure; no unexplained missing run record; no runner-caused critical D1 budget condition.
+Pause (stop the schedule, investigate, resume only with approval): estimate error above 20%; two consecutive late runs without a dashboard warning; D1 budget WARNING caused by the runner.
+Fail: any pass criterion broken and not explained and fixed.
+Abort at once (disable the workflow): any charge or billing warning, allowance exhausted, repeated CRASHED or D1_ERRORS, credential exposure, an unauthorized promotion.
+Failure injection: done in isolation by the test suite (`tests/test_drain_runner.py`, 18 tests: crash, stale lease, duplicates, private package unavailable, monthly cap). A deliberate cancellation of a production run is done only by the owner, once, with the schedule otherwise untouched, during the trial; the next run must reap it and resume the job once. Frequency stays at two hours; any change needs measured evidence and a new approval.
+
+## 9. Fourteen-day operational acceptance (G5)
+Starts when G2 passes (or earlier only under the overlap rule). Daily record: collectors available and fresh; provider outages shown as degraded, not as healthy; the daily research report delivered exactly once per scheduled day; runner records continuous; research history durable; no unexplained missing data; notifications only for the two permitted kinds and none false; no demo-readiness claim without verified scoped evidence; D1 and Actions consumption stable; zero unauthorized charges; section 2 counts never fall; ordinary interruptions recovered; rollback target still available. A valid NO_EDGE research result is acceptable; no profitable strategy is required. Do not claim acceptance before day 14 has real observations.
+
+## 10. Market and provider readiness (external blockers, separate from deployment blockers)
+Status taken from the ledger and the 2026-12-29 holdout query, not re-measured today.
+| Market | Position | External blocker |
+|---|---|---|
+| XAUUSD | Gold `parity_status` PENDING_TRAINING_PARITY; no Gold holdout; two unexplained missing-data gaps; calendar SQL unapplied | authorized training-parity evidence and authoritative calendar evidence, then separate approval |
+| US30 | holdout spent (BIQUOTE_AGGREGATE); two unexplained gaps | owner evidence for provider and account scope; no new family to bypass the spent holdout |
+| BTCUSD | holdout spent (BIQUOTE_AGGREGATE) | same |
+| Step Index | holdout spent (DERIV_PUBLIC); native cTrader feed has four genuine outage gaps; feeds kept separate | owner re-recording of legacy terminal evidence with provider and account scope |
+Owner evidence needed: for each terminal-evidence item, the provider, account profile, symbol and the original terminal output, re-recorded so that `execution_status_for` accepts it. No candles, spreads, swaps, execution evidence or calendar rows are manufactured. A blocked market does not stop the other three or the application.
+
+## 11. Remaining blockers by severity
+| Severity | Blocker | Owner of action |
+|---|---|---|
+| Gate-critical | PR #115 and #114 merge and green CI | ChatGPT / owner |
+| Gate-critical | Test T1 (isolated deployment-method and migration-execution test) | owner |
+| Gate-critical | Production before-snapshot and independent comparison | owner, ChatGPT |
+| Gate-critical | ChatGPT certification; owner approval for G1 | ChatGPT, owner |
+| Later gate | Credentials, billing evidence, trial authorization (G3) | owner |
+| External | Gold parity and calendar evidence; terminal evidence re-recording | owner / providers |
+| Later gate | Proprietary removal authorization (G6) | owner |

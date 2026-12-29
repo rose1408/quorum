@@ -32,3 +32,7 @@ Live database compatibility, authenticated dashboard behaviour, unattended runne
 
 ## Standing state
 Advisory and paper only; all real and automated demo trading disabled. Gold `parity_status` stays `PENDING_TRAINING_PARITY` (holdout not consumed). The calendar-evidence SQL is unapplied. The 19 advisory-evidence classifications and the six frozen strategy definitions are unchanged. PR #82 is untouched.
+
+## Addendum 2026-12-29: validated software versus later commits
+The validated software is public `3d425b5` with the bundle above. PR #115 changes `cloud/governance-schema.sql` and tests only (the SQL is not part of the bundle; the JavaScript release-integrity test confirms the committed bundle still equals a rebuild on the PR branch). PR #114 changes `docs/` only. Neither requires a rebuild; final-1 keeps its identity.
+Honesty note on evidence: the full public Python and JavaScript suites were executed by Claude in the build workspace on `3d425b5` (not on the later documentation commits); the focused governance tests and the full JavaScript suite were re-executed on the PR #115 branch; CI results for #114 and #115 are listed in the PRs.

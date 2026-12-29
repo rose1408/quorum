@@ -973,3 +973,21 @@ Public main `3d425b5`; private build `c477d1b`; bundle `96996b39…e987`; manife
 | Gates (G1 migration and deployment, G2 post-deployment acceptance, G3 trial GO, G4 trial acceptance, G5 14-day acceptance, G6 removal) | defined in `FINAL_CUTOVER_PACKAGE.md` section 0; none satisfied yet |
 | Seven-day trial authorization request | PREPARED (`TRIAL_AUTHORIZATION_REQUEST.md`); trial NOT approved, NOT started |
 | Production recommendation | NO-GO until G1 prerequisites are met |
+
+## 2026-12-29 checkpoint 9: governance migration resolved, deployment method decided, readiness classification
+Production inspected read-only (2026-12-29): none of `rl_identity`, `rl_reservations`, `rl_exp_claims` exists. Defect found and fixed in PR #115: `cloud/governance-schema.sql` created only `rl_identity` and its index (no append-only triggers, no runner tables), contradicting the Python ledger and the governance map. Governance map corrected (UNMIGRATED refuses promotion; qp-3 section added). Bundle and manifest unchanged (the SQL is not bundled).
+
+| Item | Classification |
+|---|---|
+| Release identity final-1 (bundle `96996b39…e987`, manifest `9b8890c3…7602`, public `3d425b5`, private build `c477d1b`) | VERIFIED COMPLETE (hashes also checked by ChatGPT) |
+| Regression and runtime: Python 1003, JS 447, private 53 / 22, Node runtime 33, Windows workerd 24/0 | VERIFIED COMPLETE (re-executed 2026-12-29 in the build workspace; workerd and upload rehearsal executed by the owner) |
+| Seven review corrections, frozen semantics, qp-3, notification eligibility and withdrawal, data-rights guard, drain runner, read-budget protections, dashboard unavailable-data handling | VERIFIED COMPLETE (covered by the full suites above) |
+| Governance migration SQL (complete additive set), isolated migration, interruption, idempotency, fail-closed tests | VERIFIED COMPLETE in isolation; PR #115 awaiting merge. Application through D1 tooling: AWAITING OWNER AUTHORIZATION (test T1) |
+| Configuration-preserving deployment method | IMPLEMENTED BUT UNVERIFIED (script tested against a local mock only; Cloudflare behaviour proven only by test T1 and the before/after snapshot) |
+| Rollback and recovery procedure (version, configuration, database, schema kept distinct; Time Travel limits documented) | PARTIAL: documented; version rollback and snapshot comparison are not rehearsed on Cloudflare (owner T1 covers the snapshot and upload path) |
+| Production snapshot of bindings, secrets (names), cron, routes, Access | MISSING (needs owner checkpoint 1; the connector cannot read them) |
+| Authenticated dashboard acceptance | AWAITING OWNER AUTHORIZATION (after deployment) |
+| Credentials, $0 billing evidence, private runner activation, 7-day trial | AWAITING OWNER AUTHORIZATION |
+| 14-day operational acceptance | AWAITING GENUINE OBSERVATION |
+| Gold parity, calendar evidence, terminal evidence re-recording | EXTERNALLY BLOCKED |
+| Proprietary source removal | AWAITING OWNER AUTHORIZATION (prepared, not executed) |

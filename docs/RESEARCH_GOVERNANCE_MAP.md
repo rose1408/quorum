@@ -25,13 +25,13 @@ No new engine and no change to any active strategy semantics. Follow-up needing 
 
 Tables (additive, append-only, same D1 as the Worker): `rl_identity` (artifact to lineage root, fingerprint version `sfp-1`/`spec-1`, relation
 NEW / SEMANTIC_MATCH / EXACT_ONLY, engine), `rl_reservations` (atomic holdout reservations; denied rows stay as audit) and `rl_exp_claims`
-(atomic experiment claims: CLAIM / DONE / ABORT). SQL: `cloud/governance-schema.sql` (identical to the Python schema, tested).
+(atomic experiment claims: CLAIM / DONE / ABORT). SQL: `cloud/governance-schema.sql`: the complete additive set (3 tables, 2 named indexes, 6 append-only triggers) identical to what the Python ledger creates, tested. Corrected 2026-12-29 (PR #115): earlier it created only `rl_identity` and its index.
 
 | Decision point | Enforcement | On registry failure |
 |---|---|---|
 | Register an experiment (Lab `research_round`) | one winner per (lineage, kind, dataset, params): `HYPOTHESIS_ALREADY_INVESTIGATED` / `INVESTIGATION_IN_PROGRESS`; abandoned claims expire after 1 h | refused, no work started |
 | Access a holdout (Lab, Discovery) | existing clash check, then earliest overlapping reservation per lineage and market wins; an overlapping holdout of an identity-less legacy record from another root denies as `HISTORICAL_LINEAGE_UNCERTAIN` | denied (fail closed) |
-| Promote (STRESS_TESTED and later; V8 / V12 shadow starts) | registered, not corrupt, no lineage rejection | denied; Worker mode `UNMIGRATED` (tables absent) allows and says so |
+| Promote (STRESS_TESTED and later; V8 / V12 shadow starts) | registered, not corrupt, no lineage rejection | denied. Worker mode `UNMIGRATED` (tables absent) REFUSES promotion with `GOVERNANCE_NOT_INITIALISED` (fail closed); mode `UNAVAILABLE` (read failure) refuses with `GOVERNANCE_UNAVAILABLE` |
 | Multiple-testing accounting (Discovery) | Sidak look count = max(discovery count, shared cross-engine holdout looks), pooled by instrument + provider only | discovery returns `GOVERNANCE_UNAVAILABLE` |
 | Rule runner, VTA | static specs registered once per UTC day (`registerStatic`); VTA stays exploratory, never promotable | registration is best-effort; collection unaffected |
 
@@ -39,4 +39,7 @@ Limits (documented, not hidden): a match is a normalized structural match, not p
 rewrites are not detected; Sidak pooling is conservative for overlapping hypotheses and p-values are approximate; the Lab's holdout gate still uses its
 fixed margins and only reports the look count (enforcing the correction would change that gate and needs owner approval). Existing records are never
 rewritten; legacy records without identity stay `LEGACY_UNREGISTERED` and block fresh holdout allocation where lineage is uncertain.
-Migration checkpoint: creating the three tables in production is a production migration and needs separate owner approval.
+Migration checkpoint: creating the three tables in production is a production migration and needs separate owner approval. Production inspection (read-only, 2026-12-29) found none of the three tables present. Who creates what: the Worker only probes `rl_identity` (mode ENFORCING / UNMIGRATED / UNAVAILABLE); the Python runner's `ResearchLedger` initialisation creates all three tables, both indexes and all append-only triggers by itself (`CREATE ... IF NOT EXISTS`) the first time it starts, so the runner would self-migrate if started first. The explicit SQL exists so the owner controls the moment and can verify it before the runner is activated.
+
+## Qualification policy qp-3 (current)
+One-sided test with a serial-dependence-adjusted effective sample size, Bonferroni correction across the holdout look count of all engines. Documented limits become promotion blockers with reason `STATISTICAL_VALIDITY_NOT_ESTABLISHED` (SMALL_SAMPLE, NEGATIVE_SKEW, HIGHER_ORDER_DEPENDENCE): they mean validity is not established, never "rejected". Records made under qp-1 keep their verdict; `reassess_report()` lists, read-only, which verdicts predate qp-3. The lab's holdout gate keeps its fixed margins and only reports the look count.
