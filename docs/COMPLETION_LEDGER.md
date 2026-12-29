@@ -967,7 +967,9 @@ Public main `3d425b5`; private build `c477d1b`; bundle `96996b39…e987`; manife
 | Isolated upload rehearsal: remote SHA-256 equals local, 11 ms startup, temporary Worker deleted and absence verified | VERIFIED (owner, ChatGPT) |
 | Production `43b343b6-…` unchanged, 100% traffic | VERIFIED (ChatGPT) |
 | Rollback rehearsal (isolated) | VERIFIED |
-| Production rollback and migration procedure, credential and $0 billing checklist, dashboard acceptance, 7-day trial and 14-day acceptance | PREPARED, NOT EXECUTED |
+| Production rollback scope, configuration-preserving deployment method, migration verification, credential and $0 billing checklist, dashboard acceptance, 7-day trial (20% billing tolerance) and 14-day acceptance | PREPARED, NOT EXECUTED |
 | Proprietary removal approval package | PREPARED, NOT EXECUTED |
 | Governance migration, deployment, credentials, schedule, trial, authenticated dashboard check, 14-day acceptance | OWNER-ONLY, NOT DONE |
-| Production recommendation | NO-GO until `FINAL_CUTOVER_PACKAGE.md` section 8 gates are satisfied |
+| Gates (G1 migration and deployment, G2 post-deployment acceptance, G3 trial GO, G4 trial acceptance, G5 14-day acceptance, G6 removal) | defined in `FINAL_CUTOVER_PACKAGE.md` section 0; none satisfied yet |
+| Seven-day trial authorization request | PREPARED (`TRIAL_AUTHORIZATION_REQUEST.md`); trial NOT approved, NOT started |
+| Production recommendation | NO-GO until G1 prerequisites are met |

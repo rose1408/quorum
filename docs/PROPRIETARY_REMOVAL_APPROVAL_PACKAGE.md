@@ -3,7 +3,7 @@
 Purpose: let the owner decide. Nothing is removed, no history is rewritten, no PR is opened for this.
 
 ## Preconditions (all must hold first)
-1. Production runs final-1 and a full healthy UTC day has been observed.
+1. Gate G2 passed, production runs final-1 and a full healthy UTC day has been observed (this is Gate G6, separate from deployment).
 2. The private package verifies at runtime (release gate PASS, runner exit 3 path tested, private package present).
 3. The private Worker/runner path is proven; rollback target retained.
 Removing the public copies earlier would make the public Worker fail closed with `PRIVATE_MODULE_MISSING`.
