@@ -1,0 +1,12 @@
+{
+  // THROWAWAY test Worker for test T1 only. Never the production Worker. Replace PASTE_DATABASE_ID with the id printed by "d1 create quorum-deploy-test-db".
+  "name": "quorum-deploy-test",
+  "main": "test.mjs",
+  "compatibility_date": "2026-11-30",
+  "workers_dev": true,
+  "preview_urls": false,
+  "vars": { "PLAIN": "hello" },
+  "triggers": { "crons": ["0 3 * * *"] },
+  "d1_databases": [ { "binding": "DB", "database_name": "quorum-deploy-test-db", "database_id": "PASTE_DATABASE_ID" } ],
+  "observability": { "enabled": false }
+}

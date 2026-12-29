@@ -2,8 +2,8 @@
 // usage: node snapshot.mjs take <accountId> <scriptName> <outFolder> [<earlier folder whose .salt to reuse>]       |       node snapshot.mjs compare <folderBefore> <folderAfter>
 // CF_API_TOKEN (read permissions) comes from the environment. An endpoint that answers an error is recorded as {"unavailable":<status>}: check that item in the dashboard instead.
 import {mkdirSync,writeFileSync,readFileSync,readdirSync,existsSync} from "node:fs";import {join} from "node:path";import {createHash,createHmac,randomBytes} from "node:crypto";
-const [cmd,a,b,c,d]=process.argv.slice(2);const API=process.env.CF_API_BASE||"https://api.cloudflare.com/client/v4",TOKEN=process.env.CF_API_TOKEN;
-if(process.env.CF_API_BASE&&!/^http:\/\/127\.0\.0\.1[:/]/.test(API)){console.error("CF_API_BASE may only point to 127.0.0.1");process.exit(1);}
+const [cmd,a,b,c,d]=process.argv.slice(2);const TB=process.env.QUORUM_TEST_API_BASE,API=TB||"https://api.cloudflare.com/client/v4",TOKEN=process.env.CF_API_TOKEN;   // the official HTTPS API unless a LOCAL mock is named
+if(TB&&!/^http:\/\/127\.0\.0\.1:\d+$/.test(TB)){console.error("QUORUM_TEST_API_BASE may only be http://127.0.0.1:<port>");process.exit(1);}
 process.on("uncaughtException",e=>{console.error("STOP: "+String(e&&e.message||e).replace(TOKEN||"\u0000","[token]").slice(0,200));process.exit(1);});
 const NOISE=new Set(["modified_on","created_on","etag","last_deployed_from","deployment_id","id_version","version_id","handlers"]);
 const clean=x=>Array.isArray(x)?x.map(clean):x&&typeof x==="object"?Object.fromEntries(Object.keys(x).filter(k=>!NOISE.has(k)).sort().map(k=>[k,clean(x[k])])):x;

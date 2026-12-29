@@ -1,0 +1,119 @@
+# Test T1: isolated deployment-method test (one package; Windows CMD; beginner friendly)
+
+What this proves, on Cloudflare itself and with harmless dummy data: that uploading a new version with INHERITED bindings keeps a secret, a plain variable, a D1 binding, a cron trigger and the URL settings; that going live is a separate step; that the before/after comparison catches changes; what a rollback does and does not restore; and that the governance SQL runs under D1.
+It touches ONLY two things that you create now: a Worker named `quorum-deploy-test` and a database named `quorum-deploy-test-db`. It never touches `quorum-ai`, `quorum-preview-rehearsal-partc1`, `quorum-ai-research-db`, Music Inc or Premium Fusion AI. You delete both at the end.
+Time: about 40 minutes. Nothing here is billed. Never paste a token into chat.
+
+## 0. Safety rules (read once)
+- Work only in the new empty folder `C:\quorum-t1`. Never run these commands from a folder that contains a production `wrangler.jsonc`.
+- Every command below names `quorum-deploy-test` or `quorum-deploy-test-db` explicitly. If any command or output mentions `quorum-ai`, STOP and tell ChatGPT.
+- The scripts refuse to run against `quorum-ai` while `DEPLOY_TEST=1` is set, and refuse to run against anything except `quorum-deploy-test` in that mode. They also refuse if the Worker has the production binding shape.
+- The scripts talk only to the official `https://api.cloudflare.com/client/v4`. The only exception is a localhost mock (`QUORUM_TEST_API_BASE=http://127.0.0.1:<port>`) used for testing the scripts without Cloudflare; never set it yourself.
+- The token is read from your CMD window only. Close the window at the end.
+
+## 1. Preparation
+1. Create the folder and put the kit in it: `mkdir C:\quorum-t1` then unzip `quorum-t1-kit.zip` there (files: `deploy-inherit.mjs`, `snapshot.mjs`, `governance-schema.sql`, `wrangler.jsonc`, `test.mjs`, `test2.mjs`). Check the three file hashes against the list at the bottom of this page: `certutil -hashfile deploy-inherit.mjs SHA256` (same for the other two).
+2. Cloudflare dashboard, My Profile, API Tokens, Create Token, Custom token: account-scoped to your account, permissions Workers Scripts: Edit and D1: Edit, expiry within 1 day. Copy it once.
+3. Open CMD:
+```
+cd /d C:\quorum-t1
+set CF_API_TOKEN=
+set /p CF_API_TOKEN=Paste token then press Enter: 
+set ACCT=PASTE_YOUR_32_CHARACTER_ACCOUNT_ID
+set CLOUDFLARE_API_TOKEN=%CF_API_TOKEN%
+set CLOUDFLARE_ACCOUNT_ID=%ACCT%
+node --version
+```
+Expected: a Node version number (22 or later is fine).
+
+## 2. Create the throwaway resources
+```
+npx wrangler@4.177.0 d1 create quorum-deploy-test-db
+```
+Copy the `database_id` it prints. Open `wrangler.jsonc` in Notepad and replace `PASTE_DATABASE_ID`, then save.
+```
+npx wrangler@4.177.0 deploy --config wrangler.jsonc
+(echo dummy)| npx wrangler@4.177.0 secret put DUMMY --name quorum-deploy-test
+```
+Expected: the deploy prints a `https://quorum-deploy-test.<yourname>.workers.dev` address and the cron schedule; the secret command says success. Test it (replace the address):
+```
+curl https://quorum-deploy-test.YOURNAME.workers.dev
+```
+Expected: `v1 | secret present | plain=hello | d1 bound`.
+Stop if: the deploy mentions any other Worker name.
+
+## 3. Snapshot before
+```
+node snapshot.mjs take %ACCT% quorum-deploy-test t1-before
+```
+Expected: six lines, each `ok` (a `domains` line may say `UNAVAILABLE 404`: acceptable, note it). Keep the hidden file `t1-before\.salt` on your computer; never send it.
+
+## 4. Strict inheritance upload, then separate activation
+```
+set DEPLOY_TEST=1
+copy /y test2.mjs test.mjs
+node deploy-inherit.mjs %ACCT% quorum-deploy-test test.mjs t1-before\settings.json
+```
+Expected: `active deployment: <id> 100%`, `bindings to inherit (3, names only): PLAIN, DUMMY, DB` (the order may differ), `DRY RUN only`. (Here `test.mjs` is now the "v2" code; the original v1 code is what is live.)
+```
+node deploy-inherit.mjs %ACCT% quorum-deploy-test test.mjs t1-before\settings.json --apply
+```
+Type `UPLOAD quorum-deploy-test` when asked. Expected: `VERSION UPLOADED, NOT LIVE. version id: <uuid>`. Copy the uuid.
+```
+curl https://quorum-deploy-test.YOURNAME.workers.dev
+```
+Expected: still `v1 ...` (the new version is not live yet). If it already says v2: tell ChatGPT (activation is not separate).
+```
+node deploy-inherit.mjs %ACCT% quorum-deploy-test test.mjs t1-before\settings.json --deploy PASTE_THE_UUID
+```
+Expected: `version ... resolves exactly the live binding names.` then it asks you to type `DEPLOY quorum-deploy-test <first 8 characters>`; then `DEPLOYED. active deployment now: <uuid> 100%`.
+```
+curl https://quorum-deploy-test.YOURNAME.workers.dev
+```
+Expected: `v2 | secret present | plain=hello | d1 bound`. This proves the secret, the variable and the D1 binding were inherited.
+Stop and report if: the script prints STOP (copy the line exactly), `strict` upload error, `secret MISSING`, `d1 MISSING`.
+
+## 5. Compare before and after
+```
+node snapshot.mjs take %ACCT% quorum-deploy-test t1-after t1-before
+node snapshot.mjs compare t1-before t1-after
+```
+Expected: `RESULT: IDENTICAL (timestamps and ids ignored)` (the cron, URL settings, secret names, variable hashes, bindings and compatibility settings all unchanged). Any `DIFFERS` line: do not continue; keep both folders.
+
+## 6. Rollback verification
+1. List versions: `npx wrangler@4.177.0 deployments list --name quorum-deploy-test` and note the id of the first deployment (v1).
+2. `npx wrangler@4.177.0 rollback PASTE_V1_ID --name quorum-deploy-test` (confirm when asked). Then `curl` the address: expected `v1 | ...`.
+3. `node snapshot.mjs take %ACCT% quorum-deploy-test t1-rollback t1-before` and `node snapshot.mjs compare t1-before t1-rollback`. Record the result (identical or which files differ).
+4. Drift experiment (what rollback does NOT repair): in the Cloudflare dashboard open `quorum-deploy-test`, Settings, Triggers: change the cron to `*/10 * * * *`; Settings, Variables: change `PLAIN` to `changed`. Then `npx wrangler@4.177.0 rollback PASTE_V1_ID --name quorum-deploy-test` again (use the v1 id), and `node snapshot.mjs take %ACCT% quorum-deploy-test t1-drift t1-before`, `node snapshot.mjs compare t1-before t1-drift`.
+Record exactly which of code, variable and cron came back and which did not. Those observations replace the assumptions about rollback in the cutover package for your account.
+
+## 7. Governance SQL on the throwaway database
+```
+npx wrangler@4.177.0 d1 execute quorum-deploy-test-db --remote --file governance-schema.sql
+npx wrangler@4.177.0 d1 execute quorum-deploy-test-db --remote --command "SELECT COUNT(*) AS n FROM sqlite_master WHERE tbl_name IN ('rl_identity','rl_reservations','rl_exp_claims')"
+```
+Expected: `n` = 14. Then run the same `--file` command a second time (expected: no error) and the count again (still 14).
+Append-only check:
+```
+npx wrangler@4.177.0 d1 execute quorum-deploy-test-db --remote --command "INSERT INTO rl_identity(artifact_id,engine,fp_version,semantic_fp,source_sha256,lineage_root,relation,linked_to,at) VALUES ('a','lab','sfp-1','f','s','a','NEW',NULL,1)"
+npx wrangler@4.177.0 d1 execute quorum-deploy-test-db --remote --command "UPDATE rl_identity SET engine='x'"
+```
+Expected: the insert succeeds; the update FAILS with `research evidence is append-only`. Also check the file hash: `certutil -hashfile governance-schema.sql SHA256` equals `b9462195a8b2e8ff9dc9617d5d7ddf6a1692b8b23fe6fee7900d247b979be20d`.
+
+## 8. Cleanup (only the two temporary resources)
+Check each name character by character before pressing Enter.
+```
+set DEPLOY_TEST=
+npx wrangler@4.177.0 delete --name quorum-deploy-test
+npx wrangler@4.177.0 d1 delete quorum-deploy-test-db
+```
+Then in the dashboard confirm that `quorum-deploy-test` no longer appears under Workers and `quorum-deploy-test-db` no longer appears under D1, and that `quorum-ai`, `quorum-ai-research-db` and every other item are still there. Revoke the API token (My Profile, API Tokens). Close the CMD window. You may delete `C:\quorum-t1` after sending the evidence.
+
+## 9. Evidence to return to ChatGPT
+Zip the folders `t1-before`, `t1-after`, `t1-rollback`, `t1-drift` WITHOUT the hidden `.salt` files; the text of every command output from sections 2 to 7 (copy from CMD); the four `curl` outputs; the two `compare` results for step 6; the SQL hash line; confirmation of both deletions and the token revocation, with times in Manila and UTC.
+
+## 10. Pass criteria
+All of: section 4 curl after upload shows v1 and after activation shows v2 with secret present, plain=hello, d1 bound; section 5 compare IDENTICAL; section 7 gives 14, re-run clean, update refused; cleanup confirmed and nothing else touched. Section 6 is an observation, not pass/fail. If section 4 or 5 fails, the production method is replaced by the Wrangler fallback and T1 is repeated with it; no production change happens meanwhile.
+
+## File hashes (verify before use)
+`deploy-inherit.mjs` SHA-256 `7395601288d0f071b49b106a08ac89eee1c476a69bfeda3e8aa4770ba0d3dfda`; `snapshot.mjs` SHA-256 `af575aae6a124f6acd589884ff8e0c2809c0f942a45399317972c958b19cb5b8`; `governance-schema.sql` SHA-256 `b9462195a8b2e8ff9dc9617d5d7ddf6a1692b8b23fe6fee7900d247b979be20d`.
