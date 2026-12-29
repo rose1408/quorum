@@ -1,4 +1,5 @@
 # Owner action package (Windows CMD; prepared 2026-12-29; nothing executed)
+This is the single consolidated list of owner actions for the final cutover. Order: checkpoint 1 (read-only snapshot, redo on the day), T1B (isolated), then G1 execution only after ChatGPT certifies and you approve in writing.
 
 Five checkpoints, in order. Each one stops at a result you send back to ChatGPT. Never paste a token, secret or password into chat; type them only into your own CMD window or the Cloudflare/GitHub pages, then close the window.
 Tools: Node.js (already used for the workerd test), `docs\owner-tools\snapshot.mjs`, `docs\owner-tools\deploy-inherit.mjs`, and the unzipped `final-1` folder. `ACCT` below is your Cloudflare account id (dashboard, Workers & Pages, right-hand side).
@@ -19,8 +20,8 @@ Also record from the dashboard: the Access application and policy for the dashbo
 Stop if: the active version is not `43b343b6-…`; the Worker shows a split deployment.
 Evidence to return: the `before` folder (zip it), the printed hashes, the bookmark, the Access screenshot.
 
-## Checkpoint 2: isolated test T1
-Follow `docs/T1_OWNER_PACKAGE.md` (single package, includes the kit contents, rollback verification and cleanup of only the two temporary resources). Evidence list is in its section 9. Nothing touches `quorum-ai`.
+## Checkpoint 2: isolated test T1 and the short repeat T1B
+T1 was completed on 2026-12-29 (see `docs/RELEASE_EVIDENCE_final-1.md`). The corrected tools need only the short repeat T1B in section 11 of `docs/T1_OWNER_PACKAGE.md` (new Worker and database, about 20 minutes, nothing touches `quorum-ai`). Background: `docs/T1_OWNER_PACKAGE.md` (single package, includes the kit contents, rollback verification and cleanup of only the two temporary resources). Evidence list is in its section 9. Nothing touches `quorum-ai`.
 
 ## Checkpoint 3: G1 execution (only after ChatGPT says G1 is approved and you approve in writing)
 Purpose: apply the governance migration and deploy final-1 with configuration inherited.
@@ -29,9 +30,9 @@ Purpose: apply the governance migration and deploy final-1 with configuration in
 3. Migration: `npx wrangler@4.177.0 d1 execute quorum-ai-research-db --remote --file governance-schema.sql`; then run the four verification queries of section 3. Stop if the row count is not 14 or any protected count fell.
 4. Dry run: `set DEPLOY_TEST=` then `node deploy-inherit.mjs %ACCT% quorum-ai worker.single.mjs before2\settings.json`. Expected: `active deployment: 43b343b6-… 100%`, the bundle hash, `bindings to inherit (11, names only)` equal to your recorded bindings, and `DRY RUN only`.
 5. Upload (not live yet): same command with `--apply`; it asks you to type `UPLOAD quorum-ai`; note the version id it prints; traffic is unchanged. Deploy: same command with `--deploy <version id>`; it checks the version resolves exactly your 11 binding names, then asks you to type `DEPLOY quorum-ai <first 8 characters>`; it prints the active deployment afterwards.
-6. `node snapshot.mjs take %ACCT% quorum-ai after before` and `node snapshot.mjs compare before2 after`: must print IDENTICAL.
+6. `node snapshot.mjs take %ACCT% quorum-ai after before2` and `node snapshot.mjs compare before2 after --expect-active <the new version id>`: must print IDENTICAL (exit code 0) and `ACTIVE VERSION is the expected`. UNVERIFIED (exit 2) or DIFFERS means stop. Do not use `--url` against production unless the address is reachable without the Access login; otherwise confirm the running version in the authenticated dashboard and with ChatGPT.
 7. Download check: dashboard, quorum-ai, the deployed script SHA-256 equals the bundle hash (record both if normalised).
-Stop conditions: any script refusal; `strict` error; compare difference; hash mismatch. If anything fails after step 5, follow the emergency procedure of cutover package section 1 (dashboard rollback to the recorded version, then compare).
+Stop conditions: any script refusal; `strict` error; compare difference; hash mismatch. If anything fails after step 5, follow the emergency procedure of cutover package section 1 and 1a-1c: `node deploy-inherit.mjs %ACCT% quorum-ai worker.single.mjs before2\settings.json --rollback 43b343b6-dd9e-4c16-a169-25a7a839e200` (typed confirmation `ROLLBACK quorum-ai 43b343b6`), wait for the verified message, take a snapshot and compare with `--expect-active 43b343b6-dd9e-4c16-a169-25a7a839e200`, restore cron by hand only if `schedules.json` differs, and never edit variables, secrets or cron in the dashboard in between.
 Evidence: all outputs, `after` folder, version ids, times in Manila and UTC.
 
 ## Checkpoint 4: G2 dashboard acceptance

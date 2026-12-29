@@ -116,8 +116,21 @@ Zip the folders `t1-before`, `t1-after`, `t1-rollback`, `t1-drift` WITHOUT the h
 All of: section 4 curl after upload shows v1 and after activation shows v2 with secret present, plain=hello, d1 bound; section 5 compare IDENTICAL; section 7 gives 14, re-run clean, update refused; cleanup confirmed and nothing else touched. Section 6 is an observation, not pass/fail. If section 4 or 5 fails, the production method is replaced by the Wrangler fallback and T1 is repeated with it; no production change happens meanwhile.
 
 ## File hashes (verify before use)
-`deploy-inherit.mjs` SHA-256 `3833967ab961808d6ab5e70153f6d196e8b514dd71ed29fcc4e51b9dedb5459b`; `snapshot.mjs` SHA-256 `983b076659451dfdcb1c0e817486c827fdb826437649e9243c105d8201fe1d01`; `governance-schema.sql` SHA-256 `b9462195a8b2e8ff9dc9617d5d7ddf6a1692b8b23fe6fee7900d247b979be20d`.
+`deploy-inherit.mjs` SHA-256 `f8538a2c508d88411edd98ee30b5960a5d0a3f7a62a1c1d9d996c4323ea03845`; `snapshot.mjs` SHA-256 `8c748c18a7f22311ba2975ec2ab1514177b935ec1696aafca364b70f6c1eaf3e`; `governance-schema.sql` SHA-256 `b9462195a8b2e8ff9dc9617d5d7ddf6a1692b8b23fe6fee7900d247b979be20d`.
 
 
 ## Activation evidence (added)
 `--apply` writes `upload-evidence-<name>.json` (version id, version number, bundle hash, script etag, the version active at upload time) in the folder where you ran it. Run `--deploy` from the SAME folder: it refuses if the evidence is missing, the version id or bundle differs, the active version changed since the upload, another version was staged after the upload, or the version's resolved bindings or etag no longer match. After the deployment it re-reads the active deployment and prints success only if it is exactly that version at 100%. Keep the evidence file with the other results.
+
+
+## 11. T1B: short repeat for the corrected tools (new throwaway resources; nothing touches quorum-ai)
+Why: the first T1 proved strict inheritance, activation, rollback, cron drift and the D1 migration. It also showed the original snapshot compared annotations and the latest uploaded version instead of the active one. T1B proves only the corrected parts. Do NOT repeat the D1 migration test or the drift experiment.
+1. New folder `C:\quorum-t1b`; unzip the NEW kit (hashes in section 10 of this file once ChatGPT has confirmed them); short-lived token as before (`set /p CF_API_TOKEN=`).
+2. Repeat sections 2 and 3 of this package (new throwaway database and Worker with the dummy secret; take `t1b-before`).
+3. `node deploy-inherit.mjs %ACCT% quorum-deploy-test test.mjs t1b-before\settings.json --apply`, then `--deploy <id> --url https://<your-test-worker>.workers.dev --expect "v2"` (type the confirmation). Expected: `DEPLOYED and VERIFIED` and `RUNTIME CONFIRMED`.
+4. `node snapshot.mjs take %ACCT% quorum-deploy-test t1b-after t1b-before` then `node snapshot.mjs compare t1b-before t1b-after --expect-active <v2 id>`. Expected: `RESULT: IDENTICAL`, `ACTIVE VERSION is the expected`, `active_version.json` SAME, annotations not reported as a difference.
+5. `node deploy-inherit.mjs %ACCT% quorum-deploy-test test.mjs t1b-before\settings.json --rollback <v1 id> --url https://<your-test-worker>.workers.dev --expect "v1"`. Expected: `ROLLBACK DEPLOYMENT VERIFIED` and `RUNTIME CONFIRMED`; if it needs several attempts that is the propagation delay and is the evidence wanted. Then take `t1b-rb` and `compare t1b-before t1b-rb --expect-active <v1 id>`: IDENTICAL.
+6. Repeat step 3 (a new upload and activation, from a fresh `--apply`) and step 5 once more: the second rollback is the one that needed propagation time before. Record the attempt counts.
+7. Cleanup exactly as section 8; revoke the token.
+Send ChatGPT: all command outputs, the folders `t1b-before`, `t1b-after`, `t1b-rb` WITHOUT `.salt`, the two `upload-evidence-*.json` files. Never the token or any `.salt`.
+Pass criteria for formal certification: steps 3 to 6 print the expected results; `compare` IDENTICAL only for API-visible items; items marked NOT REPORTED or NOT COVERED were checked by hand in the dashboard and are listed in the evidence.
