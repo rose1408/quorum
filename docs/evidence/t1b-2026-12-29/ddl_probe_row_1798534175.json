@@ -1,0 +1,41 @@
+{
+ "stage": "row",
+ "recorded_utc": "2026-12-29T08:49:34.733Z",
+ "git": {
+  "head": "3d425b550ab9b0c9378841a2c9cbb5a0469eaf89",
+  "dirty": false,
+  "describe": "3d425b5"
+ },
+ "database": {
+  "name": "quorum-deploy-test-db",
+  "uuid": "1e4a0b57-fbe3-41a9-9257-d5d57e4854b2"
+ },
+ "baseline": null,
+ "database_info_after": {
+  "uuid": "1e4a0b57-fbe3-41a9-9257-d5d57e4854b2",
+  "name": "quorum-deploy-test-db",
+  "created_at": "2026-12-29T08:13:38.367Z",
+  "version": "production",
+  "num_tables": 9,
+  "file_size": 90112,
+  "running_in_region": "APAC",
+  "read_replication": {
+   "mode": "disabled"
+  },
+  "jurisdiction": null
+ },
+ "calls": [
+  {
+   "utc": "2026-12-29T08:49:33.824Z",
+   "statements": 1,
+   "statement_count_method": "quorum.d1.split_script",
+   "changed_db": true,
+   "changes": 1,
+   "rows_written": 4,
+   "rows_read": 1,
+   "size_after": 90112,
+   "sql_head": "INSERT INTO rl_identity(artifact_id,engine,fp_version,semantic_fp,sour",
+   "returned": []
+  }
+ ]
+}

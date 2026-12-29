@@ -1,0 +1,53 @@
+{
+ "stage": "table",
+ "recorded_utc": "2026-12-29T08:35:27.483Z",
+ "git": {
+  "head": "8f7f6c154e625d90d06feaf37e0ffb220f036f0a",
+  "dirty": false,
+  "describe": "8f7f6c1"
+ },
+ "database": {
+  "name": "quorum-deploy-test-db",
+  "uuid": "1e4a0b57-fbe3-41a9-9257-d5d57e4854b2"
+ },
+ "baseline": null,
+ "database_info_after": {
+  "uuid": "1e4a0b57-fbe3-41a9-9257-d5d57e4854b2",
+  "name": "quorum-deploy-test-db",
+  "created_at": "2026-12-29T08:13:38.367Z",
+  "version": "production",
+  "num_tables": 1,
+  "file_size": 24576,
+  "running_in_region": "APAC",
+  "read_replication": {
+   "mode": "disabled"
+  },
+  "jurisdiction": null
+ },
+ "calls": [
+  {
+   "utc": "2026-12-29T08:35:26.369Z",
+   "statements": 1,
+   "statement_count_method": "quorum.d1.split_script",
+   "changed_db": true,
+   "changes": 0,
+   "rows_written": 5,
+   "rows_read": 2,
+   "size_after": 24576,
+   "sql_head": "CREATE TABLE IF NOT EXISTS probe_pre(seq INTEGER PRIMARY KEY AUTOINCRE",
+   "returned": []
+  },
+  {
+   "utc": "2026-12-29T08:35:26.545Z",
+   "statements": 1,
+   "statement_count_method": "quorum.d1.split_script",
+   "changed_db": false,
+   "changes": 0,
+   "rows_written": 0,
+   "rows_read": 0,
+   "size_after": 24576,
+   "sql_head": "CREATE TABLE IF NOT EXISTS probe_pre(seq INTEGER PRIMARY KEY AUTOINCRE",
+   "returned": []
+  }
+ ]
+}

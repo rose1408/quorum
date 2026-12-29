@@ -1,4 +1,13 @@
 # Owner action package (Windows CMD; prepared 2026-12-29; nothing executed)
+## REMAINING OWNER ACTIONS (consolidated, 2026-12-29 18:xx Manila; production NO-GO; trading disabled)
+Done: T1 (first rehearsal), T1B (archive reviewed in `docs/T1B_CERTIFICATION_RECORD.md`), temporary resources deleted, token revoked. Not yet done and needed before G1:
+1. DECIDE (with ChatGPT) on T1B criteria 6 and 9: explicit waiver, or a short repeat on new throwaway resources (second upload/activate/rollback cycle; one rollback while cron drift is present). Claude does not waive them.
+2. DECIDE whether the governance-objects incident may be closed on the strong corroboration, or waits for the run log of `52457816626` (Claude will read it when the run ends) and the token-name check (dashboard: API tokens, the token whose identifier starts `83a6db0f`; compare with the token stored as the `CF_API_TOKEN` repository secret; names only, never values).
+3. Checkpoint 1 on the day of cutover: production before-snapshot (read-only) and ChatGPT's comparison against the 2026-12-29 inspection (7 plain, 3 secret, 1 D1 bindings; every-minute cron; version `43b343b6-dd9e-4c16-a169-25a7a839e200`).
+4. Authorize merges (ChatGPT merges): PR #114 (head `1df80a610045524789af1afccfe4fd2d563c1e37`, 6/6 checks green, mergeable) and the follow-up documentation PR that carries the T1B records and the corrected `ddl_probe.py`.
+5. After ChatGPT's G1 certification: your written approval of the exact cutover (checkpoint 3 below), then G2 dashboard acceptance. Governance schema step stays VERIFY-ONLY.
+Later gates unchanged: G3 credentials, billing and trial authorization; G4 and G5 acceptance; G6 proprietary source removal.
+
 Status 2026-12-29 15:51 Manila: PR #115 (approved governance SQL, `a79dc97`) and PR #116 (CI time limit, `82e7402`) are merged; production Worker unchanged at `43b343b6-dd9e-4c16-a169-25a7a839e200`; production NO-GO; trading disabled.
 This is the single consolidated list of owner actions for the final cutover. Order: checkpoint 1 (read-only snapshot, redo on the day), T1B (isolated), then G1 execution only after ChatGPT certifies and you approve in writing.
 

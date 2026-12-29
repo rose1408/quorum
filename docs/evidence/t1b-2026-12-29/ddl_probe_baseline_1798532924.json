@@ -1,0 +1,79 @@
+{
+ "stage": "baseline",
+ "recorded_utc": "2026-12-29T08:28:44.166Z",
+ "git": {
+  "head": "8f7f6c154e625d90d06feaf37e0ffb220f036f0a",
+  "dirty": false,
+  "describe": "8f7f6c1"
+ },
+ "database": {
+  "name": "quorum-deploy-test-db",
+  "uuid": "1e4a0b57-fbe3-41a9-9257-d5d57e4854b2"
+ },
+ "baseline": {
+  "catalogue_count": [
+   {
+    "n": 1
+   }
+  ],
+  "PRAGMA page_size": {
+   "status": "returned",
+   "rows": [
+    {
+     "page_size": 4096
+    }
+   ]
+  },
+  "PRAGMA page_count": {
+   "status": "REFUSED",
+   "error": "D1Error: D1_HTTP_400"
+  }
+ },
+ "database_info_after": {
+  "uuid": "1e4a0b57-fbe3-41a9-9257-d5d57e4854b2",
+  "name": "quorum-deploy-test-db",
+  "created_at": "2026-12-29T08:13:38.367Z",
+  "version": "production",
+  "num_tables": 0,
+  "file_size": 12288,
+  "running_in_region": "APAC",
+  "read_replication": {
+   "mode": "disabled"
+  },
+  "jurisdiction": null
+ },
+ "calls": [
+  {
+   "utc": "2026-12-29T08:28:42.893Z",
+   "statements": 1,
+   "statement_count_method": "quorum.d1.split_script",
+   "changed_db": false,
+   "changes": 0,
+   "rows_written": 0,
+   "rows_read": 1,
+   "size_after": 12288,
+   "sql_head": "SELECT count(*) AS n FROM sqlite_master",
+   "returned": [
+    {
+     "n": 1
+    }
+   ]
+  },
+  {
+   "utc": "2026-12-29T08:28:43.125Z",
+   "statements": 1,
+   "statement_count_method": "quorum.d1.split_script",
+   "changed_db": false,
+   "changes": 0,
+   "rows_written": 0,
+   "rows_read": 0,
+   "size_after": 12288,
+   "sql_head": "PRAGMA page_size",
+   "returned": [
+    {
+     "page_size": 4096
+    }
+   ]
+  }
+ ]
+}
