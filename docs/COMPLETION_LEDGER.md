@@ -956,3 +956,18 @@ Existing market-data collection and Worker paper-observation schedules are uncha
 
 ## 2026-12-29 checkpoint 7: independent code review corrections (findings 1-7)
 Exact files and regression evidence are in `docs/REVIEW_FINDINGS_2026-12-29.md`. Commit 36618ed on `batch7/eligibility-withdrawal`. Reconciliation with #109/#112 and full CI remain pending their merge.
+
+## 2026-12-29 checkpoint 8: final-1 release evidence and cutover package (docs only)
+Public main `3d425b5`; private build `c477d1b`; bundle `96996b39…e987`; manifest pin `9b8890c3…7602`. Evidence: `docs/RELEASE_EVIDENCE_final-1.md`. Procedures: `docs/FINAL_CUTOVER_PACKAGE.md`, `docs/PROPRIETARY_REMOVAL_APPROVAL_PACKAGE.md`.
+
+| Item | Status |
+|---|---|
+| Post-merge regression on `3d425b5` (Python 1003 OK / JS 447) | VERIFIED (build workspace) |
+| Real workerd, Windows, Wrangler 4.177.0: 24 passed, 0 failed | VERIFIED (owner-executed) |
+| Isolated upload rehearsal: remote SHA-256 equals local, 11 ms startup, temporary Worker deleted and absence verified | VERIFIED (owner, ChatGPT) |
+| Production `43b343b6-…` unchanged, 100% traffic | VERIFIED (ChatGPT) |
+| Rollback rehearsal (isolated) | VERIFIED |
+| Production rollback and migration procedure, credential and $0 billing checklist, dashboard acceptance, 7-day trial and 14-day acceptance | PREPARED, NOT EXECUTED |
+| Proprietary removal approval package | PREPARED, NOT EXECUTED |
+| Governance migration, deployment, credentials, schedule, trial, authenticated dashboard check, 14-day acceptance | OWNER-ONLY, NOT DONE |
+| Production recommendation | NO-GO until `FINAL_CUTOVER_PACKAGE.md` section 8 gates are satisfied |
