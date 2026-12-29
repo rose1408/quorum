@@ -31,7 +31,7 @@ def walk(seed, n=3000):
     return out
 
 
-def planted(seed, n=6000):
+def planted(seed, n=6000, drift=0.00008):
     """Momentum only exists during 07:00-16:00 UTC; outside that the market is noise."""
     r, p, mom, out = random.Random(seed), 2000.0, 0.0, []
     for i in range(n):
@@ -39,7 +39,7 @@ def planted(seed, n=6000):
         o = p
         if 7 <= (ts // 3600) % 24 < 16:
             mom = 0.9 * mom + r.gauss(0, 0.0004)
-            ret = mom + 0.00008
+            ret = mom + drift
         else:
             ret = r.gauss(0, 0.0015)
         p *= 1 + ret
@@ -105,7 +105,7 @@ class LabTests(unittest.TestCase):
         with mock.patch.object(pine_lab, "HOLDOUT_REL_MARGIN", 0.0):
             first = run(L, S, data)
         second = run(L, S, data)
-        self.assertEqual(second["status"], "ALREADY_RESEARCHED" if first.get("candidate") else second["status"])
+        self.assertEqual(second["status"], "HYPOTHESIS_ALREADY_INVESTIGATED" if first.get("candidate") else second["status"])
         self.assertEqual(L.db.execute("SELECT COUNT(*) FROM rl_holdouts").fetchone()[0], 1 if first.get("holdout") else 0)
 
     def test_passed_candidate_exports_source_that_reproduces_the_same_trades(self):

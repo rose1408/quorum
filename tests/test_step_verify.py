@@ -180,9 +180,9 @@ class DerivSupportEvidence(unittest.TestCase):
         self.assertEqual(rows["public_api_ctrader_feed_equivalence"], "UNVERIFIED")
         self.assertEqual(rows["historical_spread_distribution"], "SUPPORT_UNAVAILABLE")
         self.assertNotIn("VERIFIED", set(rows.values()))   # support statements never verify anything
-        st = spec.execution_status(d)
+        st = spec.execution_status(d, spec.SYMBOL, "DERIV_PUBLIC")
         self.assertFalse(st["verified"])
-        self.assertEqual(set(st["missing"]), {"swap_convention_and_timezone", "feed_identity"})
+        self.assertEqual(set(st["missing"]), set(spec.REQUIRED_VERIFICATIONS))  # owner terminal evidence predates provider scoping: its VERIFIED rows carry no provider/account scope, so none applies (fail closed) until re-recorded with a scope
         with self.assertRaises(Exception):
             d.query("DELETE FROM lab_instrument_evidence WHERE source=?", [spec.SUPPORT_SOURCE])
 
@@ -216,9 +216,9 @@ class TerminalEvidence(unittest.TestCase):
             d.query("UPDATE lab_instrument_evidence SET status='VERIFIED' WHERE field='feed_identity_status'")
 
     def test_gate_stays_closed_with_three_items_pending(self):
-        st = spec.execution_status(self._db())
+        st = spec.execution_status(self._db(), spec.SYMBOL, "DERIV_PUBLIC")
         self.assertEqual((st["verified"], st["provisional"]), (False, True))
-        self.assertEqual(set(st["missing"]), {"swap_convention_and_timezone", "feed_identity"})
+        self.assertEqual(set(st["missing"]), set(spec.REQUIRED_VERIFICATIONS))  # owner terminal evidence predates provider scoping: its VERIFIED rows carry no provider/account scope, so none applies (fail closed) until re-recorded with a scope
 
     def test_reconciles_with_the_execution_model(self):
         from quorum import step_index_terminal as tm
@@ -240,7 +240,7 @@ class PublicDocsEvidence(unittest.TestCase):
         self.assertEqual(rows["public_page_conflict"], "CONFLICTING_GENERIC_PAGE")
         self.assertEqual(rows["terminal_swap_time_display_zone"], "UNVERIFIED")
         self.assertNotIn("VERIFIED", set(rows.values()))
-        self.assertIn("swap_convention_and_timezone", spec.execution_status(d)["missing"])
+        self.assertIn("swap_convention_and_timezone", spec.execution_status(d, spec.SYMBOL, "DERIV_PUBLIC")["missing"])
 
 
 class FeedEvidence(unittest.TestCase):
@@ -269,7 +269,7 @@ class FeedEvidence(unittest.TestCase):
         imp = _j.loads(rows["native_dataset_import|QUORUM_D1_OBSERVED"]["value"])
         self.assertEqual((imp["provider"], imp["bars"], imp["assessment_at_import"]["qualified_bars"], len(imp["missing_slots_preserved"])), ("CTRADER_DERIV_DEMO_NATIVE", 2000, 1418, 3))
         self.assertNotIn("feed_identity|VERIFIED", rows)
-        self.assertIn("feed_identity", spec.execution_status(d)["missing"])
+        self.assertIn("feed_identity", spec.execution_status(d, spec.SYMBOL, "DERIV_PUBLIC")["missing"])
 
 
 class SpreadEvidence(unittest.TestCase):
@@ -288,8 +288,8 @@ class SpreadEvidence(unittest.TestCase):
         self.assertEqual((dist["distribution_pips"], dist["zero_or_negative"], dist["weekend_covered"]), ({"1": 88211}, 0, False))
         an = _j.loads(by[("spread_log_anomalies", "QUORUM_REPRODUCED")]["value"])
         self.assertEqual((an["missing_initial_observations"], an["out_of_order_timestamps"]), (7, 5))
-        st = spec.execution_status(d)
-        self.assertEqual(set(st["missing"]), {"swap_convention_and_timezone", "feed_identity"})
+        st = spec.execution_status(d, spec.SYMBOL, "DERIV_PUBLIC")
+        self.assertEqual(set(st["missing"]), set(spec.REQUIRED_VERIFICATIONS))  # owner terminal evidence predates provider scoping: its VERIFIED rows carry no provider/account scope, so none applies (fail closed) until re-recorded with a scope
         self.assertFalse(st["verified"])
         self.assertEqual(spec.STRESS_SPREAD_PIPS, (2, 3, 5))       # conservative stress scenarios retained
         self.assertTrue(any(r["field"] == "native_vs_public_ohlc_comparison" for r in d.query("SELECT field FROM lab_instrument_evidence")))
@@ -308,7 +308,7 @@ class TimezoneEvidence(unittest.TestCase):
         a = _j.loads(by[("swap_convention_and_timezone_assessment", "UNVERIFIED")]["value"])
         self.assertTrue(any("no swap charge" in x for x in a["remaining"]))
         self.assertNotIn(("swap_convention_and_timezone", "VERIFIED"), by)
-        self.assertIn("swap_convention_and_timezone", spec.execution_status(d)["missing"])
+        self.assertIn("swap_convention_and_timezone", spec.execution_status(d, spec.SYMBOL, "DERIV_PUBLIC")["missing"])
 
 
 class SpreadMonitor24h(unittest.TestCase):

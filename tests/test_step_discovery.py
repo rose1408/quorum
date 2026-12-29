@@ -81,9 +81,9 @@ class SpecTests(unittest.TestCase):
         d = SqliteD1()
         d.query("CREATE TABLE lab_control(k TEXT PRIMARY KEY, v TEXT, updated_at INTEGER, updated_by TEXT)")
         spec.seed(d, 100)
-        st = spec.execution_status(d)
+        st = spec.execution_status(d, spec.SYMBOL, "DERIV_PUBLIC")
         self.assertEqual((st["verified"], st["provisional"]), (False, True))
-        self.assertEqual(set(st["missing"]), set(spec.REQUIRED_VERIFICATIONS) - {"volume_step", "account_specifications", "spread_distribution"})  # settled by owner terminal evidence, Dec 10
+        self.assertEqual(set(st["missing"]), set(spec.REQUIRED_VERIFICATIONS))  # owner terminal evidence predates provider scoping: its VERIFIED rows carry no provider/account scope, so none applies (fail closed) until re-recorded with a scope
 
 
 class CandidateTests(unittest.TestCase):
@@ -218,13 +218,16 @@ class ExecutionModel(unittest.TestCase):
         d.query("CREATE TABLE lab_control(k TEXT PRIMARY KEY, v TEXT, updated_at INTEGER, updated_by TEXT)")
         spec.seed(d, 100)
         with self.assertRaises(ValueError):
-            spec.record_verification(d, "volume_step", 0.1, " ", 200, recorded_by="owner")
+            spec.record_verification(d, "volume_step", 0.1, " ", 200, recorded_by="owner", provider="DERIV_PUBLIC", profile="p1")
         with self.assertRaises(ValueError):
-            spec.record_verification(d, "made_up", 1, "x", 200, recorded_by="owner")
+            spec.record_verification(d, "made_up", 1, "x", 200, recorded_by="owner", provider="DERIV_PUBLIC", profile="p1")
+        with self.assertRaises(ValueError):
+            spec.record_verification(d, "volume_step", 0.1, "x", 200, recorded_by="owner", provider="", profile="p1")
         for i, f in enumerate(spec.REQUIRED_VERIFICATIONS):
-            self.assertTrue(spec.execution_status(d)["provisional"])
-            spec.record_verification(d, f, "checked", "owner statement test", 200 + i, recorded_by="owner")
-        self.assertTrue(spec.execution_status(d)["verified"])
+            self.assertTrue(spec.execution_status(d, spec.SYMBOL, "DERIV_PUBLIC", "p1")["provisional"])
+            spec.record_verification(d, f, "checked", "owner statement test", 200 + i, recorded_by="owner", provider="DERIV_PUBLIC", profile="p1")
+        self.assertTrue(spec.execution_status(d, spec.SYMBOL, "DERIV_PUBLIC", "p1")["verified"])
+        self.assertFalse(spec.execution_status(d)["verified"], "without a provider, applicability cannot be established")
 
 
 class OtherMarkets(unittest.TestCase):
@@ -320,13 +323,13 @@ class ParityEvidence(unittest.TestCase):
 
     def test_parity_never_opens_an_execution_gate(self):
         d = self._db()
-        st = spec.execution_status(d)
+        st = spec.execution_status(d, spec.SYMBOL, "DERIV_PUBLIC")
         self.assertEqual((st["verified"], st["provisional"]), (False, True))
-        self.assertEqual(set(st["missing"]), set(spec.REQUIRED_VERIFICATIONS) - {"volume_step", "account_specifications", "spread_distribution"})  # settled by owner terminal evidence, Dec 10
+        self.assertEqual(set(st["missing"]), set(spec.REQUIRED_VERIFICATIONS))  # owner terminal evidence predates provider scoping: its VERIFIED rows carry no provider/account scope, so none applies (fail closed) until re-recorded with a scope
         self.assertNotIn(spec.PARITY_STATUS, ("VERIFIED",))
         self.assertTrue(all(not f.startswith("ctrader_") for f in spec.REQUIRED_VERIFICATIONS))
         with self.assertRaises(ValueError):
-            spec.record_verification(d, "ctrader_signal_parity:ema_cross", 1, "x", 1, recorded_by="y")
+            spec.record_verification(d, "ctrader_signal_parity:ema_cross", 1, "x", 1, recorded_by="y", provider="DERIV_PUBLIC", profile="p1")
 
     def test_parity_applies_only_to_the_exact_tested_parameters(self):
         from types import SimpleNamespace as C

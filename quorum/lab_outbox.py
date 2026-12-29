@@ -27,16 +27,14 @@ class AlertPathError(RuntimeError):
 
 
 def _execution_blocked(b, artifact_id):
-    """Last line of defence: a discovery or demo-eligibility notice for an instrument whose execution specifications are not fully
-    VERIFIED is never queued, whatever the caller did. Fails closed when the artifact or its market cannot be resolved."""
-    from .step_index_spec import execution_status
+    """Last line of defence: a discovery or demo-eligibility notice is never queued unless execution specifications are VERIFIED for this candidate's
+    exact instrument, provider and account profile. Evidence of another provider or account never applies. Fails closed when the artifact, its
+    provider or its account binding cannot be established, or the evidence cannot be read."""
+    from .step_index_spec import execution_status_for
     try:
-        rows = b.query("SELECT symbol FROM lab_strategies WHERE artifact_id=?", [artifact_id])
+        return not execution_status_for(b, artifact_id)["verified"]
     except Exception:
         return True
-    if not rows:
-        return True
-    return not execution_status(b, rows[0]["symbol"])["verified"]
 
 
 def enqueue(b, kind, *, artifact_id, key="", message, evidence_ref, now):
@@ -70,9 +68,74 @@ def enqueue(b, kind, *, artifact_id, key="", message, evidence_ref, now):
     return "QUEUED"
 
 
+class EligibilityUnavailable(RuntimeError):
+    """Current eligibility could not be read. Nothing is delivered on a guess; the items stay PENDING and are retried."""
+
+
+def current_eligibility(b, artifact_id):
+    """(eligible, reason). Eligible only while the prospective watch is REVIEW_ELIGIBLE AND the research ledger's latest state is REVIEW_ELIGIBLE.
+    Suspended, halted, retired/rejected, missing or unknown all mean NOT eligible. Raises EligibilityUnavailable when the data cannot be read."""
+    try:
+        w = b.query("SELECT state FROM pp_watch WHERE artifact_id=?", [artifact_id])
+        st = b.query("SELECT state FROM rl_states WHERE artifact_id=? ORDER BY seq DESC LIMIT 1", [artifact_id])
+    except Exception as e:
+        raise EligibilityUnavailable(type(e).__name__) from e
+    if not w:
+        return False, "NO_WATCH"
+    if w[0]["state"] != "REVIEW_ELIGIBLE":
+        return False, "WATCH_" + str(w[0]["state"])
+    if not st or st[0]["state"] != "REVIEW_ELIGIBLE":
+        return False, "LEDGER_" + (str(st[0]["state"]) if st else "NO_STATE")
+    return True, "ELIGIBLE"
+
+
+def withdraw_before_delivery(b, row, reason, now):
+    """Keep the queued notice and its history; mark it WITHDRAWN with an append-only attempt row so it can never be delivered as valid eligibility."""
+    n = int(row["attempts"]) + 1
+    b.query("INSERT OR IGNORE INTO lab_outbox_attempts VALUES (?,?,?,?,?)", [row["outbox_id"], n, now, "WITHDRAWN_BEFORE_DELIVERY", reason[:200]])
+    b.query("UPDATE lab_outbox SET status='WITHDRAWN',attempts=?,last_error=? WHERE outbox_id=? AND status='PENDING'", [n, "ELIGIBILITY_" + reason[:150], row["outbox_id"]])
+
+
 def due(b, now, limit=20):
-    return b.query("SELECT outbox_id,kind,payload_json,attempts,created_at FROM lab_outbox WHERE status='PENDING' AND next_attempt_at<=? "
+    """Items to deliver now. A DEMO_REVIEW_ELIGIBLE notice is re-checked against CURRENT eligibility immediately before it is handed out; one whose
+    candidate has since been suspended, halted, retired or rejected is withdrawn (history kept) and never returned. If eligibility cannot be read,
+    EligibilityUnavailable is raised and nothing eligibility-related is delivered."""
+    rows = b.query("SELECT outbox_id,kind,payload_json,attempts,created_at FROM lab_outbox WHERE status='PENDING' AND next_attempt_at<=? "
                    "ORDER BY created_at LIMIT ?", [now, limit])
+    out = []
+    for r in rows:
+        if r["kind"] != "DEMO_REVIEW_ELIGIBLE":
+            out.append(r)
+            continue
+        try:
+            aid = json.loads(r["payload_json"]).get("artifact_id")
+        except Exception:
+            aid = None
+        ok, why = current_eligibility(b, aid) if aid else (False, "NO_ARTIFACT")
+        if ok:
+            out.append(r)
+        else:
+            withdraw_before_delivery(b, r, why, now)
+    return out
+
+
+def reconcile_withdrawals(b, now):
+    """If an eligibility notice WAS delivered and the candidate was withdrawn (before or after that acknowledgement), the owner must be told: issue the
+    owner-facing withdrawal notice exactly once. Idempotent; never fires for a notice that was only recorded, queued or withdrawn before delivery."""
+    from .d1 import D1Connection
+    from .research_alerts import emit
+    rows = b.query("SELECT cooldown_key FROM lab_outbox WHERE kind='DEMO_REVIEW_ELIGIBLE' AND status='DELIVERED'")
+    made = 0
+    for r in rows:
+        aid = r["cooldown_key"].split("|", 1)[1]
+        ok, why = current_eligibility(b, aid)
+        if ok or not (why.startswith("WATCH_SUSPENDED") or why.startswith("WATCH_HALTED") or why.startswith("LEDGER_")):
+            continue
+        conn = D1Connection(b)
+        if emit(conn, "CRITICAL_RESEARCH_BLOCKER", aid, "Demo eligibility withdrawn after the eligibility notice was delivered. "
+                "Do not start or continue a demo test of this strategy version.", now=now, key="suspended"):
+            made += 1
+    return made
 
 
 def acknowledge(b, outbox_id, outcome, now, note=""):
@@ -80,7 +143,7 @@ def acknowledge(b, outbox_id, outcome, now, note=""):
     rows = b.query("SELECT status,attempts FROM lab_outbox WHERE outbox_id=?", [outbox_id])
     if not rows:
         return "UNKNOWN"
-    if rows[0]["status"] in ("DELIVERED", "DEAD"):
+    if rows[0]["status"] in ("DELIVERED", "DEAD", "WITHDRAWN"):
         return rows[0]["status"]
     n = rows[0]["attempts"] + 1
     b.query("INSERT OR IGNORE INTO lab_outbox_attempts VALUES (?,?,?,?,?)", [outbox_id, n, now, outcome, str(note)[:200]])
@@ -107,6 +170,12 @@ def collect_alerts(b, now, since=30 * 86400):
         raise
     except Exception as e:
         raise AlertPathError(f"alert path unavailable ({type(e).__name__}): {str(e)[:150]}") from e
+    try:
+        reconcile_withdrawals(b, now)
+    except D1QuotaError:
+        raise
+    except Exception:
+        pass                        # reconciliation is additive; its failure never blocks collecting new alerts
     out = {"QUEUED": 0, "DUPLICATE": 0, "COOLDOWN": 0, "RECORDED_ONLY": 0}
     for r in rows:
         if r["kind"] not in OWNER_NOTIFICATION_KINDS:

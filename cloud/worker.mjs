@@ -1,9 +1,11 @@
+import {registerHypothesis,promotionGate,registerStatic} from "./governance.mjs";
+const govSha=async x=>[...new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(x)))].map(b=>b.toString(16).padStart(2,"0")).join("");
 import {calendarForEpoch,calendarFor} from "./session-calendar.mjs";
 import {ctraderRoute,configured as ctConfigured,withVault,demoSession} from "./ctrader.mjs";
 import * as V12 from "./research-v12.mjs";
 import * as Accept from "./v12-acceptance.mjs";
-import {evaluateRules} from "./rule-runner.mjs";
-import {evaluateVta} from "./vta-runner.mjs";
+import {evaluateRules,ruleSpecs} from "./rule-runner.mjs";
+import {evaluateVta,vtaSpecs} from "./vta-runner.mjs";
 import {run as runNews} from "./news-core.mjs";
 import {advisoryData,answerQuestion,ADVISORY_PAGE,refreshLive} from "./advisory.mjs";
 import {STRATEGIES,strategyPine} from "./strategies.mjs";
@@ -438,7 +440,8 @@ export async function v12JobStep(db,key,now){
   if(d.qualified){
    const prior=await db.prepare("SELECT account_json FROM quorum_shadow_accounts WHERE symbol=? AND timeframe_seconds=? AND state='COMPLETED' ORDER BY updated_at DESC,id DESC LIMIT 1").bind(key[0],tf).first();
    const equity=prior?JSON.parse(prior.account_json).equity:25;
-   if(equity>0)writes.push(db.prepare("INSERT OR IGNORE INTO quorum_shadow_accounts(id,symbol,provider,timeframe_seconds,strategy_json,forward_start,next_epoch,state,account_json,created_at,updated_at) SELECT ?,?,?,?,?,?,?,'ACTIVE',?,?,? WHERE NOT EXISTS (SELECT 1 FROM quorum_shadow_accounts WHERE symbol=? AND timeframe_seconds=? AND state IN ('ACTIVE','GAP_SUSPENDED'))").bind(job.id,...key,JSON.stringify({...d.variant,policy:V12.V12_POLICY}),forward,forward,JSON.stringify(Accept.initialBook(equity)),now,now,key[0],tf));
+   const govOk=(await promotionGate(db,{artifactId:await govSha("v12|"+key.join("|")+"|"+d.variant.id)})).allowed;     // shared governance: shadow start needs a clean, registered lineage
+   if(equity>0&&govOk)writes.push(db.prepare("INSERT OR IGNORE INTO quorum_shadow_accounts(id,symbol,provider,timeframe_seconds,strategy_json,forward_start,next_epoch,state,account_json,created_at,updated_at) SELECT ?,?,?,?,?,?,?,'ACTIVE',?,?,? WHERE NOT EXISTS (SELECT 1 FROM quorum_shadow_accounts WHERE symbol=? AND timeframe_seconds=? AND state IN ('ACTIVE','GAP_SUSPENDED'))").bind(job.id,...key,JSON.stringify({...d.variant,policy:V12.V12_POLICY}),forward,forward,JSON.stringify(Accept.initialBook(equity)),now,now,key[0],tf));
   }
   await db.batch(writes);
   return "V12_"+state;
@@ -454,6 +457,7 @@ export async function v12JobStep(db,key,now){
  // evaluated even when prior failures alter ordering. No holdout-based tuning.
  const past=(await db.prepare("SELECT decision_json FROM quorum_v12_jobs WHERE symbol=? AND provider=? AND timeframe_seconds=? AND state='COMPLETED' AND updated_at<? ORDER BY cutoff DESC LIMIT 30").bind(...key,rows[V12.WARM].epoch).all()).results;
  const variants=Accept.evolve(key[0],tf,past.flatMap(x=>{try{return [JSON.parse(x.decision_json)]}catch{return[]}}));
+ for(const v of variants)await registerHypothesis(db,{engine:"v12",artifactId:await govSha("v12|"+key.join("|")+"|"+v.id),spec:{definition:v},symbol:key[0],provider:key[1],timeframe:tf,now});
  await db.prepare("INSERT OR IGNORE INTO quorum_v12_jobs(id,symbol,provider,timeframe_seconds,cutoff,state,snapshot_json,hypotheses_json,scores_json,created_at,updated_at) VALUES (?,?,?,?,?,'RUNNING',?,?,?,?,?)").bind([...key,V12.V12_POLICY,cutoff].join(":"),...key,cutoff,JSON.stringify(rows),JSON.stringify(variants),JSON.stringify({done:[],parts:[]}),now,now).run();
  return "V12_JOB_STARTED";
 }
@@ -942,16 +946,28 @@ export function callerClass(headers){
 const ROUTES={map:new Map(),flushedAt:0};
 export function noteRoute(request,reads){
   try{
-    const key=routeClass(new URL(request.url).pathname)+"|"+callerClass(request.headers),e=ROUTES.map.get(key)??{calls:0,rows:0};
+    const key=routeClass(new URL(request.url).pathname)+"|"+callerClass(request.headers),e=ROUTES.map.get(key)??{calls:0,rows:0,max:0};
     if(!ROUTES.flushedAt)ROUTES.flushedAt=Math.floor(Date.now()/1000);   // first flush one interval after the isolate's first request, never on it
-    e.calls++;e.rows+=Number(reads)||0;ROUTES.map.set(key,e);
+    e.calls++;e.rows+=Number(reads)||0;e.max=Math.max(e.max||0,Number(reads)||0);ROUTES.map.set(key,e);
     if(ROUTES.map.size>ROUTE_MAX)ROUTES.map=new Map([...ROUTES.map].sort((a,b)=>b[1].rows-a[1].rows).slice(0,Math.floor(ROUTE_MAX/2)));
   }catch{}
+}
+// Which entries are written. Ranking by call count alone systematically drops a rarely requested but expensive route, which is exactly what diagnostics must show.
+// The budget (ROUTE_TOP rows) is split: a third by total rows read (sustained cost), a third by the costliest single request (rare heavy calls), the rest by call count
+// (frequency); duplicates are skipped and any unused slots are back-filled by total cost. Output size, memory and write cost stay bounded exactly as before.
+export function selectRouteEntries(entries,limit=ROUTE_TOP){
+  const third=Math.floor(limit/3),chosen=new Map();
+  const take=(sorted,n)=>{for(const e of sorted){if(n<=0)break;if(!chosen.has(e[0])){chosen.set(e[0],e);n--;}}};
+  take([...entries].sort((a,b)=>b[1].rows-a[1].rows||a[0].localeCompare(b[0])),third);
+  take([...entries].sort((a,b)=>(b[1].max||0)-(a[1].max||0)||a[0].localeCompare(b[0])),third);
+  take([...entries].sort((a,b)=>b[1].calls-a[1].calls||a[0].localeCompare(b[0])),limit-chosen.size);
+  take([...entries].sort((a,b)=>b[1].rows-a[1].rows||a[0].localeCompare(b[0])),limit-chosen.size);
+  return [...chosen.values()];
 }
 export async function flushRouteProfile(rawDb,now,force=false){
   if(!force&&now-ROUTES.flushedAt<ROUTE_FLUSH_SECONDS)return 0;
   ROUTES.flushedAt=now;
-  const top=[...ROUTES.map].sort((a,b)=>b[1].calls-a[1].calls).slice(0,ROUTE_TOP);
+  const top=selectRouteEntries([...ROUTES.map]);
   ROUTES.map=new Map();
   if(!top.length)return 0;
   try{
@@ -1076,6 +1092,7 @@ export default {
     if(budget.level==="NORMAL"){try{await refreshLive(db,started);}catch{console.warn("Quorum live conditions deferred");}}
     try{await evaluateRules(db,started);}catch{console.warn("Quorum rule evaluation deferred: schema or data not ready");}
     try{await evaluateVta(db,started);}catch{console.warn("Quorum VTA paper tests deferred: schema or data not ready");}
+    try{await registerStatic(db,{now:started,specs:[...ruleSpecs(),...vtaSpecs()]});}catch{}
     await db.prepare(`INSERT INTO quorum_workers(worker_id,worker_type,status,heartbeat_at)
       VALUES ('cloud-market-collector','MARKET_COLLECTOR','RUNNING',?)
       ON CONFLICT(worker_id) DO UPDATE SET status='RUNNING',heartbeat_at=excluded.heartbeat_at`).bind(started).run();
@@ -1578,9 +1595,12 @@ export async function v8Cycle(db,key,now){
     const adaptive=v8Hold(rows,rank(scores.slice(),true)[0]),control=v8Hold(rows,rank(scores.slice(0,3),false)[0]);
     const plan={policy:V8,adaptive,control,adaptiveQualified:!!adaptive?.qualified,controlQualified:!!control?.qualified,tested:scores.map(x=>({variant:x.variant,training:{closed:x.first.closed+x.second.closed,netR:x.first.netR+x.second.netR,drawdown:Math.max(x.first.drawdown,x.second.drawdown),halt:x.first.halt||x.second.halt},walkForward:[x.first,x.second],stress:x.stress})),forwardBars:V8FORWARD,regime:regimeAt(rows,rows.length-1)};
     const state=plan.adaptiveQualified||plan.controlQualified?"FROZEN":"HISTORICAL_REJECTED",forward=Math.max(barAdd(cal,job.cutoff,1,tf),firstBarAtOrAfter(cal,Math.ceil(now/tf)*tf,tf));
-    const writes=variants.map(v=>db.prepare("INSERT OR IGNORE INTO quorum_strategy_registry(symbol,provider,timeframe_seconds,strategy_id,definition_json,created_at) VALUES (?,?,?,?,?,?)").bind(...key,v.id,JSON.stringify(v),now));
+    // Shared governance: register every variant (best effort, never blocks collection) and gate the promotion to a shadow account below.
+    const govId=async v=>govSha("v8|"+key.join("|")+"|"+v.id);
+    for(const v of variants)await registerHypothesis(db,{engine:"v8",artifactId:await govId(v),spec:{definition:v},symbol:key[0],provider:key[1],timeframe:key[2],now});
+        const writes=variants.map(v=>db.prepare("INSERT OR IGNORE INTO quorum_strategy_registry(symbol,provider,timeframe_seconds,strategy_id,definition_json,created_at) VALUES (?,?,?,?,?,?)").bind(...key,v.id,JSON.stringify(v),now));
     writes.push(db.prepare("INSERT OR IGNORE INTO quorum_cloud_trials(id,symbol,provider,timeframe_seconds,policy,cutoff,created_at,forward_start,state,plan_json,completed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)").bind(job.id,...key,V8,job.cutoff,now,forward,state,JSON.stringify(plan),state==="HISTORICAL_REJECTED"?now:null),db.prepare("UPDATE quorum_v8_jobs SET state='FINISHED',updated_at=? WHERE id=?").bind(now,job.id),discoveryEvent(db,job.id+":decision",key,state==="FROZEN"?"CANDIDATE_FROZEN":"HISTORICAL_REJECTED","V8 two chronological training slices, separate holdout and cost stress; "+state,now));
-    if(plan.adaptiveQualified&&allowedProvider(key[0],key[2],key[1])){const prev=await db.prepare("SELECT account_json FROM quorum_shadow_accounts WHERE symbol=? AND timeframe_seconds=? AND state='COMPLETED' ORDER BY updated_at DESC,id DESC LIMIT 1").bind(key[0],tf).first();const equity=prev?JSON.parse(prev.account_json).equity:25;if(equity>0)writes.push(db.prepare("INSERT OR IGNORE INTO quorum_shadow_accounts(id,symbol,provider,timeframe_seconds,strategy_json,forward_start,next_epoch,state,account_json,created_at,updated_at) SELECT ?,?,?,?,?,?,?,'ACTIVE',?,?,? WHERE NOT EXISTS (SELECT 1 FROM quorum_shadow_accounts WHERE symbol=? AND timeframe_seconds=? AND state IN ('ACTIVE','GAP_SUSPENDED'))").bind(job.id,...key,JSON.stringify(plan.adaptive.variant),forward,forward,JSON.stringify({...initialShadow(),equity,peak:equity,dayStart:equity}),now,now,key[0],key[2]));}
+    if(plan.adaptiveQualified&&allowedProvider(key[0],key[2],key[1])&&(await promotionGate(db,{artifactId:await govId(plan.adaptive.variant)})).allowed){const prev=await db.prepare("SELECT account_json FROM quorum_shadow_accounts WHERE symbol=? AND timeframe_seconds=? AND state='COMPLETED' ORDER BY updated_at DESC,id DESC LIMIT 1").bind(key[0],tf).first();const equity=prev?JSON.parse(prev.account_json).equity:25;if(equity>0)writes.push(db.prepare("INSERT OR IGNORE INTO quorum_shadow_accounts(id,symbol,provider,timeframe_seconds,strategy_json,forward_start,next_epoch,state,account_json,created_at,updated_at) SELECT ?,?,?,?,?,?,?,'ACTIVE',?,?,? WHERE NOT EXISTS (SELECT 1 FROM quorum_shadow_accounts WHERE symbol=? AND timeframe_seconds=? AND state IN ('ACTIVE','GAP_SUSPENDED'))").bind(job.id,...key,JSON.stringify(plan.adaptive.variant),forward,forward,JSON.stringify({...initialShadow(),equity,peak:equity,dayStart:equity}),now,now,key[0],key[2]));}
     await db.batch(writes);return state==="FROZEN"?"TRIAL_FROZEN":"HISTORICAL_REJECTED";
   }
   const all=(await db.prepare("SELECT epoch,open,high,low,close FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? AND epoch<=? ORDER BY epoch DESC LIMIT 136").bind(...key,now-tf).all()).results.reverse();

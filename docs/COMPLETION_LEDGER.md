@@ -857,3 +857,102 @@ Batch 8 (alert path), IMPLEMENTED, tested locally, NOT DEPLOYED:
 - Owner policy enforced in code: VERIFIED_RESEARCH_DISCOVERY is recorded, not sent; DEMO_REVIEW_ELIGIBLE needs verified execution evidence for its instrument (all instruments now fail closed when unverified or unresolved) and a complete manual demo package (`quorum/demo_package.py`), otherwise it is blocked and counted in the job result.
 - Isolated synthetic drill (`tests/test_alert_pipeline.py`) covers schema, failure visibility, policy, package completeness, dedupe, retry and dead-letter, and email rendering; it cannot send mail or create production evidence.
 - Test changes that encode the old policy were updated deliberately (documented in the PR); no test was deleted or skipped.
+
+## 2026-12-28 — Master Directive V2 execution (checkpoint 1)
+Baseline: public main 41d1584 (includes #101-#111); private branch prep/private-package 2a1678c (private main still the initial commit 98d3594); production version per ChatGPT 43b343b6 (not verified by me). Open: #82 (untouched), #109, #112, #113.
+
+| Item | Class | Evidence | Where |
+|---|---|---|---|
+| Batch 2 read diagnostics, hot-query fixes, polite polling | IMPLEMENTED BUT UNVERIFIED (production effect unmeasured) | #109, JS/py tests, synthetic read counts | PR #109 |
+| Batch 2 query-cost regression guard (no candle self-join, bounded reads) | IMPLEMENTED BUT UNVERIFIED | `cloud/query-cost-guard.test.mjs` | PR #113 |
+| Batch 10 explicit alert schema, owner-notification policy, demo package | IMPLEMENTED BUT UNVERIFIED | `tests/test_alert_pipeline.py` | PR #109 |
+| Batch 9 eligibility withdrawal (REVIEW_ELIGIBLE -> SUSPENDED) | IMPLEMENTED BUT UNVERIFIED | `tests/test_pine_paper.py` (new test) | PR #113 |
+| Batch 4 six paper tests: integrity review | PARTIAL | 3 defects fixed (isLive, lifetime stats, durable errors), 5 behaviours characterised, 2 by code review only | PR #113, docs/SEMANTIC_CHANGE_REGISTER.md |
+| Batch 13 restricted-derived text removed from current tree | IMPLEMENTED BUT UNVERIFIED (owner review) | grep clean of the figures; JS 366/366, py 834 OK | PR #112 |
+| Batch 13 history exposure, `advisory-evidence.sql` / D1 rows | EXTERNALLY BLOCKED (owner/legal decision) | docs/DATA_RIGHTS_NOTE.md | - |
+| Batch 8 semantic changes to frozen strategies | AWAITING OWNER APPROVAL | none activated | register |
+| Batches 3, 5, 6, 7(Lab E2E), 11, 12 (health, failure injection), 14, 15, 17 operating guide refresh | MISSING for this execution | see continuation checkpoint in the report | - |
+
+## 2026-12-28 checkpoint 2 (branch batch7/eligibility-withdrawal, tested commit 92b4348)
+| Item | Status | Evidence |
+|---|---|---|
+| Full Python suite | 908 tests OK (1 skipped) | run on 92b4348 |
+| Full JavaScript suite | 420/420 | `node --test cloud/*.test.mjs cloud/collector/*.test.mjs` on 92b4348 |
+| Semantic fingerprint `sfp-1` wired into the research lineage | Done | tests/test_duplicate_hypotheses.py (20) |
+| Stale concurrent write reopening a closed paper trade | Defect found and fixed | interleaved test failed first, passes after |
+| Withdrawn eligibility counted as demo-eligible on the dashboard | Defect found and fixed | cloud/lab.test.mjs |
+| Lab lifecycle acceptance (immutability, mutations, comparison, withdrawal, retirement, interrupted recovery) | Done | tests/test_lab_lifecycle.py |
+| Private runtime execution / removal continuity / isolation | Done | tests/test_private_runtime.py (14) |
+| Gold, US30 gap deterioration | Cause established; evidence rows NOT applied (owner decision) | docs/GOLD_QUALIFICATION_DETERIORATION.md |
+| GitHub Free environments | Verified: public repos only | private repo PRIVATE_RUNNER_INTEGRATION.md |
+| Not done yet | Release rebuild on final main, workerd validation, rollback rehearsal, leak scan, cross-engine registry, vta in removal tooling, 19-row provenance classification | all wait for merges or owner decisions |
+
+## 2026-12-28 checkpoint 3 (branch batch7/eligibility-withdrawal; exact tested commit recorded below when the full run completes)
+Status vocabulary: VERIFIED (test evidence on a named commit) / IMPLEMENTED-UNVERIFIED / PARTIAL / DEFECTIVE / MISSING / EXTERNAL / AWAITING-OBSERVATION.
+
+| Item | Status | Evidence |
+|---|---|---|
+| Shared hypothesis registry (identity, reservations, claims) enforced at experiment registration, holdout access, promotion, discovery look count | VERIFIED | `tests/test_governance.py` (18), `cloud/governance.test.mjs`, `tests/test_governance_migration.py` |
+| Governance fails closed when tables are missing (Worker promotion refused, dashboard banner, collection untouched) | VERIFIED | `cloud/governance.test.mjs` unmigrated test; app banner |
+| Additive migration: ordering, interruption/resume, idempotence, rollback (drop restores old schema) | VERIFIED in isolation | `tests/test_governance_migration.py` (8). NOT applied to production (owner approval) |
+| Multiple-testing control qp-2 at the Lab holdout gate (Sidak over cross-engine family, sign-flip test, versioned, read-only reassessment) | VERIFIED (synthetic) | `tests/test_multiple_testing.py` (7) incl. family-wise error demonstration |
+| Lab acceptance through the real runner incl. complete package | VERIFIED | `tests/test_lab_acceptance.py` (3). Found and fixed: passed challengers were not stored (package lacked rules) |
+| Dashboard: lineage, governance banner, MTF integrity warnings | VERIFIED for these elements; full tab-by-tab audit PARTIAL | `cloud/lab.test.mjs`; remaining tabs not re-audited in this pass |
+| Paper integrity: 9 investigations | 4 reproducible by test (1,2,4,9 per register), rest code-review; no semantic change activated | `docs/PAPER_EXECUTION_EVIDENCE.md` |
+| Failure injection: registry unavailable/corrupt, missing schema, interrupted claims, private package missing, quiet crash | VERIFIED | matrix + tests |
+| Private package expanded inventory, leak audit of vta files | PARTIAL: inventory and audit tool run; removal tooling regeneration waits for final merged main | private repo docs |
+| Private runner GitHub Free analysis and activation procedure | DONE as analysis; activation EXTERNAL (owner decisions) | private `PRIVATE_RUNNER_INTEGRATION.md`, workflow lint |
+| Advisory-evidence provenance (19 rows) | CLASSIFIED provisionally; 3 rows need owner evidence | private `ADVISORY_EVIDENCE_PROVENANCE.md` |
+| Gold qualification (calendar evidence) | EXTERNAL: no PRIMARY closure/reopen times; SQL unapplied | `docs/GOLD_QUALIFICATION_DETERIORATION.md` |
+| Final integrated release (merged main, workerd, rollback rehearsal, production migration, 14-day observation) | MISSING/EXTERNAL until PRs merge and the owner approves | - |
+
+Test evidence for checkpoint 3: full Python suite 945 tests OK (1 skipped) on tree 86f9464; after it only `quorum/lab_runner.py` (quiet crash hook) and one test changed, verified by the focused run (`test_private_runtime`, `test_lab_acceptance`). Full JavaScript suite 429/429 on the same JS tree. This is NOT final integrated acceptance: that must be rerun on the merged main.
+
+## 2026-12-28 checkpoint 4 (qp-3)
+- Scientific policy: qp-2 measured anti-conservative under serial dependence (13.7% to 22.3% false positives at nominal 5%) and replaced by qp-3 (autocorrelation-adjusted effective-n t-test + Bonferroni over cross-engine looks); measured size <= 3.7% in all simulated scenarios; alternatives measured and not adopted; limits documented in `quorum/governance.py`. Status: VERIFIED by simulation on synthetic dependent data; real-data validity AWAITING OBSERVATION; promotion blockers remain where the documented limits apply.
+- Advisory evidence: 19 unique rows reconciled (15 restricted-derived, 3 uncertain, 1 owner-created); the earlier 14 was an arithmetic slip (private repo `docs/ADVISORY_EVIDENCE_PROVENANCE.md`).
+- Paper integrity: all 9 investigations have reproducing tests; classification recorded; no suspicion remains code-review-only.
+- Private workflow draft: actions pinned to commit SHAs resolved 2026-12-28 (re-verify at activation).
+- Tested: full Python 950 tests OK (1 skipped) on tree 35ea702; full JavaScript 430/430 after the dashboard commit (tree = branch head minus docs). Not final integrated acceptance.
+
+## 2026-12-29 checkpoint 5: reconciliation with actual test evidence
+Exact tested commit: `2f241fa` (branch batch7/eligibility-withdrawal). Full Python suite: 961 tests OK (1 skipped). Full JavaScript suite: 431/431. Failure-injection subset re-executed on this tree: 12 Python (quota backoff, budget exhaustion, outbox dedupe/retry/dead letter, retry backoff and dead letter, crashed-runner recovery, mid-round crash, lease-expiry restart, stale and superseded workers, unknown state, unqualified data) OK; 68 JavaScript (gateway, Deriv backoff/429, gap repair, paper integrity, collectors, governance) OK. This is NOT final integrated acceptance (merged main, workerd, rollback rehearsal, leak scans on the final release are still to run).
+
+| Item | Status |
+|---|---|
+| qp-3 (effective-n t + Bonferroni) | VERIFIED by simulation on synthetic dependent data; real-data behaviour AWAITING OBSERVATION |
+| qp-3 documented limits as blockers (SMALL_SAMPLE, NEGATIVE_SKEW, HIGHER_ORDER_DEPENDENCE) | VERIFIED (`tests/test_multiple_testing.py`, 17 tests); outside-Quorum exploration is a human gate (cannot be machine-checked) |
+| Frozen paper-strategy defects cannot reach qualification | VERIFIED structurally (`tests/test_vta_isolation.py`, 8 tests: no read/write path between rule/VTA tables and qualification, governance, lab or alert code; summaries never promotable; unreliable flags exist) |
+| Dashboard tab-by-tab audit | DONE as source and data-contract audit (`docs/DASHBOARD_ACCEPTANCE_AUDIT.md`); 3 presentation gaps fixed; authenticated visual pass is the owner's (PARTIAL until then) |
+| Failure injection: provider outage, 429, quota, notification failure, interrupted/duplicate/expired lease, corrupted state, registry and schema failures, private package missing | VERIFIED by executed tests listed above; live-provider injection and GitHub workflow disablement cannot be simulated (EXTERNAL) |
+| Private runner security | DECISION DOCUMENT prepared (private repo `PRIVATE_RUNNER_SECURITY_DECISION.md`); activation EXTERNAL: owner chooses option B (drain mode, cost unmeasured) or A (residual risks); no credential provisioned |
+| 19 advisory-evidence classifications | PRESERVED unchanged (15 / 3 / 1) |
+| Calendar SQL | UNAPPLIED |
+| Frozen strategy semantics | UNCHANGED (no rule, indicator, risk or execution change; all changes are governance, flags, display) |
+| PR integration, final release, workerd, rollback rehearsal, production migration, 14-day acceptance | MISSING / EXTERNAL until ChatGPT merges #109 and #112 and the owner authorises the cutover steps |
+
+## 2026-12-29 checkpoint 6: Option B drain-mode runner prepared (inactive)
+Owner decision 2026-12-29 04:24 Manila (2026-12-28 20:24 UTC): private-repo scheduled drain runner, two-hour interval, implementation and isolated testing only.
+
+| Item | Status |
+|---|---|
+| Bounded drain invocation (time, jobs), clean exit, durable run record, fenced exactly-once resume | IMPLEMENTED and VERIFIED in isolation (`tests/test_drain_runner.py`, 11 tests) |
+| Concurrency guard, monthly self-limit (cap 1200 estimated minutes), no research when run history is unavailable | IMPLEMENTED and VERIFIED in isolation |
+| Stop reasons: governance unavailable, D1 budget, crash/interrupted, private package unavailable | IMPLEMENTED and VERIFIED end to end through `main()` (exit 3, one PRIVATE_UNAVAILABLE record, nothing claimed) |
+| Dashboard classification (`runnerHealth`, 9 states plus legacy fallback; silent schedule never healthy) | IMPLEMENTED and VERIFIED (6 JS tests); real-data behaviour AWAITING OBSERVATION |
+| Private-repo workflow example (inert, pinned SHAs, least privilege, no artifacts/cache) | PREPARED; lint 11 tests in the private repo; NOT ACTIVE |
+| Actual account allowance, billed minutes, unattended reliability, GitHub schedule delay | UNVERIFIED / EXTERNAL; measured only by the separately authorized 7-day trial |
+| Activation, credentials, trial, deployment, migration | NOT DONE (owner-only); procedure in private `docs/DRAIN_RUNNER_ACTIVATION.md` |
+Existing market-data collection and Worker paper-observation schedules are unchanged. Frozen semantics, qp-3, the 19 classifications and the unapplied calendar SQL are unchanged.
+
+### Checkpoint 6 addendum: drain-runner verification gaps (2026-12-29)
+| Gap | Result |
+|---|---|
+| Private-package-unavailable, end to end | VERIFIED (`tests/test_drain_runner.py::Gaps`) |
+| Heartbeat and duplicate protection over a 40-minute run | VERIFIED with a simulated clock: heartbeat gaps stay under the 1200 s stale threshold and a duplicate invocation at every job boundary is refused (ALREADY_RUNNING). Limit: a single job cannot renew mid-execution, so the invariants STALE_AFTER 1200 > job limit 600 + heartbeat 300 and lease 900 > job limit 600 are asserted instead |
+| Stale-run recovery | VERIFIED: a killed run is reaped by the next run (INTERRUPTED/STALE_HEARTBEAT), its minutes counted at the worst case, its held job resumed once after lease expiry (attempts 2, one DONE) |
+| Monthly cap vs next invocation and overhead | FIXED and VERIFIED: the earlier cap checked only past usage and billed minutes ignored workflow overhead. Now billed = ceil((loop + 90 s overhead)/60), a run starts only if past estimate + its own worst case (47 min at LOOP_MINUTES 35) fits, and unfinished runs count at the worst case. Loop bound lowered 40 to 35 so loop + one job + overhead (46.5 min) fits the 50-minute hard timeout |
+| GitHub billing controls | PRESERVED as a separate MANDATORY activation gate (private `docs/DRAIN_RUNNER_ACTIVATION.md`, lint-enforced); the runner's cap is explicitly not a billing control |
+
+## 2026-12-29 checkpoint 7: independent code review corrections (findings 1-7)
+Exact files and regression evidence are in `docs/REVIEW_FINDINGS_2026-12-29.md`. Commit 36618ed on `batch7/eligibility-withdrawal`. Reconciliation with #109/#112 and full CI remain pending their merge.

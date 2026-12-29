@@ -202,21 +202,23 @@ export function runPaper(rule,candles,signals,{cost=VTA_COST}={}){
 // Stateful so each run reads only the M5 candles it already has: hours, zones and the last 7 candles live in the state.
 export const FVG_RULES=Object.freeze({life:49*3600,window:24,lookback:6,maxZones:30});
 const hourOf=t=>Math.floor(t/3600)*3600;
-export function fvgStep(state,candles){
+export function fvgStep(state,candles,{requireFullHours=false}={}){
   const st=state?{...state,zones:state.zones.map(z=>({...z})),hours:[...state.hours],recent:[...state.recent]}:{last:0,cur:null,hours:[],zones:[],recent:[]};
   const signals=[];
   for(const c of candles){
     if(c.ts<=st.last)continue;
     const h=hourOf(c.ts);
     if(st.cur&&h>st.cur.ts){               // the previous hour has closed
-      const done=st.cur;st.hours.push(done);if(st.hours.length>4)st.hours.shift();
+      const done=st.cur;
+      if(requireFullHours&&done.n<12){st.hours=[];st.cur=null;}   // opt-in (default off, active rules unchanged): an hour with missing M5 candles is not a closed H1 bar
+      else{st.hours.push(done);if(st.hours.length>4)st.hours.shift();
       for(const z of st.zones)if(!z.done&&done.ts>z.hour&&(z.dir===1?done.c<z.bot:done.c>z.top))z.done=true;
       if(st.hours.length>=3){const [a,b,k]=st.hours.slice(-3);
         if(k.l>a.h&&b.c>b.o)st.zones.push({dir:1,bot:a.h,top:k.l,hour:k.ts,touched:false,n:0,ext:null,done:false});
-        if(k.h<a.l&&b.c<b.o)st.zones.push({dir:-1,bot:k.h,top:a.l,hour:k.ts,touched:false,n:0,ext:null,done:false});}
+        if(k.h<a.l&&b.c<b.o)st.zones.push({dir:-1,bot:k.h,top:a.l,hour:k.ts,touched:false,n:0,ext:null,done:false});}}
       st.cur=null;
     }
-    st.cur=st.cur?{...st.cur,h:Math.max(st.cur.h,c.high),l:Math.min(st.cur.l,c.low),c:c.close}:{ts:h,o:c.open,h:c.high,l:c.low,c:c.close};
+    st.cur=st.cur?{...st.cur,h:Math.max(st.cur.h,c.high),l:Math.min(st.cur.l,c.low),c:c.close,n:(st.cur.n||0)+1}:{ts:h,o:c.open,h:c.high,l:c.low,c:c.close,n:1};
     const R=st.recent,p=R[R.length-1];let fired=false;
     for(const z of st.zones){
       if(z.done)continue;

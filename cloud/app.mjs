@@ -5,6 +5,8 @@ import {vtaSummary} from "./vta-runner.mjs";
 
 // Plain-language explanations for diagnostic codes. The original code is always kept next to the explanation.
 export const REASONS={
+  NOT_SIGNIFICANT_AFTER_MULTIPLE_TESTING:"The fresh-data result was not strong enough once all related research on this market is counted.",
+  STATISTICAL_VALIDITY_NOT_ESTABLISHED:"The fresh-data result cannot be judged reliably (too few trades, extreme skew or unmodelled dependence), so it cannot qualify.",
   TOO_FEW_TRAIN_TRADES:"Too few trades in the training period to judge the idea fairly.",
   TRAIN_NOT_PROFITABLE:"Lost money, or broke even, on the training data.",
   TRAIN_PROFIT_FACTOR_LOW:"Wins did not outweigh losses by enough on the training data.",
@@ -63,7 +65,7 @@ async function jobCounts(db,now,q){
   const live=await q("SELECT kind,status,COUNT(*) AS n FROM lab_jobs WHERE status IN ('PENDING','RUNNING','DEAD') GROUP BY kind,status");
   if(live===null)return null;
   const base=db?.[Symbol.for("quorum.rawdb")]??db;let m=typeof base==="object"&&base?DONE_MEMO.get(base):null;
-  if(!(m&&now-m.at<DONE_TTL)){const d=await q("SELECT kind,COUNT(*) AS n FROM lab_jobs WHERE status='DONE' GROUP BY kind");if(d===null)return live;m={at:now,rows:d.map(r=>({kind:r.kind,status:"DONE",n:r.n}))};if(typeof base==="object"&&base)DONE_MEMO.set(base,m);}
+  if(!(m&&now-m.at<DONE_TTL)){const d=await q("SELECT kind,COUNT(*) AS n FROM lab_jobs WHERE status='DONE' GROUP BY kind");if(d===null)return null;m={at:now,rows:d.map(r=>({kind:r.kind,status:"DONE",n:r.n}))};if(typeof base==="object"&&base)DONE_MEMO.set(base,m);}
   return [...live,...m.rows];
 }
 async function recentRounds(q){
@@ -85,7 +87,9 @@ export async function appData(db,now,budget=null){
     q("SELECT kind,attempts,updated_at,error,params_json FROM lab_jobs WHERE status='DEAD' ORDER BY updated_at DESC LIMIT 10")]);
   if(streams)await Promise.all(streams.filter(s=>/CTRADER/.test(s.provider)).map(async s=>{s.stored=await boundedCount(db,s,now);}));
   const nextMidnight=(Math.floor(now/86400)+1)*86400;
-  return {asOf:now,orders:"DISABLED",streams,gateway,jobs,rounds:rounds?rounds.map(compactRound):null,events,
+  let governance;try{await db.prepare("SELECT 1 FROM rl_identity LIMIT 1").bind().first();governance={mode:"ENFORCING"};}catch(e){governance={mode:/no such table|does not exist/i.test(String(e&&e.message||e))?"NOT_INITIALISED":"UNAVAILABLE"};}
+  const unavailable=Object.entries({streams,gateway,jobs,rounds,events,workers,rejections:rej,deadJobs:dead}).filter(([,v])=>v===null).map(([k])=>k);
+  return {asOf:now,orders:"DISABLED",governance,unavailable,streams,gateway,jobs,rounds:rounds?rounds.map(compactRound):null,events,
     workers:workers?workers.map(w=>({id:w.worker_id,status:w.status,age:now-w.heartbeat_at})):null,
     deadJobs:dead?dead.map(j=>{let p={};try{p=JSON.parse(j.params_json||"{}");}catch{}return {kind:j.kind,attempts:j.attempts,at:j.updated_at,symbol:p.symbol||null,provider:p.provider||null,tf:p.tf||null,error:String(j.error||"").slice(0,200),note:deadNote(j.error)[0],action:deadNote(j.error)[1]};}):null,
     ctrader:vault&&vault[0]?{status:vault[0].status,updatedAt:vault[0].updated_at}:null,rejections:rej,budget,
@@ -110,7 +114,7 @@ export async function appRoute(request,env,ctx,{authorizeOwner,budget=async()=>n
   if(path!=="/api/app/summary")return new Response(APP_PAGE,{headers:{...HEAD,"Content-Type":"text/html; charset=utf-8","Content-Security-Policy":CSP}});
   const t=now();
   try{
-    if(!(MEMO.v&&t-MEMO.at<60)){MEMO.v=await appData(env.RESEARCH_DB,t,await budget());MEMO.at=t;}   // one set of reads per minute however many tabs are open
+    if(!(MEMO.v&&t-MEMO.at<60)){const v=await appData(env.RESEARCH_DB,t,await budget());if(v.unavailable.length)return Response.json(v,{headers:HEAD});MEMO.v=v;MEMO.at=t;}   // one set of reads per minute however many tabs are open; a degraded read is shown, flagged and never cached
     return Response.json(MEMO.v,{headers:HEAD});
   }catch{return Response.json({error:"APP_SUMMARY_UNAVAILABLE"},{status:503,headers:HEAD});}
 }
@@ -121,7 +125,7 @@ function appMain(){
   const MANILA={timeZone:"Asia/Manila",month:"short",day:"numeric",hour:"2-digit",minute:"2-digit",hour12:false};
   const STALE_AFTER=300;
   const PROVIDERS={BIQUOTE_AGGREGATE:"Biquote (aggregated)",DERIV_PUBLIC:"Deriv public feed",DERIV_CTRADER_DEMO:"Deriv cTrader demo (native)",CTRADER_DERIV_DEMO_NATIVE:"cTrader desktop export (native snapshot)"};
-  const STAGES={DRAFT:["Provisional","amber"],VALIDATED:["Provisional","amber"],BACKTESTED:["Provisional","amber"],STRESS_TESTED:["Research-qualified","blue"],PROSPECTIVE_TESTING:["Research-qualified · paper testing","blue"],REVIEW_ELIGIBLE:["Demo-eligible · human review","green"],REJECTED:["Rejected","red"]};
+  const STAGES={DRAFT:["Provisional","amber"],VALIDATED:["Provisional","amber"],BACKTESTED:["Provisional","amber"],STRESS_TESTED:["Research-qualified","blue"],PROSPECTIVE_TESTING:["Research-qualified · paper testing","blue"],REVIEW_ELIGIBLE:["Demo-eligible · human review","green"],ELIGIBILITY_WITHDRAWN:["Eligibility withdrawn","red"],ELIGIBILITY_UNVERIFIED:["Eligibility cannot be verified right now","amber"],REJECTED:["Rejected","red"]};
   // Tracked requirements and owner actions. These are NOT live measurements: they mirror docs/COMPLETION_LEDGER.md and are labelled as such.
   const TRACKED=[
     ["Live cTrader token refresh","Pending until a refresh genuinely becomes due and is observed."],
@@ -191,7 +195,10 @@ function appMain(){
     const bump=l=>{if(l==="red")level="red";else if(l==="amber"&&level!=="red")level="amber";};
     if(!S.sum){return {level:"grey",label:"Unknown",reasons:["Summary data not loaded yet."]};}
     const r=S.lab&&S.lab.runner;
-    if(r){if(!r.healthy){bump("red");reasons.push("Research runner heartbeat is "+(r.ageSeconds==null?"missing":ago(r.ageSeconds))+".");}}else{bump("amber");reasons.push("Research runner status unavailable.");}
+    const gone=[...(((S.lab&&S.lab.unavailable)||[])),...(((S.sum&&S.sum.unavailable)||[]))];
+    if(gone.length){bump("amber");reasons.push("Some data could not be read ("+[...new Set(gone)].join(", ")+"). Anything shown as unavailable is not zero.");}
+    if(r&&r.classification==="DATA_UNAVAILABLE"){bump("amber");reasons.push("Research runner status unavailable: a database read failed.");}
+    else if(r){if(!r.healthy){bump("red");reasons.push(r.classification&&r.classification!=="CONTINUOUS_STALE"&&r.classification!=="NEVER_STARTED"?"Research runner: "+r.label+".":"Research runner heartbeat is "+(r.ageSeconds==null?"missing":ago(r.ageSeconds))+".");}}else{bump("amber");reasons.push("Research runner status unavailable.");}
     (S.sum.streams||[]).forEach(s=>{const [t,tone]=collectorTone(s,now);if(tone==="red"){bump("red");reasons.push(clean(s.symbol)+" · "+prov(s.provider)+": "+t);}});
     (S.sum.gateway||[]).forEach(g=>{if(g.status==="OPEN"&&g.failures>0){bump("amber");reasons.push(prov(g.provider)+": circuit open ("+clean(g.reason)+"), retrying "+when(g.next_probe_at)+".");}});
     if(S.sum.budget&&S.sum.budget.level&&S.sum.budget.level!=="NORMAL"){bump("amber");reasons.push("Database read budget level: "+S.sum.budget.level+".");}
@@ -342,6 +349,8 @@ function appMain(){
     if(!S.sum){root.append(unavailable("Summary"));if(S.err.sum)root.append(note(S.err.sum,"warn"));return;}
     const fr=freshness(["sum","lab"]);if(fr)root.append(fr);
     const ov=overall(),now=Date.now()/1000;
+    const gv=S.sum.governance&&S.sum.governance.mode;
+    if(gv&&gv!=="ENFORCING")root.append(note(gv==="NOT_INITIALISED"?"Research governance is not initialised: promotion and protected-data access are refused until the governance migration is applied. Market-data collection is unaffected. Owner action: approve the additive governance migration.":"Research governance is unavailable (cannot be read): promotion and protected-data access are refused. Market-data collection is unaffected; this clears by itself when it can be read.","warn"));
     root.append(el("section",{class:"hero "+ov.level},el("div",null,el("div",{class:"eyebrow",text:"Overall system health"}),el("h2",{text:ov.label}),el("ul",{class:"plain"},ov.reasons.map(r=>el("li",{text:r})))),
       el("div",{class:"herometa"},kv([["Orders","Disabled"],["Mode","Advisory research only"],["Updated",when(S.sum.asOf)]]))));
     const grid=el("div",{class:"grid"});
@@ -485,7 +494,7 @@ function appMain(){
       "Upload the original TradingView strategy source (Pine). Quorum validates it and stores an unchanged copy.",
       "Quorum checks the data it needs is qualified and that the instrument details (such as tick size) are known.",
       "It backtests on training data only, then stress-tests nearby settings and costs.",
-      "Only survivors get one fresh holdout test and then forward paper testing. Both metadata scenarios stay training-only and unverified until the broker is verified.",
+      "Only survivors get one fresh holdout test (it must also pass the multiple-testing policy qp-3, which counts every holdout look on that market across all engines) and then forward paper testing. Both metadata scenarios stay training-only and unverified until the broker is verified.",
       "Nothing here changes your original strategy or places an order."].map(t=>el("li",{text:t})))));
     const blockers=((S.sum&&S.sum.rounds)||[]).filter(r=>r.status==="INSTRUMENT_METADATA_REQUIRED");
     root.append(card("Required metadata and blockers",blockers.length?el("ul",{class:"plain"},blockers.slice(0,3).map(b=>el("li",null,badge("Blocked","amber")," ",reasonText(b.status)+" ("+when(b.at)+")"))):note("No strategy is currently blocked on missing metadata.")));
@@ -496,7 +505,7 @@ function appMain(){
     root.append(card("Upload a strategy",el("div",{class:"form"},el("label",null,"File name",fn),el("label",null,"Instrument",sym),el("label",null,"Timeframe",tf),el("label",null,"Pine source",src),up,msg)));
     // library
     const lib=L.strategies||[];
-    root.append(card("Strategy library",lib.length?table(["Strategy","Market","Stage","Original SHA-256","Uploaded","Actions"],lib.map(s=>{const st=STAGES[s.state]||[clean(s.state),"grey"];return [s.filename,clean(s.symbol),badge(st[0],st[1]),el("code",{text:s.source_sha256.slice(0,12)}),when(s.uploaded_at),el("span",{class:"actions"},el("button",{class:"link",text:"History",onclick:()=>showStrategy(s.artifact_id)}),el("a",{class:"link",href:"/api/lab/export?id="+s.artifact_id,download:"",text:"Export for cTrader/TradingView"}))];})):note("No strategies uploaded yet."),"strategies"));
+    root.append(card("Strategy library",lib.length?table(["Strategy","Market","Stage","Lineage","Original SHA-256","Uploaded","Actions"],lib.map(s=>{const st=STAGES[s.state]||[clean(s.state),"grey"];const ln=s.lineage;return [s.filename,clean(s.symbol),badge(st[0],st[1]),ln?(ln.relation==="SEMANTIC_MATCH"?badge("Shared lineage","amber"):badge("Own lineage","grey")):badge("Not registered","grey"),el("code",{text:s.source_sha256.slice(0,12)}),when(s.uploaded_at),el("span",{class:"actions"},el("button",{class:"link",text:"History",onclick:()=>showStrategy(s.artifact_id)}),el("a",{class:"link",href:"/api/lab/export?id="+s.artifact_id,download:"",text:"Export for cTrader/TradingView"}))];})):note("No strategies uploaded yet."),"strategies"));
     root.append(el("div",{id:"strategy-detail"}));
     // uploads
     root.append(card("Uploads and validation",(L.uploads||[]).length?table(["File","Market","Status","Reason","When"],L.uploads.map(u=>[u.filename,clean(u.symbol),badge(clean(u.status),/ACCEPT|VALID/.test(u.status)?"green":"amber"),u.reason?reasonText(u.reason):"—",when(u.uploaded_at)])):note("No uploads yet.")));
@@ -537,6 +546,9 @@ function appMain(){
       note("Paper tests from your MTF Scalper research: four gold (XAUUSD) tests and two US30 tests, run online by Quorum on its own candles. Gold: entry at the signal candle's close, stop checked before target, $0.25 cost per trade, 0.01 lot ($1 per $1 move). No orders are ever placed.","muted"),
       note("Live only: a trade is opened only when its signal candle has just closed (within 15 minutes for M5, 20 for M15). Signals found later, after an outage or a late feed, are never filled in afterwards.","muted"),
       note("Judge each test only after 15 to 30 closed trades, and treat that as a minimum, not proof. Do not change the rules while a test is running.","muted")),"span2","live"));
+    const warns=(x)=>{const w=[];if(x.integrity)w.push(note("Integrity warning: "+clean(x.integrity.kind||"UNKNOWN")+". This test's evidence is unreliable and is excluded from any promotion. The recorded trades are not rewritten.","warn"));
+      if(x.evaluationError)w.push(note("Evaluation problem: "+clean(x.evaluationError.kind||"EVALUATION_FAILED")+" (it retries automatically; shown until the next success).","warn"));
+      if(x.openCount>1)w.push(note(x.openCount+" paper trades are open for this test; the newest is shown.","muted"));return w;};
     for(const x of M.tests){
       const st=x.status&&STATE[x.status.status]||["Not evaluated yet","grey"],o=x.open;
       if(x.kind==="points"){const p=v=>(v>=0?"+":"")+v.toFixed(1)+" pts",a=x.all||{};
@@ -546,13 +558,13 @@ function appMain(){
             [x.rule==="us30_stretch_fade"?"All trades":"All nights",a.trades?a.trades+(x.rule==="us30_stretch_fade"?(a.trades===1?" trade · ":" trades · ")+a.wins+" won · ":(a.trades===1?" night · ":" nights · ")+a.wins+" up · ")+p(a.netPoints)+" · "+(a.netPct>=0?"+":"")+a.netPct.toFixed(2)+"%":"None yet"],
             ["Open paper trade",o?(o.side<0?"SELL ":"BUY ")+o.entry.toFixed(1)+" · since "+when(o.entry_epoch):"None"]]),
           (x.recent||[]).length?table(["Entry","Exit","Result"],x.recent.map(t=>[when(t.entry_epoch),when(t.exit_epoch),p(t.r)])):note("No closed paper trade yet."),
-          note("Backtest: "+x.backtest,"muted")),"","live"));continue;}
+          ...warns(x),note("Backtest: "+x.backtest,"muted"),note("Exploratory paper test: it can never become a demo-eligibility candidate.","muted")),"","live"));continue;}
       root.append(card(x.label+" · M"+x.timeframe/60,el("div",null,
         kv([["Status",badge(st[0],st[1])],["Last candle checked",x.status?when(x.status.last):"—"],["Last signal",x.status&&x.status.lastSignal?when(x.status.lastSignal):"None yet"],
           ["Within your $9 risk cap",tot(x.withinCap)],["All trades",tot(x.all)],
           ["Open paper trade",o?(o.side>0?"BUY ":"SELL ")+o.entry.toFixed(2)+" · SL "+o.stop.toFixed(2)+" · TP "+o.target.toFixed(2)+" · risk $"+o.risk_usd.toFixed(2)+" · since "+when(o.entry_epoch):"None"]]),
         (x.recent||[]).length?table(["Entry","Side","Exit","Result"],x.recent.map(t=>[when(t.entry_epoch),t.side>0?"Buy":"Sell",clean(t.status)+" · "+when(t.exit_epoch),rr(t.r)+" · "+money(t.pnl_usd)+(t.fits_cap?"":" (over cap)")])):note("No closed paper trade yet."),
-        note("Backtest: "+x.backtest,"muted")),"","live"));
+        ...warns(x),note("Backtest: "+x.backtest,"muted"),note("Exploratory paper test: it can never become a demo-eligibility candidate.","muted")),"","live"));
     }
   }
   async function renderReports(root){
@@ -596,7 +608,7 @@ function appMain(){
       note("Provider gateways"),table(["Provider","State","Reason","Failures","Next attempt"],(S.sum.gateway||[]).map(g=>[prov(g.provider),badge(g.status==="CLOSED"?"Healthy":clean(g.status),g.status==="CLOSED"?"green":"amber"),clean(g.reason),String(g.failures),g.next_probe_at>now?when(g.next_probe_at):"Due"]))),true));
     // runner
     const R=S.lab&&S.lab.runner,J=(S.lab&&S.lab.jobs)||{};
-    root.append(sec("runner","Research runner",R?el("div",null,kv([["Heartbeat",R.healthy?badge("Healthy","green"):badge("Not healthy","red")],["Last heartbeat",R.heartbeatAt?when(R.heartbeatAt)+" · "+ago(R.ageSeconds):"Never"],["Research",S.lab.paused?"Paused":"Running"],["Jobs by state",Object.entries(J).map(([k,v])=>clean(k)+": "+v).join(" · ")||"—"]]),deadBlock()):unavailable("Runner status")));
+    root.append(sec("runner","Research runner",R?el("div",null,kv([["Runner state",R.healthy===null?badge(R.label||"Unavailable","amber"):R.healthy?badge(R.label||"Healthy","green"):badge(R.label||"Not healthy","red")],R.detail&&R.detail.intervalSeconds?["Schedule","every "+Math.round(R.detail.intervalSeconds/3600*10)/10+" h · last started "+when(R.detail.lastStartedAt)+" · next expected "+when(R.detail.nextExpectedAt)]:null,R.detail&&R.detail.intervalSeconds?["Last run",clean(R.detail.lastStop||"running")+" · "+(R.detail.lastDurationSeconds??"—")+" s · ~"+(R.detail.billedMinutesEstimate??"—")+" billed min"]:null,R.detail&&R.detail.intervalSeconds?["Backlog",R.detail.backlogJobs+" pending · oldest "+ago(R.detail.oldestPendingAgeSeconds)]:null,["Last heartbeat",R.heartbeatAt?when(R.heartbeatAt)+" · "+ago(R.ageSeconds):"Never"],["Research",S.lab.paused?"Paused":"Running"],["Jobs by state",(S.lab&&S.lab.jobs===null)?badge("Unavailable","amber"):(Object.entries(J).map(([k,v])=>clean(k)+": "+v).join(" · ")||"None")]]),deadBlock()):unavailable("Runner status")));
     // db
     const B=S.sum.budget||(S.lab&&S.lab.budget);
     root.append(sec("db","Database and resource usage",B?kv([["Read budget level",clean(B.level)],["Reads today",B.reads!=null?num(B.reads):"—"],["Soft daily budget",B.softBudget!=null?num(B.softBudget):"—"],["Day",B.day!=null?String(B.day):"—"]]):unavailable("Resource usage")));
@@ -604,7 +616,10 @@ function appMain(){
     root.append(sec("jobs","Scheduled jobs",kv([["Next daily research round","from "+utc(S.sum.next.dailyResearchRoundAt)],["Runner check interval","About every 10 minutes"],["Collector cadence","Every 5 minutes (native collector spaces attempts by 5 minutes)"],["Note",S.sum.next.note]])));
     // notifications
     const em=S.lab&&S.lab.email;
-    root.append(sec("notify","Notification delivery",em?kv([["Email",em.configured===null?"Not reported":em.configured?"Configured":"Not configured"],["Queue",Object.entries((S.lab&&S.lab.outbox)||{}).map(([k,v])=>clean(k)+": "+v).join(" · ")||"Empty"],["Last error",em.lastError?clean(em.lastError.error):"None"]]):unavailable("Notification status")));
+    root.append(sec("notify","Notification delivery",em?kv([["Email",em.configured===null?"Not reported":em.configured?"Configured":"Not configured"],["Queue",(S.lab&&S.lab.outbox===null)?badge("Unavailable","amber"):(Object.entries((S.lab&&S.lab.outbox)||{}).map(([k,v])=>clean(k)+": "+v).join(" · ")||"Empty")],["Last error",em.lastError?clean(em.lastError.error):"None"]]):unavailable("Notification status")));
+    // governance
+    const GV=S.sum.governance&&S.sum.governance.mode;
+    root.append(sec("governance","Research governance",el("div",null,kv([["Shared hypothesis registry",GV==="ENFORCING"?badge("Enforcing","green"):GV==="NOT_INITIALISED"?badge("Not initialised","red"):badge("Unavailable","red")],["Qualification policy","qp-3 · autocorrelation-adjusted test, Bonferroni over every holdout look on the market"],["While not enforcing","Promotion and protected-data access are refused. Market-data collection continues."]]),GV==="NOT_INITIALISED"?note("Owner action: the additive governance migration has not been applied.","warn"):null),GV!=="ENFORCING"));
     // security
     root.append(sec("security","Security and permissions",kv([["Access","Cloudflare Access sign-in required for this page and every API it calls"],["Orders and trading","Disabled everywhere"],["Research mode","Advisory only"],["Secrets","Credentials, tokens, OAuth codes and account identifiers are never displayed"],["Page policy","No external scripts, frames or forms"]])));
     // acceptance

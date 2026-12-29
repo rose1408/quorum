@@ -10,7 +10,8 @@ Design rules
 - Real trading and order execution do not exist in this code path.
 """
 from __future__ import annotations
-import json, time
+import json
+import time
 from types import SimpleNamespace
 
 from .d1 import D1Connection, D1Error, D1QuotaError
@@ -70,13 +71,13 @@ SPREAD = {"XAUUSD": 0.40, "US30": 3.0, "BTCUSD": 25.0}
 COST_REQUIRED = {"STEP_INDEX"}
 
 
-def alerts_allowed(backend, symbol):
+def alerts_allowed(backend, symbol, artifact_id=None):
     """Discovery and demo-eligibility alerts need verified execution assumptions. A COST_REQUIRED market stays silent while any
     account-specific verification is outstanding (see quorum/step_index_spec.py); it still appears in the daily report."""
     if symbol not in COST_REQUIRED:
         return True
-    from .step_index_spec import execution_status
-    return execution_status(backend, symbol)["verified"]
+    from .step_index_spec import execution_status_for
+    return bool(artifact_id) and execution_status_for(backend, artifact_id)["verified"]      # no candidate, no provider/account scope: closed
 
 
 def spread_for(backend, symbol):
@@ -438,7 +439,7 @@ class Runner:
                 pass        # no imported datasets yet
             # research: one round per strategy per UTC day (the same experiment is never repeated within the day)
             day = now // 86400
-            for r in self.backend.query("SELECT artifact_id,symbol,provider,timeframe_seconds FROM lab_strategies ORDER BY uploaded_at LIMIT 20"):
+            for r in self.backend.query("SELECT artifact_id,symbol,provider,timeframe_seconds FROM lab_strategies WHERE parent_id IS NULL ORDER BY uploaded_at LIMIT 20"):
                 self.queue.enqueue("RESEARCH_ROUND", f"{r['artifact_id']}:{day}",
                                    {"artifact_id": r["artifact_id"], "symbol": r["symbol"], "provider": r["provider"], "tf": r["timeframe_seconds"], "day": day}, now)
                 n += 1
@@ -458,7 +459,7 @@ class Runner:
     def _paper_targets(self):
         out = []
         try:
-            out += [r["artifact_id"] for r in self.backend.query("SELECT artifact_id FROM pp_watch WHERE state='ACTIVE'")]
+            out += [r["artifact_id"] for r in self.backend.query("SELECT artifact_id FROM pp_watch WHERE state IN ('ACTIVE','REVIEW_ELIGIBLE')")]
         except Exception:
             pass
         try:
@@ -600,7 +601,7 @@ class Runner:
                               provider=p["provider"], now=self.clock(), spread=spread, source_label="cloud-runner-discovery",
                               floor=step_index_spec.MIN_STOP_PRICE if p["symbol"] == "STEP_INDEX" else 0.0,
                               unit=step_index_spec.PIP if p["symbol"] == "STEP_INDEX" else spread,
-                              execution_verified=bool(p["symbol"] == "STEP_INDEX" and step_index_spec.execution_status(self.backend)["verified"]), fam=fam)
+                              execution_verified=bool(p["symbol"] == "STEP_INDEX" and step_index_spec.execution_status(self.backend, p["symbol"], p["provider"])["verified"]), fam=fam)
         conn.commit()
         keep = ("status", "reason", "candidates_tested", "rejected_on_training", "screened", "neighbours_positive", "random_entry_p", "alpha_adjusted", "holdout_looks", "classification", "execution", "random_entry_stop_aware_p", "fresh_bars", "needed", "last_spent_holdout_end")
         return {k: rep[k] for k in keep if k in rep}
@@ -668,8 +669,16 @@ class Runner:
         rep = research_round(ledger, store, source=row[0]["source_text"], candles=candles, tf=p["tf"], symbol=p["symbol"],
                              provider=p["provider"], now=self.clock(), spread=spread if spread is not None else 0.0,
                              calendar_version=SESSION_MARKETS.get(p["symbol"]), source_label="cloud-runner", instrument=instrument)
+        if rep.get("status") == "PASSED_RESEARCH_GATES" and rep.get("candidate") and rep.get("exportable_source"):
+            # The challenger that passed is stored as its own immutable, versioned artifact (parent and root recorded), so its exact rules are available to
+            # the strategy history, export and the manual demo package. It is never itself researched again (the scheduler only walks originals).
+            import hashlib
+            txt = rep["exportable_source"]
+            conn.execute("INSERT OR IGNORE INTO lab_strategies VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                         (rep["candidate"], ledger._root(p["artifact_id"]), p["artifact_id"], "challenger-" + rep["candidate"][:12] + ".pine", "pine",
+                          hashlib.sha256(txt.encode()).hexdigest(), txt, p["symbol"], p["provider"], p["tf"], self.clock(), "quorum-challenger"))
         from .research_alerts import from_round
-        if not is_fixture(p["symbol"]) and alerts_allowed(self.backend, p["symbol"]):
+        if not is_fixture(p["symbol"]) and alerts_allowed(self.backend, p["symbol"], rep.get("candidate") or p["artifact_id"]):
             from_round(conn, rep, now=self.clock())      # fixtures never raise notifications; provisional execution assumptions stay silent
         conn.commit()
         return {"status": rep.get("status"), "reason": rep.get("reason"), "spread_assumed": spread,
@@ -771,7 +780,7 @@ class Runner:
             watch.start(aid, candles, now=now, spread=spread_for(self.backend, sym)[0] or 0.0, calendar_version=SESSION_MARKETS.get(sym),
                         session_market=sym in SESSION_MARKETS)
         result = watch.step(aid, candles, now=now)
-        if not is_fixture(sym) and (result != "REVIEW_ELIGIBLE" or alerts_allowed(self.backend, sym)):
+        if not is_fixture(sym) and (result != "REVIEW_ELIGIBLE" or alerts_allowed(self.backend, sym, aid)):
             from_watch(conn, aid, result, watch.status(aid), now=now)
         conn.commit()
         return {"status": result}
@@ -889,7 +898,7 @@ class Runner:
         except Exception:
             pass
 
-    def loop(self, max_seconds, drain=False, idle=None):
+    def loop(self, max_seconds, drain=False, idle=None, max_jobs=None, on_progress=None):
         """Run until max_seconds elapse or the daily D1 budget is reached. Heartbeats go to quorum_workers.
 
         drain=True (scheduled mode): do the work that is due, then exit as soon as nothing is runnable or D1 refuses
@@ -898,11 +907,16 @@ class Runner:
         last_tick = 0
         stats = {"DONE": 0, "FAILED": 0, "STALE": 0}
         quota_fail = err_fail = 0
+        stats["stop_reason"] = "MAX_SECONDS"
         self.idle = IDLE_SLEEP if idle is None else max(MIN_IDLE, min(MAX_IDLE, int(idle)))
         self.load_baseline(self.clock())
         last_flush = self.clock()
+        last_prog = self.clock()
         while self.clock() < end:
             now = self.clock()
+            if on_progress and now - last_prog >= HEARTBEAT_EVERY:
+                last_prog = now
+                on_progress(stats)                 # renews the run record's heartbeat even while no job has finished
             if self._day(now) != self._day_loaded:
                 self.flush_usage(now)
                 self.load_baseline(now)
@@ -918,6 +932,7 @@ class Runner:
                 stats["paused"] = str(e)
                 self._beat("PAUSED_BUDGET", self.clock())
                 if drain:
+                    stats["stop_reason"] = "BUDGET_D1"
                     break
                 wait = BACKOFF_QUOTA[min(quota_fail, len(BACKOFF_QUOTA) - 1)]
                 quota_fail += 1
@@ -928,6 +943,7 @@ class Runner:
                 # Transient D1/API failure outside a job (claim, scheduling): back off, never spin.
                 stats["d1_errors"] = stats.get("d1_errors", 0) + 1
                 if drain and err_fail >= 2:
+                    stats["stop_reason"] = "D1_ERRORS"
                     break
                 self.sleep(min(BACKOFF_ERROR[min(err_fail, len(BACKOFF_ERROR) - 1)], max(1, end - self.clock())))
                 err_fail += 1
@@ -935,7 +951,18 @@ class Runner:
             quota_fail = err_fail = 0
             if out:
                 stats[out] += 1
+                if out == "FAILED" and self._last_failure_was_governance():
+                    stats["governance_unavailable"] = stats.get("governance_unavailable", 0) + 1
+                    if drain:
+                        stats["stop_reason"] = "GOVERNANCE_UNAVAILABLE"      # protected research cannot proceed; stop instead of burning minutes on failures
+                        break
+                if on_progress:
+                    on_progress(stats)
+                if drain and max_jobs is not None and sum(stats[k] for k in ("DONE", "FAILED", "STALE")) >= max_jobs:
+                    stats["stop_reason"] = "MAX_JOBS"
+                    break
             elif drain:
+                stats["stop_reason"] = "IDLE_DRAINED"
                 break
             else:
                 self.sleep(min(self.idle, max(1, end - self.clock())))
@@ -945,6 +972,13 @@ class Runner:
         self.flush_usage(self.clock())
         self._beat("STOPPED", self.clock())
         return stats
+
+    def _last_failure_was_governance(self):
+        try:
+            r = self.backend.query("SELECT error FROM lab_jobs WHERE lease_owner=? ORDER BY updated_at DESC LIMIT 1", [self.owner])
+            return bool(r and r[0]["error"] and "GOVERNANCE_UNAVAILABLE" in str(r[0]["error"]))
+        except Exception:
+            return False
 
     def _beat(self, status, now):
         last = getattr(self, "_last_beat", (None, 0))
@@ -960,9 +994,39 @@ class Runner:
             pass  # a heartbeat failure must never stop research or the collectors
 
 
+def _quiet_excepthook(exc_type, exc, tb):
+    """With a private overlay active an uncaught crash must not print a traceback: tracebacks quote source lines, and workflow logs of a public repository are public."""
+    import sys
+    print("RUNNER_CRASH " + exc_type.__name__ + ": " + str(exc)[:160].replace("\n", " "), file=sys.stderr)
+
+
+def _record_unstarted_best_effort(reason):
+    import os
+    from .d1 import RestD1
+    from . import runner_runs as rr
+    try:
+        if not all(os.environ.get(k) for k in ("CF_ACCOUNT_ID", "CF_D1_DATABASE_ID", "CF_API_TOKEN")):
+            return
+        d1 = RestD1(os.environ["CF_ACCOUNT_ID"], os.environ["CF_D1_DATABASE_ID"], os.environ["CF_API_TOKEN"])
+        rr.ensure(d1)
+        rr.record_unstarted(d1, os.environ.get("GITHUB_RUN_ID", "local") + "-" + os.environ.get("GITHUB_RUN_ATTEMPT", "1"), time.time(), reason, int(os.environ.get("RUNNER_INTERVAL_SECONDS", "7200")))
+    except Exception:
+        pass
+
+
 def main(argv=None):
     import os, sys
     from .d1 import RestD1
+    from . import private_runtime
+    try:
+        overlay = private_runtime.activate()           # QUORUM_PRIVATE_MODE unset/off: no change; required: verify first, fail closed
+    except Exception as e:
+        print("PRIVATE_MODULES_UNAVAILABLE: " + str(e)[:300], file=sys.stderr)
+        _record_unstarted_best_effort("PRIVATE_UNAVAILABLE")      # a visible, honest dashboard state instead of silence
+        return 3                                       # no research without the verified overlay; the missing heartbeat is the owner-visible signal
+    print(json.dumps({"overlay": overlay["mode"], "modules": len(overlay["loaded"])}))
+    if overlay["mode"] == "private":
+        sys.excepthook = _quiet_excepthook
     need = ("CF_ACCOUNT_ID", "CF_D1_DATABASE_ID", "CF_API_TOKEN")
     if any(not os.environ.get(k) for k in need):
         print("Missing " + ", ".join(k for k in need if not os.environ.get(k)), file=sys.stderr)
@@ -970,7 +1034,55 @@ def main(argv=None):
     minutes = float(os.environ.get("LOOP_MINUTES", "300"))
     owner = "gha-" + os.environ.get("GITHUB_RUN_ID", "local") + "-" + os.environ.get("GITHUB_RUN_ATTEMPT", "1")
     d1 = RestD1(os.environ["CF_ACCOUNT_ID"], os.environ["CF_D1_DATABASE_ID"], os.environ["CF_API_TOKEN"])
-    stats = Runner(d1, owner).loop(int(minutes * 60), drain=os.environ.get("RUNNER_MODE", "continuous") == "drain", idle=int(os.environ.get("RUNNER_IDLE_SECONDS", IDLE_SLEEP) or IDLE_SLEEP))
+    drain = os.environ.get("RUNNER_MODE", "continuous") == "drain"
+    idle = int(os.environ.get("RUNNER_IDLE_SECONDS", IDLE_SLEEP) or IDLE_SLEEP)
+    if not drain:
+        stats = Runner(d1, owner).loop(int(minutes * 60), drain=False, idle=idle)
+        print(json.dumps(stats))
+        return 0
+    return drain_main(d1, owner, minutes, idle)
+
+
+def drain_main(d1, owner, minutes, idle, *, clock=None, env=None):
+    """Scheduled drain invocation: bounded time and jobs, one durable run record, a self-imposed monthly minute cap, no concurrent duplicate."""
+    import os
+    from . import runner_runs as rr
+    env = os.environ if env is None else env
+    clock = clock or time.time
+    interval = int(env.get("RUNNER_INTERVAL_SECONDS", "7200"))
+    max_jobs = int(env.get("RUNNER_MAX_JOBS", "40"))
+    cap = int(env.get("RUNNER_MONTHLY_MINUTES_CAP", "1200"))
+    run_id = env.get("GITHUB_RUN_ID", "local") + "-" + env.get("GITHUB_RUN_ATTEMPT", "1")
+    now = clock()
+    try:
+        rr.ensure(d1)
+    except Exception:
+        print(json.dumps({"stop_reason": "RUN_HISTORY_UNAVAILABLE"}))     # without a durable record health cannot be shown honestly: do not run unobserved research
+        return 4
+    if rr.other_active_run(d1, run_id, now):
+        rr.record_unstarted(d1, run_id, now, "ALREADY_RUNNING", interval)
+        print(json.dumps({"stop_reason": "ALREADY_RUNNING"}))
+        return 0
+    worst = rr.worst_case_minutes(int(minutes * 60))
+    try:
+        rr.reap_stale(d1, now, worst)
+    except Exception:
+        pass
+    # The cap must hold AFTER this invocation: refuse unless the worst case of THIS run still fits (loop deadline + one more job + overhead), counting unfinished runs at the worst case.
+    if rr.month_minutes(d1, now, unfinished_cost=worst) + worst > cap:
+        rr.record_unstarted(d1, run_id, now, "MONTHLY_MINUTE_CAP", interval)       # self-limit BEFORE the account allowance is touched; recorded, visible, no spending
+        print(json.dumps({"stop_reason": "MONTHLY_MINUTE_CAP"}))
+        return 0
+    seconds = int(minutes * 60)
+    rr.start(d1, run_id, now, interval_s=interval, max_jobs=max_jobs, max_seconds=seconds)
+    runner = Runner(d1, owner, clock=clock) if clock is not time.time else Runner(d1, owner)
+    started = now
+    try:
+        stats = runner.loop(seconds, drain=True, idle=idle, max_jobs=max_jobs, on_progress=lambda st: rr.beat(d1, run_id, clock(), st))
+    except BaseException:
+        rr.finish(d1, run_id, clock(), started, "CRASHED", {}, status="INTERRUPTED")
+        raise
+    rr.finish(d1, run_id, clock(), started, stats.get("stop_reason", "IDLE_DRAINED"), stats)
     print(json.dumps(stats))
     return 0
 

@@ -23,6 +23,27 @@ def _q(b, sql, params=()):
     return b.query(sql, list(params))
 
 
+def _execution_assumptions(b, s):
+    """Only verified evidence recorded for THIS candidate's instrument, provider and account profile. None (a missing section, so the package is
+    INCOMPLETE) when the scope cannot be established, any required item lacks such evidence, or the evidence cannot be read."""
+    from .step_index_spec import scope_for, execution_status, required_for
+    try:
+        sc = scope_for(b, s["artifact_id"])
+        if sc is None or not execution_status(b, sc[0], sc[1], sc[2])["verified"]:
+            return None
+        out = []
+        for e in _q(b, "SELECT field,value,status,source,note FROM lab_instrument_evidence WHERE symbol=? AND status='VERIFIED'", (sc[0],)):
+            try:
+                scope = json.loads(e["note"])["scope"]
+            except Exception:
+                continue
+            if scope["symbol"] == sc[0] and scope["provider"] == sc[1] and scope["profile"] == sc[2] and e["field"] in required_for(sc[0]):
+                out.append({"field": e["field"], "value": e["value"], "status": e["status"], "source": e["source"], "provider": sc[1], "account_profile": sc[2]})
+        return out or None
+    except Exception:
+        return None
+
+
 def build_package(b, artifact_id):
     """Returns (package dict, list of missing required fields)."""
     s = _q(b, "SELECT artifact_id,root_id,parent_id,filename,language,source_sha256,source_text,symbol,provider,timeframe_seconds,uploaded_at "
@@ -50,9 +71,7 @@ def build_package(b, artifact_id):
         t = _q(b, "SELECT COUNT(*) n, COALESCE(SUM(ret),0) net, COALESCE(SUM(stress_ret),0) stress FROM pp_trades WHERE artifact_id=?", (artifact_id,))
         if w and t and t[0]["n"]:
             pkg["prospective_evidence"] = {**dict(w[0]), "trades": t[0]["n"], "net_after_costs": t[0]["net"], "net_stress": t[0]["stress"]}
-        ev = _q(b, "SELECT field,value,status,source FROM lab_instrument_evidence WHERE symbol=? AND status='VERIFIED'", (s["symbol"],))
-        if ev:
-            pkg["execution_assumptions"] = [dict(e) for e in ev]
+        pkg["execution_assumptions"] = _execution_assumptions(b, s)
         pkg["manual_demo_instructions"] = [
             f"Open a DEMO account only (never live) on the provider named above and select {s['symbol']} on the {s['timeframe_seconds'] // 60}-minute chart.",
             "Apply exactly the rules in rules_source; do not change any parameter.",

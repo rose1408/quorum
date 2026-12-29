@@ -11,14 +11,15 @@ const M5=300,M15=900,PENDING=600;
 // Live-only: a signal counts only if its candle closed at most LIVE seconds before this run. Candles found later (first run,
 // an outage, a late feed) are never back-filled into trades; an already-open trade is still managed on every stored candle.
 export const LIVE={[M5]:15*60,[M15]:20*60};
-const isLive=(c,tf,now)=>now-(c.ts+tf)<=LIVE[tf];
+// age >= 0: a candle that has not closed yet (or lies in the future) is never a live signal candle.
+export const isLive=(c,tf,now)=>{const age=now-(c.ts+tf);return age>=0&&age<=LIVE[tf];};
 const STATE_GET="SELECT json FROM quorum_vta_state WHERE key=?";
 const STATE_PUT="INSERT INTO quorum_vta_state(key,json,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET json=excluded.json,updated_at=excluded.updated_at";
 const SIGNAL="INSERT OR IGNORE INTO quorum_vta_signals(rule,epoch,timeframe_seconds,side,entry,stop,target,risk,capped_from,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)";
 // Per-test status for the dashboard, stored in quorum_vta_state under "status:<rule>".
 const ruleStatus=(db,rule,bars,last,status,lastSignal,now)=>putState(db,"status:"+rule,{bars,last,status,lastSignal},now);
 const TRADE_COLS="rule,entry_epoch,side,entry,stop,target,risk,cost,risk_usd,fits_cap,capped_from,bars,status,exit_epoch,exit_price,r,pnl_usd,checked_epoch,created_at,updated_at";
-const TRADE_PUT=`INSERT INTO quorum_vta_trades(${TRADE_COLS}) VALUES (${TRADE_COLS.split(",").map(()=>"?").join(",")}) ON CONFLICT(rule,entry_epoch) DO UPDATE SET bars=excluded.bars,status=excluded.status,exit_epoch=excluded.exit_epoch,exit_price=excluded.exit_price,r=excluded.r,pnl_usd=excluded.pnl_usd,checked_epoch=excluded.checked_epoch,updated_at=excluded.updated_at`;
+const TRADE_PUT=`INSERT INTO quorum_vta_trades(${TRADE_COLS}) VALUES (${TRADE_COLS.split(",").map(()=>"?").join(",")}) ON CONFLICT(rule,entry_epoch) DO UPDATE SET bars=excluded.bars,status=excluded.status,exit_epoch=excluded.exit_epoch,exit_price=excluded.exit_price,r=excluded.r,pnl_usd=excluded.pnl_usd,checked_epoch=excluded.checked_epoch,updated_at=excluded.updated_at WHERE quorum_vta_trades.status='OPEN' AND excluded.checked_epoch>=quorum_vta_trades.checked_epoch`;
 
 const rowsToCandles=rows=>rows.map(x=>({ts:x.epoch,open:x.open,high:x.high,low:x.low,close:x.close}));
 const utcDay=t=>Math.floor(t/86400);
@@ -29,10 +30,10 @@ const candles=(db,tf,sql,...args)=>db.prepare(`SELECT epoch,open,high,low,close 
 const latestEpoch=(db,tf)=>db.prepare("SELECT MAX(epoch) AS e FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=?").bind(VTA_SYMBOL,VTA_PROVIDER,tf).first().then(r=>r?.e??null);
 
 // H1 bars from M15 candles. An hour counts as closed when its last quarter (:45) is stored or a later hour has started.
-export function closedHours(m15){
-  const groups=new Map();for(const c of m15){const h=Math.floor(c.ts/3600)*3600;const g=groups.get(h)||{ts:h,close:c.close,last:c.ts};if(c.ts>=g.last){g.close=c.close;g.last=c.ts;}groups.set(h,g);}
+export function closedHours(m15,{requireComplete=false}={}){
+  const groups=new Map();for(const c of m15){const h=Math.floor(c.ts/3600)*3600;const g=groups.get(h)||{ts:h,close:c.close,last:c.ts,n:0};g.n++;if(c.ts>=g.last){g.close=c.close;g.last=c.ts;}groups.set(h,g);}
   const hours=[...groups.values()].sort((a,b)=>a.ts-b.ts);
-  return hours.filter((g,k)=>g.last>=g.ts+2700||k<hours.length-1).map(g=>({ts:g.ts,close:g.close}));
+  return hours.filter((g,k)=>(g.last>=g.ts+2700||k<hours.length-1)&&(!requireComplete||g.n>=4)).map(g=>({ts:g.ts,close:g.close}));
 }
 
 export async function updateTrend(db,now){
@@ -51,13 +52,15 @@ async function lossesOn(db,rule,day){const r=await db.prepare("SELECT COUNT(*) A
 // Walks one test through new candles in time order: manage the open trade first, then take a signal on the same candle when flat.
 // Same decisions as runPaper (vta.mjs), split across scheduled runs: losses per UTC day come from the stored closed trades.
 async function advance(db,now,rule,tf,feed,signalsByTs,out){
-  let pos=await openTradeOf(db,rule);
+  let pos=await openTradeOf(db,rule),flag=null;
   if(pos&&feed.length&&pos.checked_epoch<feed[0].ts-tf){ // a long outage: replay the stored candles the trade has not seen
     const gap=await candles(db,tf,"AND epoch>? AND epoch<? ORDER BY epoch LIMIT 3000",pos.checked_epoch,feed[0].ts);
     feed=gap.concat(feed);
+    if(gap.length>=3000)flag="REPLAY_TRUNCATED";   // the replay stops at 3000 candles: the price path after that is unknown
   }
   let day=null,losses=0;
   for(const c of feed){
+    if(pos&&c.ts>pos.checked_epoch+tf+5400&&!flag)flag="MISSING_CANDLES_WHILE_OPEN";   // an unknown price path: more than the daily 1 h market break (+30 min margin) without a stored candle
     if(utcDay(c.ts)!==day){day=utcDay(c.ts);losses=await lossesOn(db,rule,day);}
     if(pos&&c.ts>pos.checked_epoch){pos={...stepTrade(pos,c),checked_epoch:c.ts};out.push(db.prepare(TRADE_PUT).bind(...tradeRow(pos,now)));
       if(pos.status!=="OPEN"){if(pos.r<0)losses++;pos=null;}}
@@ -67,7 +70,10 @@ async function advance(db,now,rule,tf,feed,signalsByTs,out){
     if(wd===0||wd===6||(VTA_TESTS[rule].maxBars&&VTA_TESTS[rule].lossStop!==false&&losses>=VTA_DAILY_LOSS_STOP)||!(s.risk>0))continue;
     pos={...openTrade(rule,c,s),checked_epoch:c.ts,created_at:now};out.push(db.prepare(TRADE_PUT).bind(...tradeRow(pos,now)));
   }
+  // Sticky integrity flag (results are not rewritten): the trade's outcome rests on an unobserved price path.
+  if(flag)out.push(putState(db,"integrity:"+rule,{kind:flag,at:now},now));
 }
+
 const signalStmt=(db,rule,tf,c,s,now)=>db.prepare(SIGNAL).bind(rule,c.ts,tf,s.side,c.close,s.stop,c.close+s.side*VTA_TESTS[rule].targetR*s.risk,s.risk,s.capped?s.fullRisk:null,now);
 
 export async function evaluateM5(db,now,trend){
@@ -206,26 +212,45 @@ export async function evaluateStretch(db,now){
 }
 
 // One scheduled pass. A failure in one part never stops the others or the worker.
+// A failed evaluation is stored (key "error:<part>") so the dashboard shows it; it is cleared by the next success. Only an error class is kept,
+// never the message text. Failing to write the marker (for example during a quota outage) must not mask the original outcome.
+const errClass=e=>{const m=String(e?.message??e);return /quota|limit|too many|429/i.test(m)?"QUOTA_OR_RATE_LIMIT":/no such table|no such column/i.test(m)?"SCHEMA":"EVALUATION_FAILED";};
+async function setEvalError(db,part,err,now){
+  try{if(err)await putState(db,"error:"+part,{at:now,kind:errClass(err)},now).run();
+      else await db.prepare("DELETE FROM quorum_vta_state WHERE key=?").bind("error:"+part).run();}catch{}
+}
 export async function evaluateVta(db,now){
   const done=[];let trend=null;
   try{trend=await updateTrend(db,now);done.push(["trend",trend?.n??0]);}catch(e){done.push(["trend","ERROR"]);console.warn("Quorum VTA trend failed: "+String(e?.message??e).slice(0,200));}
   for(const [name,fn] of [["m5",evaluateM5],["asia",evaluateAsia],["us30_overnight",(d,n)=>evaluateOvernight(d,n)],["us30_stretch_fade",(d,n)=>evaluateStretch(d,n)]]){
-    try{done.push([name,await fn(db,now,trend)]);}catch(e){done.push([name,"ERROR"]);console.warn("Quorum VTA "+name+" failed: "+String(e?.message??e).slice(0,200));}
+    try{done.push([name,await fn(db,now,trend)]);await setEvalError(db,name,null,now);}catch(e){done.push([name,"ERROR"]);console.warn("Quorum VTA "+name+" failed: "+String(e?.message??e).slice(0,200));await setEvalError(db,name,e,now);}
   }
+  await setEvalError(db,"trend",done.find(d=>d[0]==="trend")?.[1]==="ERROR"?new Error("trend update failed"):null,now);
   return done;
 }
 
 // Dashboard summary: per test, closed trades split by whether the $9 cap could take them, the open trade and the study's figures.
 export async function vtaSummary(db){
-  const rows=(await db.prepare(`SELECT ${TRADE_COLS} FROM quorum_vta_trades ORDER BY entry_epoch DESC LIMIT 600`).all()).results??[];
+  // recent closed trades (display only); lifetime totals and open positions come from aggregates so nothing is capped at the latest 600
+  const rows=(await db.prepare(`SELECT ${TRADE_COLS} FROM quorum_vta_trades WHERE status!='OPEN' ORDER BY entry_epoch DESC LIMIT 600`).all()).results??[];
+  const openRows=(await db.prepare(`SELECT ${TRADE_COLS} FROM quorum_vta_trades WHERE status='OPEN' ORDER BY entry_epoch DESC`).all()).results??[];
+  const agg=(await db.prepare("SELECT rule,fits_cap,COUNT(*) AS n,SUM(CASE WHEN r>0 THEN 1 ELSE 0 END) AS w,SUM(r) AS nr,SUM(pnl_usd) AS pu,SUM(r/entry*100) AS pc FROM quorum_vta_trades WHERE status!='OPEN' GROUP BY rule,fits_cap").all()).results??[];
   const lastSig=Object.fromEntries(((await db.prepare("SELECT rule,MAX(epoch) AS e FROM quorum_vta_signals GROUP BY rule").all()).results??[]).map(r=>[r.rule,r.e]));
   const status=Object.fromEntries(((await db.prepare("SELECT key,json FROM quorum_vta_state WHERE key LIKE 'status:%'").all()).results??[]).map(r=>{try{return [r.key.slice(7),JSON.parse(r.json)];}catch{return [r.key.slice(7),null];}}));
-  const tot=ts=>({trades:ts.length,wins:ts.filter(t=>t.r>0).length,netR:ts.reduce((a,t)=>a+t.r,0),netUsd:ts.reduce((a,t)=>a+t.pnl_usd,0)});
-  return Object.entries(VTA_TESTS).map(([rule,cfg])=>{const mine=rows.filter(t=>t.rule===rule),closed=mine.filter(t=>t.status!=="OPEN");
+  const errs=Object.fromEntries(((await db.prepare("SELECT key,json FROM quorum_vta_state WHERE key LIKE 'error:%'").all()).results??[]).map(r=>{try{return [r.key.slice(6),JSON.parse(r.json)];}catch{return [r.key.slice(6),{at:null,kind:"EVALUATION_FAILED"}];}}));
+  const errFor=(parts)=>{const e=parts.map(p=>errs[p]).filter(Boolean).sort((a,b)=>(b.at??0)-(a.at??0))[0];return e??null;};
+  const tot=(rule,capOnly)=>{const a=agg.filter(x=>x.rule===rule&&(!capOnly||x.fits_cap));
+    return {trades:a.reduce((t,x)=>t+x.n,0),wins:a.reduce((t,x)=>t+x.w,0),netR:a.reduce((t,x)=>t+x.nr,0),netUsd:a.reduce((t,x)=>t+x.pu,0)};};
+  const integ=Object.fromEntries(((await db.prepare("SELECT key,json FROM quorum_vta_state WHERE key LIKE 'integrity:%'").all()).results??[]).map(r=>{try{return [r.key.slice(10),JSON.parse(r.json)];}catch{return [r.key.slice(10),{kind:"UNREADABLE"}];}}));
+  const withErr=(o,parts)=>{const e=errFor(parts),f=integ[o.rule];let r={...(e?{...o,evaluationError:e}:o),qualifiesForPromotion:false,openCount:openRows.filter(t=>t.rule===o.rule).length};if(f)r={...r,integrity:f};return r;};   // exploratory tests never qualify for promotion, flagged or not
+  return Object.entries(VTA_TESTS).map(([rule,cfg])=>{const mine=rows.filter(t=>t.rule===rule);
     const st=status[rule]?{...status[rule],lastSignal:lastSig[rule]??null}:null;
-    return {rule,label:cfg.label,timeframe:cfg.tf,status:st,all:tot(closed),withinCap:tot(closed.filter(t=>t.fits_cap)),open:mine.find(t=>t.status==="OPEN")??null,
-      recent:closed.slice(0,5),backtest:cfg.backtest};}).concat([OVERNIGHT,STRETCH].map(cfg=>{const R=cfg.rule,mine=rows.filter(t=>t.rule===R),closed=mine.filter(t=>t.status!=="OPEN");
-    const pts=closed.reduce((a,t)=>a+t.r,0),pct=closed.reduce((a,t)=>a+(t.r/t.entry)*100,0);
-    return {rule:R,label:cfg.label,timeframe:M5,kind:"points",status:status[R]?{...status[R],lastSignal:lastSig[R]??null}:null,
-      all:{trades:closed.length,wins:closed.filter(t=>t.r>0).length,netPoints:pts,netPct:pct},open:mine.find(t=>t.status==="OPEN")??null,recent:closed.slice(0,5),backtest:cfg.backtest};}));
+    return withErr({rule,label:cfg.label,timeframe:cfg.tf,status:st,all:tot(rule,false),withinCap:tot(rule,true),open:openRows.find(t=>t.rule===rule)??null,
+      recent:mine.slice(0,5),backtest:cfg.backtest},["trend",cfg.tf===M15?"asia":"m5"]);}).concat([OVERNIGHT,STRETCH].map(cfg=>{const R=cfg.rule,mine=rows.filter(t=>t.rule===R);
+    const a=agg.filter(x=>x.rule===R);
+    return withErr({rule:R,label:cfg.label,timeframe:M5,kind:"points",status:status[R]?{...status[R],lastSignal:lastSig[R]??null}:null,
+      all:{trades:a.reduce((t,x)=>t+x.n,0),wins:a.reduce((t,x)=>t+x.w,0),netPoints:a.reduce((t,x)=>t+x.nr,0),netPct:a.reduce((t,x)=>t+x.pc,0)},open:openRows.find(t=>t.rule===R)??null,recent:mine.slice(0,5),backtest:cfg.backtest},[R]);}));
 }
+
+// Governance view of the six paper tests: plain data, no labels or study text. For lineage visibility only; they stay exploratory and isolated.
+export function vtaSpecs(){return Object.entries(VTA_TESTS).map(([k,v])=>({engine:"vta",spec:{test:k,params:Object.fromEntries(Object.entries(v).filter(([n,x])=>typeof x==="number"))},symbol:k.startsWith("us30")?"US30":"XAUUSD",provider:"BIQUOTE_AGGREGATE",timeframe:v.tf||300}));}

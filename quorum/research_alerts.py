@@ -11,7 +11,7 @@ from __future__ import annotations
 import hashlib
 import sqlite3
 
-KINDS = ("VERIFIED_RESEARCH_DISCOVERY", "DEMO_REVIEW_ELIGIBLE", "CRITICAL_RESEARCH_BLOCKER")
+KINDS = ("VERIFIED_RESEARCH_DISCOVERY", "DEMO_REVIEW_ELIGIBLE", "CRITICAL_RESEARCH_BLOCKER", "ELIGIBILITY_WITHDRAWN_RECORDED")
 SCHEMA_STATEMENTS = (
     "CREATE TABLE IF NOT EXISTS rl_alerts(id TEXT PRIMARY KEY, kind TEXT NOT NULL, artifact_id TEXT, message TEXT NOT NULL, created INTEGER NOT NULL)",
     "CREATE TRIGGER IF NOT EXISTS rl_alerts_no_update BEFORE UPDATE ON rl_alerts BEGIN SELECT RAISE(ABORT,'alerts are append-only'); END",
@@ -35,9 +35,36 @@ def emit(db: sqlite3.Connection, kind, artifact_id, message, *, now, key=""):
         raise ValueError("unknown alert kind")
     db.executescript(SCHEMA)
     ident = hashlib.sha256(f"{kind}|{artifact_id}|{key}".encode()).hexdigest()
-    cur = db.execute("INSERT OR IGNORE INTO rl_alerts VALUES (?,?,?,?,?)", (ident, kind, artifact_id, message + NOTE, now))
+    # D1Connection reports rowcount 1 for every write and a SELECT-then-INSERT lets two concurrent callers both see "absent" and both report success.
+    # The database itself decides: ON CONFLICT DO NOTHING ... RETURNING yields a row only for the caller whose insert actually happened (D1 is SQLite, which supports RETURNING).
+    return _inserted(db, "INSERT INTO rl_alerts VALUES (?,?,?,?,?) ON CONFLICT(id) DO NOTHING RETURNING id", (ident, kind, artifact_id, message + NOTE, now))
+
+
+def _inserted(db, sql, params):
+    """True only when THIS statement inserted a row. Buffered writes are flushed first so ordering is preserved; a D1Connection is bypassed for the one statement
+    because its buffered execute() cannot return rows."""
+    if hasattr(db, "backend"):
+        db.commit()
+        return bool(db.backend.query(sql, list(params)))
+    cur = db.execute(sql, tuple(params))
+    rows = cur.fetchall()
     db.commit()
-    return cur.rowcount == 1       # False when the same alert was already recorded
+    return bool(rows)
+
+
+def eligibility_notice_history(db, artifact_id):
+    """What actually happened to the owner-facing eligibility notice: 'DELIVERED' (consumer acknowledged), 'QUEUED' (waiting or retrying), 'DEAD' (gave up),
+    'WITHDRAWN_BEFORE_DELIVERY', 'RECORDED' (only an rl_alerts row exists; nothing was ever queued) or 'NONE'. An rl_alerts row is a record, never proof the owner was told."""
+    try:
+        r = db.execute("SELECT status FROM lab_outbox WHERE kind='DEMO_REVIEW_ELIGIBLE' AND cooldown_key=? ORDER BY created_at DESC LIMIT 1",
+                       (f"DEMO_REVIEW_ELIGIBLE|{artifact_id}",)).fetchone()
+        if r:
+            return {"DELIVERED": "DELIVERED", "PENDING": "QUEUED", "DEAD": "DEAD", "WITHDRAWN": "WITHDRAWN_BEFORE_DELIVERY"}.get(r[0], "QUEUED")
+    except Exception:
+        pass                                  # no outbox table or unreadable: fall through to the weaker evidence below
+    if db.execute("SELECT 1 FROM rl_alerts WHERE kind='DEMO_REVIEW_ELIGIBLE' AND artifact_id=?", (artifact_id,)).fetchone():
+        return "RECORDED"
+    return "NONE"
 
 
 def from_round(db, report, *, now):
@@ -57,6 +84,14 @@ def from_watch(db, artifact_id, result, status, *, now):
         return emit(db, "DEMO_REVIEW_ELIGIBLE", artifact_id,
                     f"{status['trades']} prospective paper trades after the freeze were positive after costs and stress. "
                     "A human must review the evidence before any supervised demo test.", now=now, key="eligible")
+    if result == "SUSPENDED":
+        db.executescript(SCHEMA)
+        history = eligibility_notice_history(db, artifact_id)
+        if history != "DELIVERED":   # the owner was never actually told this strategy was eligible (recorded, queued, dead or withdrawn): a withdrawal notice would be confusing noise.
+            # Everything stays on record. If a delivery was in flight, reconcile_withdrawals() issues the owner-facing notice once that delivery is acknowledged.
+            return emit(db, "ELIGIBILITY_WITHDRAWN_RECORDED", artifact_id, f"Eligibility withdrawn; owner eligibility notice status at that time: {history}.", now=now, key="suspended")
+        return emit(db, "CRITICAL_RESEARCH_BLOCKER", artifact_id, "Demo eligibility withdrawn: the prospective record deteriorated after the candidate had become eligible. "
+                    "Do not start or continue a demo test of this strategy version.", now=now, key="suspended")
     if result == "HALTED":
         return emit(db, "CRITICAL_RESEARCH_BLOCKER", artifact_id, f"Prospective watch halted: {status.get('reason')}.", now=now, key=str(status.get("reason")))
     return False

@@ -1,3 +1,4 @@
+const govSha=async x=>[...new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(x)))].map(b=>b.toString(16).padStart(2,"0")).join("");
 import {ctraderRoute,configured as ctConfigured,withVault,demoSession} from "./ctrader.mjs";
 import * as V12 from "./research-v12.mjs";
 import * as Accept from "./v12-acceptance.mjs";
@@ -556,6 +557,8 @@ async function evaluateRules(db,now,rules=RULES){
   }
   return done;
 }
+
+function ruleSpecs(rules=RULES){return rules.map(r=>({engine:"rule_runner",spec:{rule:r.rule},symbol:r.symbol,provider:(r.sources||["ANY"]).join("+"),timeframe:r.tf}));}
 
 // ---- inlined from news-core.mjs ----
 const NewsCore=(()=>{
@@ -1456,10 +1459,28 @@ function emailSection(statusJson,rows,now){
 // Job totals without a full-table aggregate on every build: the live statuses use the (status, lease_until) index, and the lifetime DONE
 // total (which only grows) is cached for DONE_TTL seconds against the stable raw database handle. Only the DONE figure can be that stale.
 const DONE_TTL=600,DONE_MEMO=new WeakMap(),rawKey=db=>db?.[Symbol.for("quorum.rawdb")]??db;
+// A database read that FAILED must never look like an empty result. This reader returns [] for a table that does not exist yet (a legitimately empty,
+// not-yet-created table) but records any other failure in `failed`, keyed by table, so every consumer can say "unavailable" instead of "0".
+const tableOf=sql=>{let t=String(sql),p;do{p=t;t=t.replace(/\([^()]*\)/g,"");}while(t!==p);   // drop (sub)queries: the statement's own table is its top-level FROM
+  return (/\bFROM\s+([A-Za-z_][A-Za-z0-9_]*)/i.exec(t)||[])[1]||"unknown";};
+function trackedReader(db){
+  const failed=new Set();
+  const all=async(sql,p=[])=>{
+    try{return (await db.prepare(sql).bind(...p).all()).results??[];}
+    catch(e){if(!/no such table/i.test(String(e&&e.message||e)))failed.add(tableOf(sql));return [];}
+  };
+  all.failed=failed;return all;
+}
 async function jobStatusCounts(db,now,all){
+  const bad=()=>all.failed&&all.failed.has("lab_jobs");
   const live=await all("SELECT status,COUNT(*) AS n FROM lab_jobs WHERE status IN ('PENDING','RUNNING','DEAD') GROUP BY status");
+  if(bad())return null;                                                         // unavailable, not zero
   const k=rawKey(db);let m=typeof k==="object"&&k?DONE_MEMO.get(k):null;
-  if(!(m&&now-m.at<DONE_TTL)){const d=await all("SELECT COUNT(*) AS n FROM lab_jobs WHERE status='DONE'");m={at:now,n:d[0]?.n??0};if(typeof k==="object"&&k)DONE_MEMO.set(k,m);}
+  if(!(m&&now-m.at<DONE_TTL)){
+    const d=await all("SELECT COUNT(*) AS n FROM lab_jobs WHERE status='DONE'");
+    if(bad())return null;                                                       // a failed count is never memoised as 0
+    m={at:now,n:d[0]?.n??0};if(typeof k==="object"&&k)DONE_MEMO.set(k,m);
+  }
   return m.n?[...live,{status:"DONE",n:m.n}]:live;
 }
 // Latest data-quality report of EVERY enabled dataset (one primary-key seek each). The previous query took only reports in the single newest
@@ -1470,8 +1491,43 @@ async function latestQuality(db,all){
   const rows=await Promise.all(keys.map(x=>all("SELECT dataset_key,bucket,report_json FROM lab_quality_reports WHERE dataset_key=? ORDER BY bucket DESC LIMIT 1",[x.k])));
   return rows.flat();
 }
+// Health of the research runner. In scheduled drain mode (one durable row per invocation in lab_runner_runs) a heartbeat age alone cannot say whether the
+// runner is healthy, so the state is derived from the last run's outcome, how long ago the schedule last fired relative to its own interval, and backlog age.
+// A silent schedule (workflow disabled, Actions allowance exhausted, GitHub outage) is never "healthy": after 3 intervals it is EXTERNALLY_BLOCKED.
+const RUNNER_STATES={
+  HEALTHY_WAITING:["Healthy, waiting for the next scheduled run","green"],ACTIVELY_PROCESSING:["Processing now","green"],DELAYED_SCHEDULE:["Scheduled run is late","amber"],
+  INTERRUPTED:["Last run was interrupted","red"],BUDGET_EXHAUSTED:["Budget exhausted (waiting for the reset)","amber"],GOVERNANCE_UNAVAILABLE:["Governance unavailable: protected research stopped","red"],
+  PRIVATE_UNAVAILABLE:["Private package unavailable: research not started","red"],EXTERNALLY_BLOCKED:["No scheduled run seen: workflow disabled, allowance exhausted or GitHub outage","red"],
+  NEEDS_OWNER_ATTENTION:["Needs owner attention","red"],NEVER_STARTED:["Never started","grey"],CONTINUOUS:["Continuous runner","green"],CONTINUOUS_STALE:["Continuous runner not reporting","red"]};
+function runnerHealth(runs,backlog,worker,now){
+  const list=(runs||[]).filter(r=>r.stop_reason!=="ALREADY_RUNNING");
+  if(!list.length){
+    const hb=worker?.heartbeat_at??null;
+    if(hb===null)return {state:"NEVER_STARTED",healthy:false};
+    const ok=now-hb<900&&worker.status!=="STOPPED";
+    return {state:ok?"CONTINUOUS":"CONTINUOUS_STALE",healthy:ok};
+  }
+  const r=list[0],interval=r.interval_s||7200,age=now-r.started_at,detail={lastStartedAt:r.started_at,intervalSeconds:interval,nextExpectedAt:r.started_at+interval,lastStop:r.stop_reason??null,lastDurationSeconds:r.duration_s??null,billedMinutesEstimate:r.billed_minutes_est??null,backlogJobs:backlog?.n??0,oldestPendingAgeSeconds:backlog?.oldestAge??0};
+  const out=(state,healthy)=>({state,healthy,...detail});
+  if(r.status==="RUNNING"){
+    const alive=now-r.heartbeat_at<=1200&&now-r.started_at<=(r.max_seconds||2700)+900;
+    return out(alive?"ACTIVELY_PROCESSING":"INTERRUPTED",alive);
+  }
+  if(r.status==="INTERRUPTED")return out("INTERRUPTED",false);
+  if(r.stop_reason==="PRIVATE_UNAVAILABLE")return out("PRIVATE_UNAVAILABLE",false);
+  if(r.stop_reason==="GOVERNANCE_UNAVAILABLE")return out("GOVERNANCE_UNAVAILABLE",false);
+  if(r.stop_reason==="BUDGET_D1"||r.stop_reason==="MONTHLY_MINUTE_CAP")return out("BUDGET_EXHAUSTED",false);
+  if(age>3*interval)return out("EXTERNALLY_BLOCKED",false);
+  if(age>1.5*interval)return out("DELAYED_SCHEDULE",false);
+  const stuck=(backlog?.oldestAge??0)>3*interval,failing=list.slice(0,3).length===3&&list.slice(0,3).every(x=>(x.jobs_failed||0)>0&&(x.jobs_done||0)===0);
+  if(stuck||failing)return out("NEEDS_OWNER_ATTENTION",false);
+  return out("HEALTHY_WAITING",true);
+}
 async function overview(db,now,budget){
-  const all=async(sql,p=[])=>(await safe(()=>db.prepare(sql).bind(...p).all(),{results:[]})).results??[];
+  const all=trackedReader(db);
+  const idRows=await all("SELECT i.artifact_id,i.engine,i.relation,i.lineage_root,i.linked_to,i.fp_version  FROM rl_identity i ORDER BY i.seq DESC LIMIT 100");
+  const runRows=await all("SELECT run_id,started_at,heartbeat_at,ended_at,status,stop_reason,interval_s,max_seconds,jobs_done,jobs_failed,duration_s,billed_minutes_est FROM lab_runner_runs ORDER BY started_at DESC LIMIT 6");
+  const bl=runRows.length?(await all("SELECT COUNT(*) AS n,MIN(created_at) AS o FROM lab_jobs WHERE status='PENDING'"))[0]:null;
   const [jobs,uploads,strategies,states,rejections,experiments,watches,outbox,datasets,quality,runner,control,mails]=await Promise.all([
     jobStatusCounts(db,now,all),
     all("SELECT upload_id,filename,language,symbol,status,reason,artifact_id,uploaded_at FROM lab_uploads ORDER BY uploaded_at DESC LIMIT 30"),
@@ -1487,16 +1543,26 @@ async function overview(db,now,budget){
     all("SELECT k,v FROM lab_control WHERE k IN ('research_paused','email_status')"),
     all("SELECT kind,status,attempts,created_at,delivered_at,last_error FROM lab_outbox ORDER BY created_at DESC LIMIT 6")]);
   const parse=s=>{try{return JSON.parse(s);}catch{return null;}};
+  const bad=t=>all.failed.has(t);
+  const runnerUnavailable=bad("quorum_workers")||bad("lab_runner_runs")||bad("lab_jobs");     // runner health is never derived from reads that failed
+  const eligibilityUnavailable=bad("pp_watch")||bad("rl_states");                              // nor is eligibility
   const hb=runner[0]?.heartbeat_at??null;
-  const stateById=Object.fromEntries(states.map(s=>[s.artifact_id,s.state]));
+  // The research ledger is append-only, so a withdrawn candidate keeps its REVIEW_ELIGIBLE row. Every display state therefore takes the watch's current
+  // state into account: a candidate whose eligibility was withdrawn (or halted) must never be counted as demo-eligible.
+  const watchState=Object.fromEntries(watches.map(w=>[w.artifact_id,w.state]));
+  const effective=(id,st)=>st==="REVIEW_ELIGIBLE"&&eligibilityUnavailable?"ELIGIBILITY_UNVERIFIED":st==="REVIEW_ELIGIBLE"&&(watchState[id]==="SUSPENDED"||watchState[id]==="HALTED")?"ELIGIBILITY_WITHDRAWN":st;
+  const idById=Object.fromEntries(idRows.map(r=>[r.artifact_id,{engine:r.engine,relation:r.relation,root:r.lineage_root,linkedTo:r.linked_to,fp:r.fp_version,members:idRows.filter(x=>x.lineage_root===r.lineage_root).length}]));
+  const stateById=Object.fromEntries(states.map(s=>[s.artifact_id,effective(s.artifact_id,s.state)]));
   return {asOf:now,orders:"DISABLED",research:"ADVISORY_ONLY",
-    runner:{status:runner[0]?.status??"NEVER_STARTED",heartbeatAt:hb,ageSeconds:hb?now-hb:null,healthy:hb!==null&&now-hb<900&&runner[0].status!=="STOPPED"},
-    paused:control.find(c=>c.k==='research_paused')?.v==="1",email:emailSection(control.find(c=>c.k==='email_status')?.v,mails,now),jobs:Object.fromEntries(jobs.map(x=>[x.status,x.n])),
-    uploads,strategies:strategies.map(s=>({...s,state:stateById[s.artifact_id]??"DRAFT"})),
-    stages:states.map(s=>({artifactId:s.artifact_id,state:s.state,at:s.at,evidence:parse(s.evidence)})),
+    unavailable:[...all.failed].sort(),
+    eligibility:eligibilityUnavailable?{status:"UNAVAILABLE",note:"Eligibility could not be read; no candidate is shown as eligible."}:{status:"AVAILABLE"},
+    runner:runnerUnavailable?{status:"UNAVAILABLE",heartbeatAt:null,ageSeconds:null,healthy:null,classification:"DATA_UNAVAILABLE",label:"Runner status unavailable (a database read failed)",detail:null,recentRuns:[]}:(()=>{const h=runnerHealth(runRows,bl?{n:bl.n,oldestAge:bl.o?now-bl.o:0}:null,runner[0],now);return {status:runner[0]?.status??"NEVER_STARTED",heartbeatAt:hb,ageSeconds:hb?now-hb:null,healthy:h.healthy,classification:h.state,label:(RUNNER_STATES[h.state]||[h.state])[0],detail:h,recentRuns:runRows.slice(0,3).map(x=>({startedAt:x.started_at,stop:x.stop_reason,status:x.status,done:x.jobs_done,failed:x.jobs_failed,minutes:x.billed_minutes_est}))};})(),
+    paused:control.find(c=>c.k==='research_paused')?.v==="1",email:emailSection(control.find(c=>c.k==='email_status')?.v,mails,now),jobs:jobs===null?null:Object.fromEntries(jobs.map(x=>[x.status,x.n])),
+    uploads,strategies:strategies.map(s=>({...s,state:stateById[s.artifact_id]??"DRAFT",lineage:idById[s.artifact_id]??null})),
+    stages:states.map(s=>({artifactId:s.artifact_id,state:effective(s.artifact_id,s.state),ledgerState:s.state,at:s.at,evidence:parse(s.evidence)})),
     rejected:rejections.map(r=>({...r,detail:parse(r.detail)})),experiments:experiments.map(r=>({...r,detail:parse(r.detail)})),
-    paper:watches.map(w=>({...w,demoEligible:w.state==="REVIEW_ELIGIBLE",note:w.state==="REVIEW_ELIGIBLE"?"Eligible for HUMAN review of a supervised demo test; not a trade instruction.":null})),
-    outbox:Object.fromEntries(outbox.map(x=>[x.status,x.n])),datasets,quality:quality.map(q=>({key:q.dataset_key,bucket:q.bucket,report:parse(q.report_json)})),
+    paper:watches.map(w=>({...w,demoEligible:!eligibilityUnavailable&&w.state==="REVIEW_ELIGIBLE",note:w.state==="REVIEW_ELIGIBLE"?"Eligible for HUMAN review of a supervised demo test; not a trade instruction.":(w.state==="SUSPENDED"?"Eligibility withdrawn: the evidence deteriorated. Not eligible; a changed strategy is a new version.":null)})),
+    outbox:bad("lab_outbox")?null:Object.fromEntries(outbox.map(x=>[x.status,x.n])),datasets,quality:quality.map(q=>({key:q.dataset_key,bucket:q.bucket,report:parse(q.report_json)})),
     budget:budget??null,
     meaning:{historicalResearchSuccess:"Passed training, a one-time holdout, stress and regime gates (not a profit claim).",
       prospectiveDemoEligibility:"Enough post-freeze paper trades, positive after costs and stress; a human must still review."}};
@@ -1526,13 +1592,35 @@ function exportText(detail){
 }
 
 // ---- outbox (the consumer side; mirrors quorum/lab_outbox.py) ------------------------------------------------------------
+// Delivery-time eligibility. A DEMO_REVIEW_ELIGIBLE notice is re-checked against CURRENT eligibility immediately before it is handed to the consumer.
+// A candidate that was suspended, halted, retired or rejected since the notice was queued gets its notice WITHDRAWN (row and attempt history kept) and it is never returned.
+// If eligibility cannot be read the call throws (the route answers 503): nothing is delivered on a guess, and the notices stay PENDING.
+async function currentEligibility(db,artifactId){
+  const w=await db.prepare("SELECT state FROM pp_watch WHERE artifact_id=?").bind(artifactId).first();
+  const st=await db.prepare("SELECT state FROM rl_states WHERE artifact_id=? ORDER BY seq DESC LIMIT 1").bind(artifactId).first();
+  if(!w)return {ok:false,why:"NO_WATCH"};
+  if(w.state!=="REVIEW_ELIGIBLE")return {ok:false,why:"WATCH_"+w.state};
+  if(!st||st.state!=="REVIEW_ELIGIBLE")return {ok:false,why:"LEDGER_"+(st?st.state:"NO_STATE")};
+  return {ok:true,why:"ELIGIBLE"};
+}
 async function outboxDue(db,now,limit=20){
-  return (await db.prepare("SELECT outbox_id,kind,payload_json,attempts,created_at FROM lab_outbox WHERE status='PENDING' AND next_attempt_at<=? ORDER BY created_at LIMIT ?").bind(now,limit).all()).results??[];
+  const rows=(await db.prepare("SELECT outbox_id,kind,payload_json,attempts,created_at FROM lab_outbox WHERE status='PENDING' AND next_attempt_at<=? ORDER BY created_at LIMIT ?").bind(now,limit).all()).results??[];
+  const out=[];
+  for(const r of rows){
+    if(r.kind!=="DEMO_REVIEW_ELIGIBLE"){out.push(r);continue;}
+    let aid=null;try{aid=JSON.parse(r.payload_json).artifact_id||null;}catch{}
+    const e=aid?await currentEligibility(db,aid):{ok:false,why:"NO_ARTIFACT"};
+    if(e.ok){out.push(r);continue;}
+    const n=r.attempts+1;
+    await db.prepare("INSERT OR IGNORE INTO lab_outbox_attempts VALUES (?,?,?,?,?)").bind(r.outbox_id,n,now,"WITHDRAWN_BEFORE_DELIVERY",e.why).run();
+    await db.prepare("UPDATE lab_outbox SET status='WITHDRAWN',attempts=?,last_error=? WHERE outbox_id=? AND status='PENDING'").bind(n,"ELIGIBILITY_"+e.why,r.outbox_id).run();
+  }
+  return out;
 }
 async function outboxAck(db,id,outcome,now,note=""){
   const row=await db.prepare("SELECT status,attempts FROM lab_outbox WHERE outbox_id=?").bind(id).first();
   if(!row)return "UNKNOWN";
-  if(row.status==="DELIVERED"||row.status==="DEAD")return row.status;
+  if(row.status==="DELIVERED"||row.status==="DEAD"||row.status==="WITHDRAWN")return row.status;
   const n=row.attempts+1,txt=String(note).slice(0,LAB_LIMITS.note);
   await db.prepare("INSERT OR IGNORE INTO lab_outbox_attempts VALUES (?,?,?,?,?)").bind(id,n,now,outcome,txt).run();
   if(outcome==="DELIVERED"){await db.prepare("UPDATE lab_outbox SET status='DELIVERED',attempts=?,delivered_at=? WHERE outbox_id=?").bind(n,now,id).run();return "DELIVERED";}
@@ -1566,7 +1654,7 @@ async function labRoute(request,env,ctx,{authorizeOwner,authorizeAutomation=asyn
     if(request.method==="GET"){
       if(path==="/api/lab/overview"){            // short server-side memo: several open tabs cost one set of D1 reads per minute
         if(OVERVIEW.v&&t-OVERVIEW.at<OVERVIEW_TTL&&url.searchParams.get("fresh")!=="1")return j(OVERVIEW.v);
-        const v=await overview(db,t,await budget());OVERVIEW.v=v;OVERVIEW.at=t;return j(v);
+        const v=await overview(db,t,await budget());if(!v.unavailable.length){OVERVIEW.v=v;OVERVIEW.at=t;}return j(v);   // a degraded view is shown, flagged, and never cached
       }
       if(path==="/api/lab/strategy"||path==="/api/lab/export"){
         const d=await strategyDetail(db,url.searchParams.get("id")||"");if(!d)return j({error:"NOT_FOUND"},404);
@@ -1578,7 +1666,10 @@ async function labRoute(request,env,ctx,{authorizeOwner,authorizeAutomation=asyn
         const rows=(await safe(()=>db.prepare("SELECT f.file_id,f.kind,f.filename,f.size_bytes,f.chunk_count,f.symbol,f.provider,f.timeframe_seconds,f.price_convention,f.status,f.reason,f.dataset_id,f.fixture,f.created_at,(SELECT COUNT(*) FROM lab_file_chunks c WHERE c.file_id=f.file_id) AS chunks_received FROM lab_files f ORDER BY f.created_at DESC LIMIT 30").bind().all(),{results:[]})).results??[];
         return j({files:rows,limits:{chunk:FILE_LIMITS.chunk,pendingBytes:FILE_LIMITS.pendingBytes,kinds:FILE_LIMITS.kinds},asOf:t});
       }
-      if(path==="/api/lab/outbox/pending")return j({items:await outboxDue(db,t),asOf:t});
+      if(path==="/api/lab/outbox/pending"){
+        try{return j({items:await outboxDue(db,t),asOf:t});}
+        catch{return j({error:"ELIGIBILITY_UNAVAILABLE",items:[]},503);}      // fail closed: nothing is delivered when current eligibility cannot be read
+      }
       if(path==="/api/lab/report/daily")return j(await dailyReport(db,t));
       return j({error:"NOT_FOUND"},404);
     }
@@ -1644,7 +1735,7 @@ async function load(){
   const r=await fetch("/api/lab/overview");if(!r.ok){$("status").textContent="Cannot load ("+r.status+"). If this is the first use, the lab tables may not be applied yet.";return;}
   const d=await r.json(),run=d.runner;
   $("status").innerHTML='Runner: <b class="'+(run.healthy?"ok":"bad")+'">'+esc(run.status)+"</b> (last heartbeat "+(run.ageSeconds==null?"never":Math.round(run.ageSeconds/60)+" min ago")+"). Research "+(d.paused?'<b class="w">PAUSED</b>':"running")+". Orders: "+esc(d.orders)+".";
-  $("strat").innerHTML=tbl(["Strategy","Market","Stage","Original SHA-256","Uploaded",""],d.strategies.map(s=>[esc(s.filename),esc(s.symbol),esc(s.state),esc(s.source_sha256.slice(0,12)),when(s.uploaded_at),'<a href="/api/lab/export?id='+s.artifact_id+'">verified export</a> · <a href="/api/lab/strategy?id='+s.artifact_id+'">versions</a>']));
+  $("strat").innerHTML=tbl(["Strategy","Market","Stage","Lineage","Original SHA-256","Uploaded",""],d.strategies.map(s=>[esc(s.filename),esc(s.symbol),esc(s.state),esc(s.lineage?(s.lineage.relation==="SEMANTIC_MATCH"?"Matches earlier hypothesis (shared lineage; similarity, not proof of equivalence)":"Own lineage")+" · "+s.lineage.members+" in lineage":"Not registered (earlier record)"),esc(s.source_sha256.slice(0,12)),when(s.uploaded_at),'<a href="/api/lab/export?id='+s.artifact_id+'">verified export</a> · <a href="/api/lab/strategy?id='+s.artifact_id+'">versions</a>']));
   $("uploads").innerHTML=tbl(["File","Market","Status","Reason","When"],d.uploads.map(u=>[esc(u.filename),esc(u.symbol),esc(u.status),esc(u.reason||""),when(u.uploaded_at)]));
   $("paper").innerHTML=tbl(["Strategy","State","Post-freeze trades","Frozen","Note"],d.paper.map(w=>[esc(w.artifact_id.slice(0,12)),esc(w.state+(w.reason?" ("+w.reason+")":"")),w.trades,when(w.frozen_at),esc(w.note||w.last_issue||"")]))+'<p class="m">'+esc(d.meaning.prospectiveDemoEligibility)+"</p>";
   $("rej").innerHTML=tbl(["Strategy","Reason","When"],d.rejected.map(x=>[esc(x.artifact_id.slice(0,12)),esc(x.reason),when(x.at)]));
@@ -1701,6 +1792,8 @@ const AppCore=(()=>{
 
 // Plain-language explanations for diagnostic codes. The original code is always kept next to the explanation.
 const REASONS={
+  NOT_SIGNIFICANT_AFTER_MULTIPLE_TESTING:"The fresh-data result was not strong enough once all related research on this market is counted.",
+  STATISTICAL_VALIDITY_NOT_ESTABLISHED:"The fresh-data result cannot be judged reliably (too few trades, extreme skew or unmodelled dependence), so it cannot qualify.",
   TOO_FEW_TRAIN_TRADES:"Too few trades in the training period to judge the idea fairly.",
   TRAIN_NOT_PROFITABLE:"Lost money, or broke even, on the training data.",
   TRAIN_PROFIT_FACTOR_LOW:"Wins did not outweigh losses by enough on the training data.",
@@ -1759,7 +1852,7 @@ async function jobCounts(db,now,q){
   const live=await q("SELECT kind,status,COUNT(*) AS n FROM lab_jobs WHERE status IN ('PENDING','RUNNING','DEAD') GROUP BY kind,status");
   if(live===null)return null;
   const base=db?.[Symbol.for("quorum.rawdb")]??db;let m=typeof base==="object"&&base?DONE_MEMO.get(base):null;
-  if(!(m&&now-m.at<DONE_TTL)){const d=await q("SELECT kind,COUNT(*) AS n FROM lab_jobs WHERE status='DONE' GROUP BY kind");if(d===null)return live;m={at:now,rows:d.map(r=>({kind:r.kind,status:"DONE",n:r.n}))};if(typeof base==="object"&&base)DONE_MEMO.set(base,m);}
+  if(!(m&&now-m.at<DONE_TTL)){const d=await q("SELECT kind,COUNT(*) AS n FROM lab_jobs WHERE status='DONE' GROUP BY kind");if(d===null)return null;m={at:now,rows:d.map(r=>({kind:r.kind,status:"DONE",n:r.n}))};if(typeof base==="object"&&base)DONE_MEMO.set(base,m);}
   return [...live,...m.rows];
 }
 async function recentRounds(q){
@@ -1781,7 +1874,9 @@ async function appData(db,now,budget=null){
     q("SELECT kind,attempts,updated_at,error,params_json FROM lab_jobs WHERE status='DEAD' ORDER BY updated_at DESC LIMIT 10")]);
   if(streams)await Promise.all(streams.filter(s=>/CTRADER/.test(s.provider)).map(async s=>{s.stored=await boundedCount(db,s,now);}));
   const nextMidnight=(Math.floor(now/86400)+1)*86400;
-  return {asOf:now,orders:"DISABLED",streams,gateway,jobs,rounds:rounds?rounds.map(compactRound):null,events,
+  let governance;try{await db.prepare("SELECT 1 FROM rl_identity LIMIT 1").bind().first();governance={mode:"ENFORCING"};}catch(e){governance={mode:/no such table|does not exist/i.test(String(e&&e.message||e))?"NOT_INITIALISED":"UNAVAILABLE"};}
+  const unavailable=Object.entries({streams,gateway,jobs,rounds,events,workers,rejections:rej,deadJobs:dead}).filter(([,v])=>v===null).map(([k])=>k);
+  return {asOf:now,orders:"DISABLED",governance,unavailable,streams,gateway,jobs,rounds:rounds?rounds.map(compactRound):null,events,
     workers:workers?workers.map(w=>({id:w.worker_id,status:w.status,age:now-w.heartbeat_at})):null,
     deadJobs:dead?dead.map(j=>{let p={};try{p=JSON.parse(j.params_json||"{}");}catch{}return {kind:j.kind,attempts:j.attempts,at:j.updated_at,symbol:p.symbol||null,provider:p.provider||null,tf:p.tf||null,error:String(j.error||"").slice(0,200),note:deadNote(j.error)[0],action:deadNote(j.error)[1]};}):null,
     ctrader:vault&&vault[0]?{status:vault[0].status,updatedAt:vault[0].updated_at}:null,rejections:rej,budget,
@@ -1806,7 +1901,7 @@ async function appRoute(request,env,ctx,{authorizeOwner,budget=async()=>null,now
   if(path!=="/api/app/summary")return new Response(APP_PAGE,{headers:{...HEAD,"Content-Type":"text/html; charset=utf-8","Content-Security-Policy":CSP}});
   const t=now();
   try{
-    if(!(MEMO.v&&t-MEMO.at<60)){MEMO.v=await appData(env.RESEARCH_DB,t,await budget());MEMO.at=t;}   // one set of reads per minute however many tabs are open
+    if(!(MEMO.v&&t-MEMO.at<60)){const v=await appData(env.RESEARCH_DB,t,await budget());if(v.unavailable.length)return Response.json(v,{headers:HEAD});MEMO.v=v;MEMO.at=t;}   // one set of reads per minute however many tabs are open; a degraded read is shown, flagged and never cached
     return Response.json(MEMO.v,{headers:HEAD});
   }catch{return Response.json({error:"APP_SUMMARY_UNAVAILABLE"},{status:503,headers:HEAD});}
 }
@@ -1817,7 +1912,7 @@ function appMain(){
   const MANILA={timeZone:"Asia/Manila",month:"short",day:"numeric",hour:"2-digit",minute:"2-digit",hour12:false};
   const STALE_AFTER=300;
   const PROVIDERS={BIQUOTE_AGGREGATE:"Biquote (aggregated)",DERIV_PUBLIC:"Deriv public feed",DERIV_CTRADER_DEMO:"Deriv cTrader demo (native)",CTRADER_DERIV_DEMO_NATIVE:"cTrader desktop export (native snapshot)"};
-  const STAGES={DRAFT:["Provisional","amber"],VALIDATED:["Provisional","amber"],BACKTESTED:["Provisional","amber"],STRESS_TESTED:["Research-qualified","blue"],PROSPECTIVE_TESTING:["Research-qualified · paper testing","blue"],REVIEW_ELIGIBLE:["Demo-eligible · human review","green"],REJECTED:["Rejected","red"]};
+  const STAGES={DRAFT:["Provisional","amber"],VALIDATED:["Provisional","amber"],BACKTESTED:["Provisional","amber"],STRESS_TESTED:["Research-qualified","blue"],PROSPECTIVE_TESTING:["Research-qualified · paper testing","blue"],REVIEW_ELIGIBLE:["Demo-eligible · human review","green"],ELIGIBILITY_WITHDRAWN:["Eligibility withdrawn","red"],ELIGIBILITY_UNVERIFIED:["Eligibility cannot be verified right now","amber"],REJECTED:["Rejected","red"]};
   // Tracked requirements and owner actions. These are NOT live measurements: they mirror docs/COMPLETION_LEDGER.md and are labelled as such.
   const TRACKED=[
     ["Live cTrader token refresh","Pending until a refresh genuinely becomes due and is observed."],
@@ -1887,7 +1982,10 @@ function appMain(){
     const bump=l=>{if(l==="red")level="red";else if(l==="amber"&&level!=="red")level="amber";};
     if(!S.sum){return {level:"grey",label:"Unknown",reasons:["Summary data not loaded yet."]};}
     const r=S.lab&&S.lab.runner;
-    if(r){if(!r.healthy){bump("red");reasons.push("Research runner heartbeat is "+(r.ageSeconds==null?"missing":ago(r.ageSeconds))+".");}}else{bump("amber");reasons.push("Research runner status unavailable.");}
+    const gone=[...(((S.lab&&S.lab.unavailable)||[])),...(((S.sum&&S.sum.unavailable)||[]))];
+    if(gone.length){bump("amber");reasons.push("Some data could not be read ("+[...new Set(gone)].join(", ")+"). Anything shown as unavailable is not zero.");}
+    if(r&&r.classification==="DATA_UNAVAILABLE"){bump("amber");reasons.push("Research runner status unavailable: a database read failed.");}
+    else if(r){if(!r.healthy){bump("red");reasons.push(r.classification&&r.classification!=="CONTINUOUS_STALE"&&r.classification!=="NEVER_STARTED"?"Research runner: "+r.label+".":"Research runner heartbeat is "+(r.ageSeconds==null?"missing":ago(r.ageSeconds))+".");}}else{bump("amber");reasons.push("Research runner status unavailable.");}
     (S.sum.streams||[]).forEach(s=>{const [t,tone]=collectorTone(s,now);if(tone==="red"){bump("red");reasons.push(clean(s.symbol)+" · "+prov(s.provider)+": "+t);}});
     (S.sum.gateway||[]).forEach(g=>{if(g.status==="OPEN"&&g.failures>0){bump("amber");reasons.push(prov(g.provider)+": circuit open ("+clean(g.reason)+"), retrying "+when(g.next_probe_at)+".");}});
     if(S.sum.budget&&S.sum.budget.level&&S.sum.budget.level!=="NORMAL"){bump("amber");reasons.push("Database read budget level: "+S.sum.budget.level+".");}
@@ -2038,6 +2136,8 @@ function appMain(){
     if(!S.sum){root.append(unavailable("Summary"));if(S.err.sum)root.append(note(S.err.sum,"warn"));return;}
     const fr=freshness(["sum","lab"]);if(fr)root.append(fr);
     const ov=overall(),now=Date.now()/1000;
+    const gv=S.sum.governance&&S.sum.governance.mode;
+    if(gv&&gv!=="ENFORCING")root.append(note(gv==="NOT_INITIALISED"?"Research governance is not initialised: promotion and protected-data access are refused until the governance migration is applied. Market-data collection is unaffected. Owner action: approve the additive governance migration.":"Research governance is unavailable (cannot be read): promotion and protected-data access are refused. Market-data collection is unaffected; this clears by itself when it can be read.","warn"));
     root.append(el("section",{class:"hero "+ov.level},el("div",null,el("div",{class:"eyebrow",text:"Overall system health"}),el("h2",{text:ov.label}),el("ul",{class:"plain"},ov.reasons.map(r=>el("li",{text:r})))),
       el("div",{class:"herometa"},kv([["Orders","Disabled"],["Mode","Advisory research only"],["Updated",when(S.sum.asOf)]]))));
     const grid=el("div",{class:"grid"});
@@ -2181,7 +2281,7 @@ function appMain(){
       "Upload the original TradingView strategy source (Pine). Quorum validates it and stores an unchanged copy.",
       "Quorum checks the data it needs is qualified and that the instrument details (such as tick size) are known.",
       "It backtests on training data only, then stress-tests nearby settings and costs.",
-      "Only survivors get one fresh holdout test and then forward paper testing. Both metadata scenarios stay training-only and unverified until the broker is verified.",
+      "Only survivors get one fresh holdout test (it must also pass the multiple-testing policy qp-3, which counts every holdout look on that market across all engines) and then forward paper testing. Both metadata scenarios stay training-only and unverified until the broker is verified.",
       "Nothing here changes your original strategy or places an order."].map(t=>el("li",{text:t})))));
     const blockers=((S.sum&&S.sum.rounds)||[]).filter(r=>r.status==="INSTRUMENT_METADATA_REQUIRED");
     root.append(card("Required metadata and blockers",blockers.length?el("ul",{class:"plain"},blockers.slice(0,3).map(b=>el("li",null,badge("Blocked","amber")," ",reasonText(b.status)+" ("+when(b.at)+")"))):note("No strategy is currently blocked on missing metadata.")));
@@ -2192,7 +2292,7 @@ function appMain(){
     root.append(card("Upload a strategy",el("div",{class:"form"},el("label",null,"File name",fn),el("label",null,"Instrument",sym),el("label",null,"Timeframe",tf),el("label",null,"Pine source",src),up,msg)));
     // library
     const lib=L.strategies||[];
-    root.append(card("Strategy library",lib.length?table(["Strategy","Market","Stage","Original SHA-256","Uploaded","Actions"],lib.map(s=>{const st=STAGES[s.state]||[clean(s.state),"grey"];return [s.filename,clean(s.symbol),badge(st[0],st[1]),el("code",{text:s.source_sha256.slice(0,12)}),when(s.uploaded_at),el("span",{class:"actions"},el("button",{class:"link",text:"History",onclick:()=>showStrategy(s.artifact_id)}),el("a",{class:"link",href:"/api/lab/export?id="+s.artifact_id,download:"",text:"Export for cTrader/TradingView"}))];})):note("No strategies uploaded yet."),"strategies"));
+    root.append(card("Strategy library",lib.length?table(["Strategy","Market","Stage","Lineage","Original SHA-256","Uploaded","Actions"],lib.map(s=>{const st=STAGES[s.state]||[clean(s.state),"grey"];const ln=s.lineage;return [s.filename,clean(s.symbol),badge(st[0],st[1]),ln?(ln.relation==="SEMANTIC_MATCH"?badge("Shared lineage","amber"):badge("Own lineage","grey")):badge("Not registered","grey"),el("code",{text:s.source_sha256.slice(0,12)}),when(s.uploaded_at),el("span",{class:"actions"},el("button",{class:"link",text:"History",onclick:()=>showStrategy(s.artifact_id)}),el("a",{class:"link",href:"/api/lab/export?id="+s.artifact_id,download:"",text:"Export for cTrader/TradingView"}))];})):note("No strategies uploaded yet."),"strategies"));
     root.append(el("div",{id:"strategy-detail"}));
     // uploads
     root.append(card("Uploads and validation",(L.uploads||[]).length?table(["File","Market","Status","Reason","When"],L.uploads.map(u=>[u.filename,clean(u.symbol),badge(clean(u.status),/ACCEPT|VALID/.test(u.status)?"green":"amber"),u.reason?reasonText(u.reason):"—",when(u.uploaded_at)])):note("No uploads yet.")));
@@ -2233,6 +2333,9 @@ function appMain(){
       note("Paper tests from your MTF Scalper research: four gold (XAUUSD) tests and two US30 tests, run online by Quorum on its own candles. Gold: entry at the signal candle's close, stop checked before target, $0.25 cost per trade, 0.01 lot ($1 per $1 move). No orders are ever placed.","muted"),
       note("Live only: a trade is opened only when its signal candle has just closed (within 15 minutes for M5, 20 for M15). Signals found later, after an outage or a late feed, are never filled in afterwards.","muted"),
       note("Judge each test only after 15 to 30 closed trades, and treat that as a minimum, not proof. Do not change the rules while a test is running.","muted")),"span2","live"));
+    const warns=(x)=>{const w=[];if(x.integrity)w.push(note("Integrity warning: "+clean(x.integrity.kind||"UNKNOWN")+". This test's evidence is unreliable and is excluded from any promotion. The recorded trades are not rewritten.","warn"));
+      if(x.evaluationError)w.push(note("Evaluation problem: "+clean(x.evaluationError.kind||"EVALUATION_FAILED")+" (it retries automatically; shown until the next success).","warn"));
+      if(x.openCount>1)w.push(note(x.openCount+" paper trades are open for this test; the newest is shown.","muted"));return w;};
     for(const x of M.tests){
       const st=x.status&&STATE[x.status.status]||["Not evaluated yet","grey"],o=x.open;
       if(x.kind==="points"){const p=v=>(v>=0?"+":"")+v.toFixed(1)+" pts",a=x.all||{};
@@ -2242,13 +2345,13 @@ function appMain(){
             [x.rule==="us30_stretch_fade"?"All trades":"All nights",a.trades?a.trades+(x.rule==="us30_stretch_fade"?(a.trades===1?" trade · ":" trades · ")+a.wins+" won · ":(a.trades===1?" night · ":" nights · ")+a.wins+" up · ")+p(a.netPoints)+" · "+(a.netPct>=0?"+":"")+a.netPct.toFixed(2)+"%":"None yet"],
             ["Open paper trade",o?(o.side<0?"SELL ":"BUY ")+o.entry.toFixed(1)+" · since "+when(o.entry_epoch):"None"]]),
           (x.recent||[]).length?table(["Entry","Exit","Result"],x.recent.map(t=>[when(t.entry_epoch),when(t.exit_epoch),p(t.r)])):note("No closed paper trade yet."),
-          note("Backtest: "+x.backtest,"muted")),"","live"));continue;}
+          ...warns(x),note("Backtest: "+x.backtest,"muted"),note("Exploratory paper test: it can never become a demo-eligibility candidate.","muted")),"","live"));continue;}
       root.append(card(x.label+" · M"+x.timeframe/60,el("div",null,
         kv([["Status",badge(st[0],st[1])],["Last candle checked",x.status?when(x.status.last):"—"],["Last signal",x.status&&x.status.lastSignal?when(x.status.lastSignal):"None yet"],
           ["Within your $9 risk cap",tot(x.withinCap)],["All trades",tot(x.all)],
           ["Open paper trade",o?(o.side>0?"BUY ":"SELL ")+o.entry.toFixed(2)+" · SL "+o.stop.toFixed(2)+" · TP "+o.target.toFixed(2)+" · risk $"+o.risk_usd.toFixed(2)+" · since "+when(o.entry_epoch):"None"]]),
         (x.recent||[]).length?table(["Entry","Side","Exit","Result"],x.recent.map(t=>[when(t.entry_epoch),t.side>0?"Buy":"Sell",clean(t.status)+" · "+when(t.exit_epoch),rr(t.r)+" · "+money(t.pnl_usd)+(t.fits_cap?"":" (over cap)")])):note("No closed paper trade yet."),
-        note("Backtest: "+x.backtest,"muted")),"","live"));
+        ...warns(x),note("Backtest: "+x.backtest,"muted"),note("Exploratory paper test: it can never become a demo-eligibility candidate.","muted")),"","live"));
     }
   }
   async function renderReports(root){
@@ -2292,7 +2395,7 @@ function appMain(){
       note("Provider gateways"),table(["Provider","State","Reason","Failures","Next attempt"],(S.sum.gateway||[]).map(g=>[prov(g.provider),badge(g.status==="CLOSED"?"Healthy":clean(g.status),g.status==="CLOSED"?"green":"amber"),clean(g.reason),String(g.failures),g.next_probe_at>now?when(g.next_probe_at):"Due"]))),true));
     // runner
     const R=S.lab&&S.lab.runner,J=(S.lab&&S.lab.jobs)||{};
-    root.append(sec("runner","Research runner",R?el("div",null,kv([["Heartbeat",R.healthy?badge("Healthy","green"):badge("Not healthy","red")],["Last heartbeat",R.heartbeatAt?when(R.heartbeatAt)+" · "+ago(R.ageSeconds):"Never"],["Research",S.lab.paused?"Paused":"Running"],["Jobs by state",Object.entries(J).map(([k,v])=>clean(k)+": "+v).join(" · ")||"—"]]),deadBlock()):unavailable("Runner status")));
+    root.append(sec("runner","Research runner",R?el("div",null,kv([["Runner state",R.healthy===null?badge(R.label||"Unavailable","amber"):R.healthy?badge(R.label||"Healthy","green"):badge(R.label||"Not healthy","red")],R.detail&&R.detail.intervalSeconds?["Schedule","every "+Math.round(R.detail.intervalSeconds/3600*10)/10+" h · last started "+when(R.detail.lastStartedAt)+" · next expected "+when(R.detail.nextExpectedAt)]:null,R.detail&&R.detail.intervalSeconds?["Last run",clean(R.detail.lastStop||"running")+" · "+(R.detail.lastDurationSeconds??"—")+" s · ~"+(R.detail.billedMinutesEstimate??"—")+" billed min"]:null,R.detail&&R.detail.intervalSeconds?["Backlog",R.detail.backlogJobs+" pending · oldest "+ago(R.detail.oldestPendingAgeSeconds)]:null,["Last heartbeat",R.heartbeatAt?when(R.heartbeatAt)+" · "+ago(R.ageSeconds):"Never"],["Research",S.lab.paused?"Paused":"Running"],["Jobs by state",(S.lab&&S.lab.jobs===null)?badge("Unavailable","amber"):(Object.entries(J).map(([k,v])=>clean(k)+": "+v).join(" · ")||"None")]]),deadBlock()):unavailable("Runner status")));
     // db
     const B=S.sum.budget||(S.lab&&S.lab.budget);
     root.append(sec("db","Database and resource usage",B?kv([["Read budget level",clean(B.level)],["Reads today",B.reads!=null?num(B.reads):"—"],["Soft daily budget",B.softBudget!=null?num(B.softBudget):"—"],["Day",B.day!=null?String(B.day):"—"]]):unavailable("Resource usage")));
@@ -2300,7 +2403,10 @@ function appMain(){
     root.append(sec("jobs","Scheduled jobs",kv([["Next daily research round","from "+utc(S.sum.next.dailyResearchRoundAt)],["Runner check interval","About every 10 minutes"],["Collector cadence","Every 5 minutes (native collector spaces attempts by 5 minutes)"],["Note",S.sum.next.note]])));
     // notifications
     const em=S.lab&&S.lab.email;
-    root.append(sec("notify","Notification delivery",em?kv([["Email",em.configured===null?"Not reported":em.configured?"Configured":"Not configured"],["Queue",Object.entries((S.lab&&S.lab.outbox)||{}).map(([k,v])=>clean(k)+": "+v).join(" · ")||"Empty"],["Last error",em.lastError?clean(em.lastError.error):"None"]]):unavailable("Notification status")));
+    root.append(sec("notify","Notification delivery",em?kv([["Email",em.configured===null?"Not reported":em.configured?"Configured":"Not configured"],["Queue",(S.lab&&S.lab.outbox===null)?badge("Unavailable","amber"):(Object.entries((S.lab&&S.lab.outbox)||{}).map(([k,v])=>clean(k)+": "+v).join(" · ")||"Empty")],["Last error",em.lastError?clean(em.lastError.error):"None"]]):unavailable("Notification status")));
+    // governance
+    const GV=S.sum.governance&&S.sum.governance.mode;
+    root.append(sec("governance","Research governance",el("div",null,kv([["Shared hypothesis registry",GV==="ENFORCING"?badge("Enforcing","green"):GV==="NOT_INITIALISED"?badge("Not initialised","red"):badge("Unavailable","red")],["Qualification policy","qp-3 · autocorrelation-adjusted test, Bonferroni over every holdout look on the market"],["While not enforcing","Promotion and protected-data access are refused. Market-data collection continues."]]),GV==="NOT_INITIALISED"?note("Owner action: the additive governance migration has not been applied.","warn"):null),GV!=="ENFORCING"));
     // security
     root.append(sec("security","Security and permissions",kv([["Access","Cloudflare Access sign-in required for this page and every API it calls"],["Orders and trading","Disabled everywhere"],["Research mode","Advisory only"],["Secrets","Credentials, tokens, OAuth codes and account identifiers are never displayed"],["Page policy","No external scripts, frames or forms"]])));
     // acceptance
@@ -2602,21 +2708,23 @@ function runPaper(rule,candles,signals,{cost=VTA_COST}={}){
 // Stateful so each run reads only the M5 candles it already has: hours, zones and the last 7 candles live in the state.
 const FVG_RULES=Object.freeze({life:49*3600,window:24,lookback:6,maxZones:30});
 const hourOf=t=>Math.floor(t/3600)*3600;
-function fvgStep(state,candles){
+function fvgStep(state,candles,{requireFullHours=false}={}){
   const st=state?{...state,zones:state.zones.map(z=>({...z})),hours:[...state.hours],recent:[...state.recent]}:{last:0,cur:null,hours:[],zones:[],recent:[]};
   const signals=[];
   for(const c of candles){
     if(c.ts<=st.last)continue;
     const h=hourOf(c.ts);
     if(st.cur&&h>st.cur.ts){               // the previous hour has closed
-      const done=st.cur;st.hours.push(done);if(st.hours.length>4)st.hours.shift();
+      const done=st.cur;
+      if(requireFullHours&&done.n<12){st.hours=[];st.cur=null;}   // opt-in (default off, active rules unchanged): an hour with missing M5 candles is not a closed H1 bar
+      else{st.hours.push(done);if(st.hours.length>4)st.hours.shift();
       for(const z of st.zones)if(!z.done&&done.ts>z.hour&&(z.dir===1?done.c<z.bot:done.c>z.top))z.done=true;
       if(st.hours.length>=3){const [a,b,k]=st.hours.slice(-3);
         if(k.l>a.h&&b.c>b.o)st.zones.push({dir:1,bot:a.h,top:k.l,hour:k.ts,touched:false,n:0,ext:null,done:false});
-        if(k.h<a.l&&b.c<b.o)st.zones.push({dir:-1,bot:k.h,top:a.l,hour:k.ts,touched:false,n:0,ext:null,done:false});}
+        if(k.h<a.l&&b.c<b.o)st.zones.push({dir:-1,bot:k.h,top:a.l,hour:k.ts,touched:false,n:0,ext:null,done:false});}}
       st.cur=null;
     }
-    st.cur=st.cur?{...st.cur,h:Math.max(st.cur.h,c.high),l:Math.min(st.cur.l,c.low),c:c.close}:{ts:h,o:c.open,h:c.high,l:c.low,c:c.close};
+    st.cur=st.cur?{...st.cur,h:Math.max(st.cur.h,c.high),l:Math.min(st.cur.l,c.low),c:c.close,n:(st.cur.n||0)+1}:{ts:h,o:c.open,h:c.high,l:c.low,c:c.close,n:1};
     const R=st.recent,p=R[R.length-1];let fired=false;
     for(const z of st.zones){
       if(z.done)continue;
@@ -2653,14 +2761,15 @@ const M5=300,M15=900,PENDING=600;
 // Live-only: a signal counts only if its candle closed at most LIVE seconds before this run. Candles found later (first run,
 // an outage, a late feed) are never back-filled into trades; an already-open trade is still managed on every stored candle.
 const LIVE={[M5]:15*60,[M15]:20*60};
-const isLive=(c,tf,now)=>now-(c.ts+tf)<=LIVE[tf];
+// age >= 0: a candle that has not closed yet (or lies in the future) is never a live signal candle.
+const isLive=(c,tf,now)=>{const age=now-(c.ts+tf);return age>=0&&age<=LIVE[tf];};
 const STATE_GET="SELECT json FROM quorum_vta_state WHERE key=?";
 const STATE_PUT="INSERT INTO quorum_vta_state(key,json,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET json=excluded.json,updated_at=excluded.updated_at";
 const SIGNAL="INSERT OR IGNORE INTO quorum_vta_signals(rule,epoch,timeframe_seconds,side,entry,stop,target,risk,capped_from,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)";
 // Per-test status for the dashboard, stored in quorum_vta_state under "status:<rule>".
 const ruleStatus=(db,rule,bars,last,status,lastSignal,now)=>putState(db,"status:"+rule,{bars,last,status,lastSignal},now);
 const TRADE_COLS="rule,entry_epoch,side,entry,stop,target,risk,cost,risk_usd,fits_cap,capped_from,bars,status,exit_epoch,exit_price,r,pnl_usd,checked_epoch,created_at,updated_at";
-const TRADE_PUT=`INSERT INTO quorum_vta_trades(${TRADE_COLS}) VALUES (${TRADE_COLS.split(",").map(()=>"?").join(",")}) ON CONFLICT(rule,entry_epoch) DO UPDATE SET bars=excluded.bars,status=excluded.status,exit_epoch=excluded.exit_epoch,exit_price=excluded.exit_price,r=excluded.r,pnl_usd=excluded.pnl_usd,checked_epoch=excluded.checked_epoch,updated_at=excluded.updated_at`;
+const TRADE_PUT=`INSERT INTO quorum_vta_trades(${TRADE_COLS}) VALUES (${TRADE_COLS.split(",").map(()=>"?").join(",")}) ON CONFLICT(rule,entry_epoch) DO UPDATE SET bars=excluded.bars,status=excluded.status,exit_epoch=excluded.exit_epoch,exit_price=excluded.exit_price,r=excluded.r,pnl_usd=excluded.pnl_usd,checked_epoch=excluded.checked_epoch,updated_at=excluded.updated_at WHERE quorum_vta_trades.status='OPEN' AND excluded.checked_epoch>=quorum_vta_trades.checked_epoch`;
 
 const rowsToCandles=rows=>rows.map(x=>({ts:x.epoch,open:x.open,high:x.high,low:x.low,close:x.close}));
 const utcDay=t=>Math.floor(t/86400);
@@ -2671,10 +2780,10 @@ const candles=(db,tf,sql,...args)=>db.prepare(`SELECT epoch,open,high,low,close 
 const latestEpoch=(db,tf)=>db.prepare("SELECT MAX(epoch) AS e FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=?").bind(VTA_SYMBOL,VTA_PROVIDER,tf).first().then(r=>r?.e??null);
 
 // H1 bars from M15 candles. An hour counts as closed when its last quarter (:45) is stored or a later hour has started.
-function closedHours(m15){
-  const groups=new Map();for(const c of m15){const h=Math.floor(c.ts/3600)*3600;const g=groups.get(h)||{ts:h,close:c.close,last:c.ts};if(c.ts>=g.last){g.close=c.close;g.last=c.ts;}groups.set(h,g);}
+function closedHours(m15,{requireComplete=false}={}){
+  const groups=new Map();for(const c of m15){const h=Math.floor(c.ts/3600)*3600;const g=groups.get(h)||{ts:h,close:c.close,last:c.ts,n:0};g.n++;if(c.ts>=g.last){g.close=c.close;g.last=c.ts;}groups.set(h,g);}
   const hours=[...groups.values()].sort((a,b)=>a.ts-b.ts);
-  return hours.filter((g,k)=>g.last>=g.ts+2700||k<hours.length-1).map(g=>({ts:g.ts,close:g.close}));
+  return hours.filter((g,k)=>(g.last>=g.ts+2700||k<hours.length-1)&&(!requireComplete||g.n>=4)).map(g=>({ts:g.ts,close:g.close}));
 }
 
 async function updateTrend(db,now){
@@ -2693,13 +2802,15 @@ async function lossesOn(db,rule,day){const r=await db.prepare("SELECT COUNT(*) A
 // Walks one test through new candles in time order: manage the open trade first, then take a signal on the same candle when flat.
 // Same decisions as runPaper (vta.mjs), split across scheduled runs: losses per UTC day come from the stored closed trades.
 async function advance(db,now,rule,tf,feed,signalsByTs,out){
-  let pos=await openTradeOf(db,rule);
+  let pos=await openTradeOf(db,rule),flag=null;
   if(pos&&feed.length&&pos.checked_epoch<feed[0].ts-tf){ // a long outage: replay the stored candles the trade has not seen
     const gap=await candles(db,tf,"AND epoch>? AND epoch<? ORDER BY epoch LIMIT 3000",pos.checked_epoch,feed[0].ts);
     feed=gap.concat(feed);
+    if(gap.length>=3000)flag="REPLAY_TRUNCATED";   // the replay stops at 3000 candles: the price path after that is unknown
   }
   let day=null,losses=0;
   for(const c of feed){
+    if(pos&&c.ts>pos.checked_epoch+tf+5400&&!flag)flag="MISSING_CANDLES_WHILE_OPEN";   // an unknown price path: more than the daily 1 h market break (+30 min margin) without a stored candle
     if(utcDay(c.ts)!==day){day=utcDay(c.ts);losses=await lossesOn(db,rule,day);}
     if(pos&&c.ts>pos.checked_epoch){pos={...stepTrade(pos,c),checked_epoch:c.ts};out.push(db.prepare(TRADE_PUT).bind(...tradeRow(pos,now)));
       if(pos.status!=="OPEN"){if(pos.r<0)losses++;pos=null;}}
@@ -2709,7 +2820,10 @@ async function advance(db,now,rule,tf,feed,signalsByTs,out){
     if(wd===0||wd===6||(VTA_TESTS[rule].maxBars&&VTA_TESTS[rule].lossStop!==false&&losses>=VTA_DAILY_LOSS_STOP)||!(s.risk>0))continue;
     pos={...openTrade(rule,c,s),checked_epoch:c.ts,created_at:now};out.push(db.prepare(TRADE_PUT).bind(...tradeRow(pos,now)));
   }
+  // Sticky integrity flag (results are not rewritten): the trade's outcome rests on an unobserved price path.
+  if(flag)out.push(putState(db,"integrity:"+rule,{kind:flag,at:now},now));
 }
+
 const signalStmt=(db,rule,tf,c,s,now)=>db.prepare(SIGNAL).bind(rule,c.ts,tf,s.side,c.close,s.stop,c.close+s.side*VTA_TESTS[rule].targetR*s.risk,s.risk,s.capped?s.fullRisk:null,now);
 
 async function evaluateM5(db,now,trend){
@@ -2848,33 +2962,121 @@ async function evaluateStretch(db,now){
 }
 
 // One scheduled pass. A failure in one part never stops the others or the worker.
+// A failed evaluation is stored (key "error:<part>") so the dashboard shows it; it is cleared by the next success. Only an error class is kept,
+// never the message text. Failing to write the marker (for example during a quota outage) must not mask the original outcome.
+const errClass=e=>{const m=String(e?.message??e);return /quota|limit|too many|429/i.test(m)?"QUOTA_OR_RATE_LIMIT":/no such table|no such column/i.test(m)?"SCHEMA":"EVALUATION_FAILED";};
+async function setEvalError(db,part,err,now){
+  try{if(err)await putState(db,"error:"+part,{at:now,kind:errClass(err)},now).run();
+      else await db.prepare("DELETE FROM quorum_vta_state WHERE key=?").bind("error:"+part).run();}catch{}
+}
 async function evaluateVta(db,now){
   const done=[];let trend=null;
   try{trend=await updateTrend(db,now);done.push(["trend",trend?.n??0]);}catch(e){done.push(["trend","ERROR"]);console.warn("Quorum VTA trend failed: "+String(e?.message??e).slice(0,200));}
   for(const [name,fn] of [["m5",evaluateM5],["asia",evaluateAsia],["us30_overnight",(d,n)=>evaluateOvernight(d,n)],["us30_stretch_fade",(d,n)=>evaluateStretch(d,n)]]){
-    try{done.push([name,await fn(db,now,trend)]);}catch(e){done.push([name,"ERROR"]);console.warn("Quorum VTA "+name+" failed: "+String(e?.message??e).slice(0,200));}
+    try{done.push([name,await fn(db,now,trend)]);await setEvalError(db,name,null,now);}catch(e){done.push([name,"ERROR"]);console.warn("Quorum VTA "+name+" failed: "+String(e?.message??e).slice(0,200));await setEvalError(db,name,e,now);}
   }
+  await setEvalError(db,"trend",done.find(d=>d[0]==="trend")?.[1]==="ERROR"?new Error("trend update failed"):null,now);
   return done;
 }
 
 // Dashboard summary: per test, closed trades split by whether the $9 cap could take them, the open trade and the study's figures.
 async function vtaSummary(db){
-  const rows=(await db.prepare(`SELECT ${TRADE_COLS} FROM quorum_vta_trades ORDER BY entry_epoch DESC LIMIT 600`).all()).results??[];
+  // recent closed trades (display only); lifetime totals and open positions come from aggregates so nothing is capped at the latest 600
+  const rows=(await db.prepare(`SELECT ${TRADE_COLS} FROM quorum_vta_trades WHERE status!='OPEN' ORDER BY entry_epoch DESC LIMIT 600`).all()).results??[];
+  const openRows=(await db.prepare(`SELECT ${TRADE_COLS} FROM quorum_vta_trades WHERE status='OPEN' ORDER BY entry_epoch DESC`).all()).results??[];
+  const agg=(await db.prepare("SELECT rule,fits_cap,COUNT(*) AS n,SUM(CASE WHEN r>0 THEN 1 ELSE 0 END) AS w,SUM(r) AS nr,SUM(pnl_usd) AS pu,SUM(r/entry*100) AS pc FROM quorum_vta_trades WHERE status!='OPEN' GROUP BY rule,fits_cap").all()).results??[];
   const lastSig=Object.fromEntries(((await db.prepare("SELECT rule,MAX(epoch) AS e FROM quorum_vta_signals GROUP BY rule").all()).results??[]).map(r=>[r.rule,r.e]));
   const status=Object.fromEntries(((await db.prepare("SELECT key,json FROM quorum_vta_state WHERE key LIKE 'status:%'").all()).results??[]).map(r=>{try{return [r.key.slice(7),JSON.parse(r.json)];}catch{return [r.key.slice(7),null];}}));
-  const tot=ts=>({trades:ts.length,wins:ts.filter(t=>t.r>0).length,netR:ts.reduce((a,t)=>a+t.r,0),netUsd:ts.reduce((a,t)=>a+t.pnl_usd,0)});
-  return Object.entries(VTA_TESTS).map(([rule,cfg])=>{const mine=rows.filter(t=>t.rule===rule),closed=mine.filter(t=>t.status!=="OPEN");
+  const errs=Object.fromEntries(((await db.prepare("SELECT key,json FROM quorum_vta_state WHERE key LIKE 'error:%'").all()).results??[]).map(r=>{try{return [r.key.slice(6),JSON.parse(r.json)];}catch{return [r.key.slice(6),{at:null,kind:"EVALUATION_FAILED"}];}}));
+  const errFor=(parts)=>{const e=parts.map(p=>errs[p]).filter(Boolean).sort((a,b)=>(b.at??0)-(a.at??0))[0];return e??null;};
+  const tot=(rule,capOnly)=>{const a=agg.filter(x=>x.rule===rule&&(!capOnly||x.fits_cap));
+    return {trades:a.reduce((t,x)=>t+x.n,0),wins:a.reduce((t,x)=>t+x.w,0),netR:a.reduce((t,x)=>t+x.nr,0),netUsd:a.reduce((t,x)=>t+x.pu,0)};};
+  const integ=Object.fromEntries(((await db.prepare("SELECT key,json FROM quorum_vta_state WHERE key LIKE 'integrity:%'").all()).results??[]).map(r=>{try{return [r.key.slice(10),JSON.parse(r.json)];}catch{return [r.key.slice(10),{kind:"UNREADABLE"}];}}));
+  const withErr=(o,parts)=>{const e=errFor(parts),f=integ[o.rule];let r={...(e?{...o,evaluationError:e}:o),qualifiesForPromotion:false,openCount:openRows.filter(t=>t.rule===o.rule).length};if(f)r={...r,integrity:f};return r;};   // exploratory tests never qualify for promotion, flagged or not
+  return Object.entries(VTA_TESTS).map(([rule,cfg])=>{const mine=rows.filter(t=>t.rule===rule);
     const st=status[rule]?{...status[rule],lastSignal:lastSig[rule]??null}:null;
-    return {rule,label:cfg.label,timeframe:cfg.tf,status:st,all:tot(closed),withinCap:tot(closed.filter(t=>t.fits_cap)),open:mine.find(t=>t.status==="OPEN")??null,
-      recent:closed.slice(0,5),backtest:cfg.backtest};}).concat([OVERNIGHT,STRETCH].map(cfg=>{const R=cfg.rule,mine=rows.filter(t=>t.rule===R),closed=mine.filter(t=>t.status!=="OPEN");
-    const pts=closed.reduce((a,t)=>a+t.r,0),pct=closed.reduce((a,t)=>a+(t.r/t.entry)*100,0);
-    return {rule:R,label:cfg.label,timeframe:M5,kind:"points",status:status[R]?{...status[R],lastSignal:lastSig[R]??null}:null,
-      all:{trades:closed.length,wins:closed.filter(t=>t.r>0).length,netPoints:pts,netPct:pct},open:mine.find(t=>t.status==="OPEN")??null,recent:closed.slice(0,5),backtest:cfg.backtest};}));
+    return withErr({rule,label:cfg.label,timeframe:cfg.tf,status:st,all:tot(rule,false),withinCap:tot(rule,true),open:openRows.find(t=>t.rule===rule)??null,
+      recent:mine.slice(0,5),backtest:cfg.backtest},["trend",cfg.tf===M15?"asia":"m5"]);}).concat([OVERNIGHT,STRETCH].map(cfg=>{const R=cfg.rule,mine=rows.filter(t=>t.rule===R);
+    const a=agg.filter(x=>x.rule===R);
+    return withErr({rule:R,label:cfg.label,timeframe:M5,kind:"points",status:status[R]?{...status[R],lastSignal:lastSig[R]??null}:null,
+      all:{trades:a.reduce((t,x)=>t+x.n,0),wins:a.reduce((t,x)=>t+x.w,0),netPoints:a.reduce((t,x)=>t+x.nr,0),netPct:a.reduce((t,x)=>t+x.pc,0)},open:openRows.find(t=>t.rule===R)??null,recent:mine.slice(0,5),backtest:cfg.backtest},[R]);}));
 }
 
-return {evaluateVta,vtaSummary};
+// Governance view of the six paper tests: plain data, no labels or study text. For lineage visibility only; they stay exploratory and isolated.
+function vtaSpecs(){return Object.entries(VTA_TESTS).map(([k,v])=>({engine:"vta",spec:{test:k,params:Object.fromEntries(Object.entries(v).filter(([n,x])=>typeof x==="number"))},symbol:k.startsWith("us30")?"US30":"XAUUSD",provider:"BIQUOTE_AGGREGATE",timeframe:v.tf||300}));}
+
+return {evaluateVta,vtaSummary,vtaSpecs};
 })();
-const {evaluateVta,vtaSummary}=VtaCore;
+const {evaluateVta,vtaSummary,vtaSpecs}=VtaCore;
+// ---- inlined from governance.mjs ----
+const GovCore=(()=>{
+// Shared research governance for the Worker-side engines (V8, V12, rule runner, MTF paper tests). It uses the SAME tables as the Python research ledger
+// (rl_identity, rl_states, rl_holdouts), so a hypothesis registered by any engine is visible to every other one.
+//
+// Enforcement, not recordkeeping: promotionGate() is consulted before an engine starts a shadow/paper account for a candidate. Registration is
+// best-effort and can never stop market-data collection. Until the additive schema exists (a production migration that needs owner approval) the module
+// reports mode "UNMIGRATED": registration is skipped, promotion is REFUSED (fail closed) and data collection is untouched. A read failure also fails closed.
+//
+// A fingerprint match means "same normalized specification", never proven behavioural equivalence. Specs must be plain data (no labels or names),
+// ASCII, and must avoid floats with an integral value (JSON would print 1 for 1.0, unlike the Python side).
+const SPEC_VERSION="spec-1";
+const canon=v=>{if(v===null||typeof v!=="object")return JSON.stringify(v);if(Array.isArray(v))return "["+v.map(canon).join(",")+"]";
+  return "{"+Object.keys(v).sort().map(k=>JSON.stringify(k)+":"+canon(v[k])).join(",")+"}";};
+const sha=async s=>[...new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(s)))].map(b=>b.toString(16).padStart(2,"0")).join("");
+const specFingerprint=(spec,{symbol,provider,timeframe,settings={}})=>sha(canon({v:SPEC_VERSION,spec,m:[symbol,provider,Number(timeframe)],s:settings}));
+const HEX64=/^[0-9a-f]{64}$/,RELATIONS=new Set(["NEW","SEMANTIC_MATCH","EXACT_ONLY"]);
+const missing=e=>/no such table|does not exist/i.test(String(e?.message??e));
+
+async function mode(db){
+  try{await db.prepare("SELECT 1 FROM rl_identity LIMIT 1").first();return "ENFORCING";}
+  catch(e){return missing(e)?"UNMIGRATED":"UNAVAILABLE";}
+}
+// Atomic link: one statement decides the lineage, so concurrent registrations of the same fingerprint cannot create two lineages.
+async function registerHypothesis(db,{engine,artifactId,spec,symbol,provider,timeframe,settings={},now}){
+  try{
+    const m=await mode(db);if(m!=="ENFORCING")return {ok:false,mode:m};
+    const fp=await specFingerprint(spec,{symbol,provider,timeframe,settings}),srcSha=await sha(canon(spec));
+    await db.prepare("INSERT OR IGNORE INTO rl_identity(artifact_id,engine,fp_version,semantic_fp,source_sha256,lineage_root,relation,linked_to,at) "+
+      "SELECT ?,?,?,?,?,COALESCE((SELECT lineage_root FROM rl_identity WHERE fp_version=? AND semantic_fp=? ORDER BY seq LIMIT 1),?),"+
+      "CASE WHEN EXISTS(SELECT 1 FROM rl_identity WHERE fp_version=? AND semantic_fp=?) THEN 'SEMANTIC_MATCH' ELSE 'NEW' END,"+
+      "(SELECT artifact_id FROM rl_identity WHERE fp_version=? AND semantic_fp=? ORDER BY seq LIMIT 1),?")
+      .bind(artifactId,engine,SPEC_VERSION,fp,srcSha,SPEC_VERSION,fp,artifactId,SPEC_VERSION,fp,SPEC_VERSION,fp,now).run();
+    return {ok:true,mode:m,...(await db.prepare("SELECT engine,lineage_root,relation,linked_to FROM rl_identity WHERE artifact_id=?").bind(artifactId).first())};
+  }catch(e){return {ok:false,mode:"UNAVAILABLE",error:String(e?.message??e).slice(0,120)};}   // never throws: collection must continue
+}
+// Promotion = starting a shadow/paper account for a candidate. Denied when the registered identity is invalid, when the lineage has a REJECTED member
+// recorded by any engine (a relocated or renamed rejected hypothesis needs owner review), or when governance cannot be read while migrated.
+async function promotionGate(db,{artifactId}){
+  const m=await mode(db);
+  if(m==="UNMIGRATED")return {allowed:false,code:"GOVERNANCE_NOT_INITIALISED",note:"governance tables are not applied; promotion is refused (release blocker until the additive migration is applied)"};
+  if(m!=="ENFORCING")return {allowed:false,code:"GOVERNANCE_UNAVAILABLE"};
+  try{
+    const r=await db.prepare("SELECT lineage_root,relation,fp_version,source_sha256,semantic_fp FROM rl_identity WHERE artifact_id=?").bind(artifactId).first();
+    if(!r)return {allowed:false,code:"NOT_REGISTERED",note:"register the hypothesis before promoting it"};
+    if(!(r.lineage_root&&RELATIONS.has(r.relation)&&r.fp_version&&r.source_sha256&&(r.semantic_fp===null||HEX64.test(r.semantic_fp))))return {allowed:false,code:"REGISTRY_CORRUPT"};
+    const rej=await db.prepare("SELECT 1 AS x FROM rl_identity i JOIN rl_states s ON s.artifact_id=i.artifact_id WHERE i.lineage_root=? AND s.state='REJECTED' LIMIT 1").bind(r.lineage_root).first().catch(e=>missing(e)?null:Promise.reject(e));
+    if(rej)return {allowed:false,code:"LINEAGE_HAS_REJECTION",note:"owner review required"};
+    return {allowed:true,code:"OK",lineage_root:r.lineage_root};
+  }catch(e){return {allowed:false,code:"GOVERNANCE_UNAVAILABLE"};}
+}
+
+// Registers the engines' own hypotheses once per UTC day (one cheap read per run once registered). The VTA/MTF paper tests are registered for lineage
+// visibility only: they stay exploratory and isolated, they never reach a promotion path. Best effort; never throws; no-op until migrated.
+async function registerStatic(db,{specs,now}){
+  try{
+    if((await mode(db))!=="ENFORCING")return {ok:false};
+    const day=Math.floor(now/86400),sentinel=await sha("static|"+day);
+    if(await db.prepare("SELECT 1 AS x FROM rl_identity WHERE artifact_id=?").bind(sentinel).first())return {ok:true,already:true};
+    for(const sp of specs)await registerHypothesis(db,{...sp,artifactId:await sha("static|"+sp.engine+"|"+sp.symbol+"|"+sp.provider+"|"+sp.timeframe+"|"+canon(sp.spec)),now});
+    await db.prepare("INSERT OR IGNORE INTO rl_identity(artifact_id,engine,fp_version,semantic_fp,source_sha256,lineage_root,relation,linked_to,at) VALUES (?,?,?,NULL,?,?,?,NULL,?)")
+      .bind(sentinel,"registry",SPEC_VERSION,sentinel,sentinel,"EXACT_ONLY",now).run();
+    return {ok:true,registered:specs.length};
+  }catch(e){return {ok:false};}
+}
+
+return {registerHypothesis,promotionGate,registerStatic};
+})();
+const {registerHypothesis,promotionGate,registerStatic}=GovCore;
 
 // Quorum cloud V5: bounded research, frozen forward trials, private dashboard.
 const PAIRS = Object.freeze({
@@ -3304,7 +3506,8 @@ export async function v12JobStep(db,key,now){
   if(d.qualified){
    const prior=await db.prepare("SELECT account_json FROM quorum_shadow_accounts WHERE symbol=? AND timeframe_seconds=? AND state='COMPLETED' ORDER BY updated_at DESC,id DESC LIMIT 1").bind(key[0],tf).first();
    const equity=prior?JSON.parse(prior.account_json).equity:25;
-   if(equity>0)writes.push(db.prepare("INSERT OR IGNORE INTO quorum_shadow_accounts(id,symbol,provider,timeframe_seconds,strategy_json,forward_start,next_epoch,state,account_json,created_at,updated_at) SELECT ?,?,?,?,?,?,?,'ACTIVE',?,?,? WHERE NOT EXISTS (SELECT 1 FROM quorum_shadow_accounts WHERE symbol=? AND timeframe_seconds=? AND state IN ('ACTIVE','GAP_SUSPENDED'))").bind(job.id,...key,JSON.stringify({...d.variant,policy:V12.V12_POLICY}),forward,forward,JSON.stringify(Accept.initialBook(equity)),now,now,key[0],tf));
+   const govOk=(await promotionGate(db,{artifactId:await govSha("v12|"+key.join("|")+"|"+d.variant.id)})).allowed;     // shared governance: shadow start needs a clean, registered lineage
+   if(equity>0&&govOk)writes.push(db.prepare("INSERT OR IGNORE INTO quorum_shadow_accounts(id,symbol,provider,timeframe_seconds,strategy_json,forward_start,next_epoch,state,account_json,created_at,updated_at) SELECT ?,?,?,?,?,?,?,'ACTIVE',?,?,? WHERE NOT EXISTS (SELECT 1 FROM quorum_shadow_accounts WHERE symbol=? AND timeframe_seconds=? AND state IN ('ACTIVE','GAP_SUSPENDED'))").bind(job.id,...key,JSON.stringify({...d.variant,policy:V12.V12_POLICY}),forward,forward,JSON.stringify(Accept.initialBook(equity)),now,now,key[0],tf));
   }
   await db.batch(writes);
   return "V12_"+state;
@@ -3320,6 +3523,7 @@ export async function v12JobStep(db,key,now){
  // evaluated even when prior failures alter ordering. No holdout-based tuning.
  const past=(await db.prepare("SELECT decision_json FROM quorum_v12_jobs WHERE symbol=? AND provider=? AND timeframe_seconds=? AND state='COMPLETED' AND updated_at<? ORDER BY cutoff DESC LIMIT 30").bind(...key,rows[V12.WARM].epoch).all()).results;
  const variants=Accept.evolve(key[0],tf,past.flatMap(x=>{try{return [JSON.parse(x.decision_json)]}catch{return[]}}));
+ for(const v of variants)await registerHypothesis(db,{engine:"v12",artifactId:await govSha("v12|"+key.join("|")+"|"+v.id),spec:{definition:v},symbol:key[0],provider:key[1],timeframe:tf,now});
  await db.prepare("INSERT OR IGNORE INTO quorum_v12_jobs(id,symbol,provider,timeframe_seconds,cutoff,state,snapshot_json,hypotheses_json,scores_json,created_at,updated_at) VALUES (?,?,?,?,?,'RUNNING',?,?,?,?,?)").bind([...key,V12.V12_POLICY,cutoff].join(":"),...key,cutoff,JSON.stringify(rows),JSON.stringify(variants),JSON.stringify({done:[],parts:[]}),now,now).run();
  return "V12_JOB_STARTED";
 }
@@ -3808,16 +4012,28 @@ export function callerClass(headers){
 const ROUTES={map:new Map(),flushedAt:0};
 export function noteRoute(request,reads){
   try{
-    const key=routeClass(new URL(request.url).pathname)+"|"+callerClass(request.headers),e=ROUTES.map.get(key)??{calls:0,rows:0};
+    const key=routeClass(new URL(request.url).pathname)+"|"+callerClass(request.headers),e=ROUTES.map.get(key)??{calls:0,rows:0,max:0};
     if(!ROUTES.flushedAt)ROUTES.flushedAt=Math.floor(Date.now()/1000);   // first flush one interval after the isolate's first request, never on it
-    e.calls++;e.rows+=Number(reads)||0;ROUTES.map.set(key,e);
+    e.calls++;e.rows+=Number(reads)||0;e.max=Math.max(e.max||0,Number(reads)||0);ROUTES.map.set(key,e);
     if(ROUTES.map.size>ROUTE_MAX)ROUTES.map=new Map([...ROUTES.map].sort((a,b)=>b[1].rows-a[1].rows).slice(0,Math.floor(ROUTE_MAX/2)));
   }catch{}
+}
+// Which entries are written. Ranking by call count alone systematically drops a rarely requested but expensive route, which is exactly what diagnostics must show.
+// The budget (ROUTE_TOP rows) is split: a third by total rows read (sustained cost), a third by the costliest single request (rare heavy calls), the rest by call count
+// (frequency); duplicates are skipped and any unused slots are back-filled by total cost. Output size, memory and write cost stay bounded exactly as before.
+export function selectRouteEntries(entries,limit=ROUTE_TOP){
+  const third=Math.floor(limit/3),chosen=new Map();
+  const take=(sorted,n)=>{for(const e of sorted){if(n<=0)break;if(!chosen.has(e[0])){chosen.set(e[0],e);n--;}}};
+  take([...entries].sort((a,b)=>b[1].rows-a[1].rows||a[0].localeCompare(b[0])),third);
+  take([...entries].sort((a,b)=>(b[1].max||0)-(a[1].max||0)||a[0].localeCompare(b[0])),third);
+  take([...entries].sort((a,b)=>b[1].calls-a[1].calls||a[0].localeCompare(b[0])),limit-chosen.size);
+  take([...entries].sort((a,b)=>b[1].rows-a[1].rows||a[0].localeCompare(b[0])),limit-chosen.size);
+  return [...chosen.values()];
 }
 export async function flushRouteProfile(rawDb,now,force=false){
   if(!force&&now-ROUTES.flushedAt<ROUTE_FLUSH_SECONDS)return 0;
   ROUTES.flushedAt=now;
-  const top=[...ROUTES.map].sort((a,b)=>b[1].calls-a[1].calls).slice(0,ROUTE_TOP);
+  const top=selectRouteEntries([...ROUTES.map]);
   ROUTES.map=new Map();
   if(!top.length)return 0;
   try{
@@ -3942,6 +4158,7 @@ export default {
     if(budget.level==="NORMAL"){try{await refreshLive(db,started);}catch{console.warn("Quorum live conditions deferred");}}
     try{await evaluateRules(db,started);}catch{console.warn("Quorum rule evaluation deferred: schema or data not ready");}
     try{await evaluateVta(db,started);}catch{console.warn("Quorum VTA paper tests deferred: schema or data not ready");}
+    try{await registerStatic(db,{now:started,specs:[...ruleSpecs(),...vtaSpecs()]});}catch{}
     await db.prepare(`INSERT INTO quorum_workers(worker_id,worker_type,status,heartbeat_at)
       VALUES ('cloud-market-collector','MARKET_COLLECTOR','RUNNING',?)
       ON CONFLICT(worker_id) DO UPDATE SET status='RUNNING',heartbeat_at=excluded.heartbeat_at`).bind(started).run();
@@ -4444,9 +4661,12 @@ export async function v8Cycle(db,key,now){
     const adaptive=v8Hold(rows,rank(scores.slice(),true)[0]),control=v8Hold(rows,rank(scores.slice(0,3),false)[0]);
     const plan={policy:V8,adaptive,control,adaptiveQualified:!!adaptive?.qualified,controlQualified:!!control?.qualified,tested:scores.map(x=>({variant:x.variant,training:{closed:x.first.closed+x.second.closed,netR:x.first.netR+x.second.netR,drawdown:Math.max(x.first.drawdown,x.second.drawdown),halt:x.first.halt||x.second.halt},walkForward:[x.first,x.second],stress:x.stress})),forwardBars:V8FORWARD,regime:regimeAt(rows,rows.length-1)};
     const state=plan.adaptiveQualified||plan.controlQualified?"FROZEN":"HISTORICAL_REJECTED",forward=Math.max(barAdd(cal,job.cutoff,1,tf),firstBarAtOrAfter(cal,Math.ceil(now/tf)*tf,tf));
-    const writes=variants.map(v=>db.prepare("INSERT OR IGNORE INTO quorum_strategy_registry(symbol,provider,timeframe_seconds,strategy_id,definition_json,created_at) VALUES (?,?,?,?,?,?)").bind(...key,v.id,JSON.stringify(v),now));
+    // Shared governance: register every variant (best effort, never blocks collection) and gate the promotion to a shadow account below.
+    const govId=async v=>govSha("v8|"+key.join("|")+"|"+v.id);
+    for(const v of variants)await registerHypothesis(db,{engine:"v8",artifactId:await govId(v),spec:{definition:v},symbol:key[0],provider:key[1],timeframe:key[2],now});
+        const writes=variants.map(v=>db.prepare("INSERT OR IGNORE INTO quorum_strategy_registry(symbol,provider,timeframe_seconds,strategy_id,definition_json,created_at) VALUES (?,?,?,?,?,?)").bind(...key,v.id,JSON.stringify(v),now));
     writes.push(db.prepare("INSERT OR IGNORE INTO quorum_cloud_trials(id,symbol,provider,timeframe_seconds,policy,cutoff,created_at,forward_start,state,plan_json,completed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)").bind(job.id,...key,V8,job.cutoff,now,forward,state,JSON.stringify(plan),state==="HISTORICAL_REJECTED"?now:null),db.prepare("UPDATE quorum_v8_jobs SET state='FINISHED',updated_at=? WHERE id=?").bind(now,job.id),discoveryEvent(db,job.id+":decision",key,state==="FROZEN"?"CANDIDATE_FROZEN":"HISTORICAL_REJECTED","V8 two chronological training slices, separate holdout and cost stress; "+state,now));
-    if(plan.adaptiveQualified&&allowedProvider(key[0],key[2],key[1])){const prev=await db.prepare("SELECT account_json FROM quorum_shadow_accounts WHERE symbol=? AND timeframe_seconds=? AND state='COMPLETED' ORDER BY updated_at DESC,id DESC LIMIT 1").bind(key[0],tf).first();const equity=prev?JSON.parse(prev.account_json).equity:25;if(equity>0)writes.push(db.prepare("INSERT OR IGNORE INTO quorum_shadow_accounts(id,symbol,provider,timeframe_seconds,strategy_json,forward_start,next_epoch,state,account_json,created_at,updated_at) SELECT ?,?,?,?,?,?,?,'ACTIVE',?,?,? WHERE NOT EXISTS (SELECT 1 FROM quorum_shadow_accounts WHERE symbol=? AND timeframe_seconds=? AND state IN ('ACTIVE','GAP_SUSPENDED'))").bind(job.id,...key,JSON.stringify(plan.adaptive.variant),forward,forward,JSON.stringify({...initialShadow(),equity,peak:equity,dayStart:equity}),now,now,key[0],key[2]));}
+    if(plan.adaptiveQualified&&allowedProvider(key[0],key[2],key[1])&&(await promotionGate(db,{artifactId:await govId(plan.adaptive.variant)})).allowed){const prev=await db.prepare("SELECT account_json FROM quorum_shadow_accounts WHERE symbol=? AND timeframe_seconds=? AND state='COMPLETED' ORDER BY updated_at DESC,id DESC LIMIT 1").bind(key[0],tf).first();const equity=prev?JSON.parse(prev.account_json).equity:25;if(equity>0)writes.push(db.prepare("INSERT OR IGNORE INTO quorum_shadow_accounts(id,symbol,provider,timeframe_seconds,strategy_json,forward_start,next_epoch,state,account_json,created_at,updated_at) SELECT ?,?,?,?,?,?,?,'ACTIVE',?,?,? WHERE NOT EXISTS (SELECT 1 FROM quorum_shadow_accounts WHERE symbol=? AND timeframe_seconds=? AND state IN ('ACTIVE','GAP_SUSPENDED'))").bind(job.id,...key,JSON.stringify(plan.adaptive.variant),forward,forward,JSON.stringify({...initialShadow(),equity,peak:equity,dayStart:equity}),now,now,key[0],key[2]));}
     await db.batch(writes);return state==="FROZEN"?"TRIAL_FROZEN":"HISTORICAL_REJECTED";
   }
   const all=(await db.prepare("SELECT epoch,open,high,low,close FROM quorum_candles WHERE symbol=? AND provider=? AND timeframe_seconds=? AND epoch<=? ORDER BY epoch DESC LIMIT 136").bind(...key,now-tf).all()).results.reverse();

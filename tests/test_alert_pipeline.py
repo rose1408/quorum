@@ -29,8 +29,9 @@ def world(symbol="STEP_INDEX", verified=True, package=True):
     d1.query("INSERT INTO lab_strategies VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", ["root", "root", None, "orig.pine", "pine", "h0", "//@version=5 original rules", symbol, "DERIV_PUBLIC", 300, 1, "owner"])
     d1.query("INSERT INTO lab_strategies VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", ["chal", "root", "root", "chal.pine", "pine", "h1", "//@version=5 challenger rules", symbol, "DERIV_PUBLIC", 300, 2, "owner"])
     if verified:
+        d1.query("INSERT INTO lab_control(k,v,updated_at,updated_by) VALUES ('strategy_profile:root','acct-1',1,'owner')")      # the challenger inherits its lineage root's account profile
         for f in spec.required_for(symbol):
-            d1.query("INSERT INTO lab_instrument_evidence VALUES (?,?,?,?,?,?,?,?,?,?)", [f"e-{f}", symbol, f, '"ok"', "VERIFIED", "synthetic test source", None, "n", 1, "test"])
+            spec.record_verification(d1, f, "ok", "synthetic test source", 1, recorded_by="test", provider="DERIV_PUBLIC", profile="acct-1", symbol=symbol)
     if package:
         led = ResearchLedger(conn)
         led.record_experiment("root", "baseline_holdout", "RECORDED", {"net": 0.01, "trades": 40}, now=NOW)
@@ -145,3 +146,32 @@ class SyntheticDrill(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WithdrawalNotices(unittest.TestCase):
+    def test_withdrawal_after_a_genuine_notice_is_a_separate_deduplicated_blocker(self):
+        d1, conn = world()
+        research_alerts.emit(conn, "DEMO_REVIEW_ELIGIBLE", "chal", "eligible", now=NOW)
+        # the owner must have actually been told: the eligibility notice is queued AND acknowledged as delivered (a recorded alert alone is not proof)
+        self.assertEqual(lab_outbox.collect_alerts(d1, NOW + 1)["QUEUED"], 1)
+        oid = d1.query("SELECT outbox_id FROM lab_outbox WHERE kind='DEMO_REVIEW_ELIGIBLE'")[0]["outbox_id"]
+        self.assertEqual(lab_outbox.acknowledge(d1, oid, "DELIVERED", NOW + 2), "DELIVERED")
+        st = {"state": "SUSPENDED", "reason": "ELIGIBILITY_WITHDRAWN", "trades": 3}
+        self.assertTrue(research_alerts.from_watch(conn, "chal", "SUSPENDED", st, now=NOW + 5))
+        self.assertFalse(research_alerts.from_watch(conn, "chal", "SUSPENDED", st, now=NOW + 9))     # dedup
+        kinds = [r["kind"] for r in d1.query("SELECT kind FROM rl_alerts ORDER BY created")]
+        self.assertEqual(kinds, ["DEMO_REVIEW_ELIGIBLE", "CRITICAL_RESEARCH_BLOCKER"])
+        lab_outbox.collect_alerts(d1, NOW + 10)
+        sent = {r["kind"] for r in d1.query("SELECT kind FROM lab_outbox")}
+        self.assertNotIn("VERIFIED_RESEARCH_DISCOVERY", sent)
+        self.assertTrue(sent <= {"DEMO_REVIEW_ELIGIBLE", "CRITICAL_RESEARCH_BLOCKER"})
+        msg = d1.query("SELECT message FROM rl_alerts WHERE kind='CRITICAL_RESEARCH_BLOCKER'")[0]["message"]
+        self.assertIn("withdrawn", msg.lower())
+
+    def test_withdrawal_of_a_strategy_the_owner_was_never_told_about_is_recorded_not_sent(self):
+        d1, conn = world()
+        st = {"state": "SUSPENDED", "reason": "ELIGIBILITY_WITHDRAWN", "trades": 3}
+        research_alerts.from_watch(conn, "chal", "SUSPENDED", st, now=NOW)
+        out = lab_outbox.collect_alerts(d1, NOW + 10)
+        self.assertEqual(out["RECORDED_ONLY"], 1)
+        self.assertEqual(d1.query("SELECT COUNT(*) n FROM lab_outbox")[0]["n"], 0)

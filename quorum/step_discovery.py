@@ -166,8 +166,8 @@ MIN_FRESH_HOLDOUT_BARS = 200
 def _burned_end(ledger, symbol, provider, tf):
     try:
         row = ledger.db.execute("SELECT MAX(end_ts) FROM rl_holdouts WHERE symbol=? AND provider=? AND timeframe=?", (symbol, provider, tf)).fetchone()
-    except Exception:
-        return None
+    except Exception as exc:                  # fail closed: if spent holdouts cannot be read, no fresh look may be assumed
+        raise ValueError("GOVERNANCE_UNAVAILABLE: spent holdouts could not be read") from exc
     return row[0] if row and row[0] is not None else None
 
 
@@ -190,11 +190,16 @@ def _sweep_interrupted(ledger, symbol, provider, tf, now):
     return n
 
 
-def _holdout_looks(ledger):
+def _holdout_looks(ledger, symbol=None, provider=None):
+    """Looks already taken. Never smaller than before: the older discovery-wide count is kept as a floor and the shared count (any engine, this
+    instrument and provider) can only raise it. If neither can be read the round stops (fail closed) instead of assuming zero looks."""
+    from . import governance
     try:
-        return ledger.db.execute("SELECT COUNT(*) FROM rl_experiments WHERE kind='discovery_holdout'").fetchone()[0]
-    except Exception:
-        return 0
+        n = ledger.db.execute("SELECT COUNT(*) FROM rl_experiments WHERE kind='discovery_holdout'").fetchone()[0]
+        shared = governance.look_count(ledger.db, symbol, provider) if symbol is not None else 0
+    except Exception as exc:
+        raise ValueError("GOVERNANCE_UNAVAILABLE: holdout looks could not be counted") from exc
+    return max(n, shared - 1)       # shared already includes the look just taken; the caller adds 1
 
 
 def candidate_artifact(c, *, symbol, provider, tf, family_name, floor):
@@ -251,7 +256,10 @@ def discovery_round(ledger, store, *, candles, tf, symbol, provider, now, spread
     max_total = fam.MAX_TOTAL if fam else MAX_TOTAL
     limits = fam.NULL_LIMITATIONS if fam else NULL_LIMITATIONS
     train, hold = split(candles)
-    burned = _burned_end(ledger, symbol, provider, tf)
+    try:
+        burned = _burned_end(ledger, symbol, provider, tf)
+    except ValueError as exc:
+        return {"status": "GOVERNANCE_UNAVAILABLE", "reason": str(exc), "holdout_read": False, "orders_enabled": False}
     if burned is not None:
         # A holdout that has been looked at is spent. Its bars may become training data, but the next look needs bars strictly after it.
         k = max((i for i, c in enumerate(candles) if c.ts <= burned), default=-1) + 1
@@ -282,7 +290,10 @@ def discovery_round(ledger, store, *, candles, tf, symbol, provider, now, spread
     for c, art in batch:
         store.save(art)
         if ledger.state(art.artifact_id) is None:
-            ledger.open(art.artifact_id, now=now)
+            from . import governance
+            rec = governance.register_pine(ledger, art, c.source(), symbol=symbol, provider=provider, timeframe=tf, settings={"min_stop_price": floor},
+                                           engine="discovery", now=now)
+            ledger.open(art.artifact_id, root_id=rec["lineage_root"], now=now)
         parsed = parse(c.source())
         _, m = evaluate(parsed, train, tf, spread=spread)
         ledger.record_experiment(art.artifact_id, "discovery_train", "RECORDED", {"label": c.label, **jsonable(m)}, now=now, dataset_id=d_train)
@@ -325,7 +336,7 @@ def discovery_round(ledger, store, *, candles, tf, symbol, provider, now, spread
         ledger.consume_holdout(cid, training_dataset=d_train, holdout_dataset=d_hold, now=now)
     except ValueError as exc:
         return {**report, "status": "REFUSED", "reason": str(exc)}
-    looks = _holdout_looks(ledger) + 1
+    looks = _holdout_looks(ledger, symbol, provider) + 1
     alpha_adj = 1 - (1 - ALPHA) ** (1 / looks)
     h_trades, h_m = evaluate(parsed, hold, tf, spread=spread)
     scenarios = {}

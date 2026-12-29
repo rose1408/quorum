@@ -527,3 +527,77 @@ class StaleCollectorPresentationTests(unittest.TestCase):
                                    {"id": "worker-news-collector", "status": "FAILED_HTTP_429", "age": 3600}]))
         self.assertIn("worker news collector is not reporting normally", text)
         self.assertNotIn("cloud market collector is not reporting", text)
+
+
+class MtfPaperSection(unittest.TestCase):
+    def test_all_six_paper_tests_are_listed_without_implying_eligibility(self):
+        d = db()
+        d.query("CREATE TABLE quorum_vta_state(key TEXT PRIMARY KEY,json TEXT,updated_at INTEGER)")
+        d.query("CREATE TABLE quorum_vta_trades(rule TEXT,entry_epoch INTEGER,status TEXT)")
+        d.query("INSERT INTO quorum_vta_state VALUES ('status:vta_fvg_choch','{\"status\":\"WARMING_UP\"}',1)")
+        d.query("INSERT INTO quorum_vta_state VALUES ('error:m5','{}',1)")
+        d.query("INSERT INTO quorum_vta_state VALUES ('integrity:vta_hypershot','{\"kind\":\"REPLAY_TRUNCATED\"}',1)")
+        d.query("INSERT INTO quorum_vta_trades VALUES ('vta_hypershot',1,'OPEN')")
+        d.query("INSERT INTO quorum_vta_trades VALUES ('vta_hypershot',2,'EXIT_TARGET')")
+        f = gather(d, T)
+        f["workers"] = [{"id": "lab-runner", "status": "RUNNING", "age": 30}]
+        self.assertEqual(f["mtf_paper"]["trades"]["vta_hypershot"], {"open": 1, "closed": 1})
+        text = render(f)
+        for label in ("Gold Asia breakout", "Gold momentum stall", "Gold HYP3RSHOT", "Gold H1 FVG + M5 CHoCH", "US30 overnight hold", "US30 stretch fade"):
+            self.assertIn(label, text)
+        self.assertIn("never mean demo eligibility", text)
+        self.assertIn("REPLAY_TRUNCATED", text)
+        self.assertIn("1 closed paper trade(s), 1 open", text)
+
+    def test_missing_mtf_tables_leave_the_section_out_instead_of_reporting_zero(self):
+        f = gather(db(), T)
+        self.assertNotIn("mtf_paper", f)
+        self.assertIn("mtf_paper_state", f["unavailable"])
+
+
+class OverallHealth(unittest.TestCase):
+    def test_five_states_worst_first(self):
+        from quorum.daily_report import health_class
+        k = dict(needs_you=False, blocked=False, waiting=False, degraded=False)
+        self.assertEqual(health_class(**k), "HEALTHY")
+        self.assertEqual(health_class(**{**k, "waiting": True}), "WAITING_FOR_DATA")
+        self.assertEqual(health_class(**{**k, "waiting": True, "degraded": True}), "TEMPORARILY_DEGRADED")
+        self.assertEqual(health_class(**{**k, "degraded": True, "blocked": True}), "EXTERNALLY_BLOCKED")
+        self.assertEqual(health_class(**{**k, "blocked": True, "needs_you": True}), "OWNER_ATTENTION")
+
+    def test_report_states_it_and_a_provider_cooldown_is_not_an_owner_problem(self):
+        d = db()
+        f = gather(d, T)
+        f["workers"] = [{"id": "lab-runner", "status": "RUNNING", "age": 30}, {"id": "cloud-market-collector", "status": "PROVIDER_COOLDOWN", "age": 60}]
+        f["streams"] = []
+        f["unavailable"] = []
+        f["collection_errors_24h"] = 0
+        text = render(f)
+        self.assertIn("- Overall:", text)
+        self.assertIn("temporarily degraded", text)
+        self.assertNotIn("needs your attention", text.split("Overall:")[1].splitlines()[0])
+
+    def _overall(self, workers, **extra):
+        d = db()
+        f = gather(d, T)
+        f["workers"] = workers
+        f["streams"] = []
+        f["unavailable"] = []
+        f["collection_errors_24h"] = 0
+        f.update(extra)
+        return render(f).split("Overall:")[1].splitlines()[0]
+
+    def test_a_stale_or_stopped_system_is_never_reported_healthy(self):
+        from quorum.daily_report import STALE_HEARTBEAT
+        fresh = {"id": "cloud-market-collector", "status": "ONLINE", "age": 30}
+        ok = {"id": "lab-runner", "status": "RUNNING", "age": 30}
+        self.assertIn("healthy", self._overall([ok, fresh]).lower())
+        for workers in ([{**ok, "age": STALE_HEARTBEAT + 60}, fresh],           # runner heartbeat stale
+                        [{**ok, "status": "STOPPED"}, fresh],                   # runner stopped
+                        [ok, {**fresh, "age": STALE_HEARTBEAT + 60}],           # collector stale
+                        [ok, {**fresh, "status": "FAILED_HTTP_500"}],           # collector failed
+                        [fresh]):                                               # no runner record at all
+            line = self._overall(workers)
+            self.assertNotIn("healthy", line.lower().replace("not healthy", ""), line)
+            self.assertIn("attention", line.lower())
+

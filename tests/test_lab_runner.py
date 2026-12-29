@@ -504,8 +504,8 @@ class EndToEnd(unittest.TestCase):
         from unittest import mock
         from quorum import pine_lab
         from tests.test_pine_lab import planted
-        data = planted(3, 9000)
-        cut = 6000
+        data = planted(3, 16000, drift=0.0002)     # long series with a real edge: the qp-3 gate needs enough holdout trades
+        cut = 11000
         d1, clk, r = make(Clock(data[cut].ts + 300))
         self.addCleanup(d1.close)
         put_candles(d1, "BTCUSD", data[:cut + 1])
@@ -652,12 +652,65 @@ class ExecutionGateCannotBeBypassed(unittest.TestCase):
         for kind in lab_outbox.GATED_KINDS:
             self.assertEqual(lab_outbox.enqueue(d1, kind, artifact_id="a1", key="k", message="m", evidence_ref="e", now=clk.t), "BLOCKED_EXECUTION_UNVERIFIED")
         self.assertEqual(d1.query("SELECT COUNT(*) n FROM lab_outbox WHERE kind IN ('VERIFIED_RESEARCH_DISCOVERY','DEMO_REVIEW_ELIGIBLE')")[0]["n"], 0)
+        d1.query("INSERT INTO lab_control(k,v,updated_at,updated_by) VALUES ('strategy_profile:a1','acct-1',1,'owner')")
         for f in spec.REQUIRED_VERIFICATIONS[:-1]:
-            spec.record_verification(d1, f, "ok", "unit-test source", clk.t, recorded_by="test")
+            spec.record_verification(d1, f, "ok", "unit-test source", clk.t, recorded_by="test", provider="DERIV_PUBLIC", profile="acct-1")
         self.assertEqual(lab_outbox.enqueue(d1, "DEMO_REVIEW_ELIGIBLE", artifact_id="a1", key="k", message="m", evidence_ref="e", now=clk.t), "BLOCKED_EXECUTION_UNVERIFIED")
-        spec.record_verification(d1, spec.REQUIRED_VERIFICATIONS[-1], "ok", "unit-test source", clk.t, recorded_by="test")
+        spec.record_verification(d1, spec.REQUIRED_VERIFICATIONS[-1], "ok", "unit-test source", clk.t, recorded_by="test", provider="DERIV_PUBLIC", profile="acct-1")
         # execution is verified now, but a demo-eligibility notice also needs a complete manual demo package (research and prospective evidence)
         self.assertEqual(lab_outbox.enqueue(d1, "DEMO_REVIEW_ELIGIBLE", artifact_id="a1", key="k", message="m", evidence_ref="e", now=clk.t), "BLOCKED_PACKAGE_INCOMPLETE")
+
+    def _verify_all(self, d1, clk, provider, profile):
+        from quorum import step_index_spec as spec
+        for f in spec.REQUIRED_VERIFICATIONS:
+            spec.record_verification(d1, f, "ok", "unit-test source", clk.t, recorded_by="test", provider=provider, profile=profile)
+
+    def test_evidence_of_one_provider_never_authorises_a_candidate_on_another(self):
+        from quorum import lab_outbox, demo_package, step_index_spec as spec
+        d1, clk, r = make()
+        r.tick()
+        self._strategy(d1)                                                                  # a1: STEP_INDEX on DERIV_PUBLIC
+        d1.query("INSERT INTO lab_strategies VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", ["a2", "a2", None, "s.pine", "pine", "h2", "src", "STEP_INDEX", "CTRADER_DERIV_DEMO_NATIVE", 300, 1, "owner"])
+        for aid in ("a1", "a2"):
+            d1.query("INSERT INTO lab_control(k,v,updated_at,updated_by) VALUES (?,?,1,'owner')", ["strategy_profile:" + aid, "acct-1"])
+        self._verify_all(d1, clk, "DERIV_PUBLIC", "acct-1")                                 # complete verified evidence, but for the OTHER provider
+        self.assertTrue(spec.execution_status_for(d1, "a1")["verified"])
+        self.assertFalse(spec.execution_status_for(d1, "a2")["verified"])
+        self.assertEqual(lab_outbox.enqueue(d1, "DEMO_REVIEW_ELIGIBLE", artifact_id="a2", key="k", message="m", evidence_ref="e", now=clk.t), "BLOCKED_EXECUTION_UNVERIFIED")
+        pkg, missing = demo_package.build_package(d1, "a2")
+        self.assertIn("execution_assumptions", missing)
+        self.assertIsNone(pkg["execution_assumptions"])
+
+    def test_evidence_of_another_account_profile_does_not_apply(self):
+        from quorum import step_index_spec as spec
+        d1, clk, r = make()
+        r.tick()
+        self._strategy(d1)
+        d1.query("INSERT INTO lab_control(k,v,updated_at,updated_by) VALUES ('strategy_profile:a1','acct-2',1,'owner')")
+        self._verify_all(d1, clk, "DERIV_PUBLIC", "acct-1")
+        self.assertFalse(spec.execution_status_for(d1, "a1")["verified"])
+
+    def test_identity_that_cannot_be_established_fails_closed(self):
+        from quorum import lab_outbox, step_index_spec as spec
+        d1, clk, r = make()
+        r.tick()
+        self._strategy(d1)                                                                  # no account profile bound to a1
+        self._verify_all(d1, clk, "DERIV_PUBLIC", "acct-1")
+        self.assertFalse(spec.execution_status_for(d1, "a1")["verified"])
+        self.assertFalse(spec.execution_status_for(d1, "nope")["verified"])
+        self.assertEqual(lab_outbox.enqueue(d1, "VERIFIED_RESEARCH_DISCOVERY", artifact_id="a1", key="k", message="m", evidence_ref="e", now=clk.t), "BLOCKED_EXECUTION_UNVERIFIED")
+
+    def test_legacy_unscoped_verified_rows_never_apply(self):
+        from quorum import step_index_spec as spec
+        d1, clk, r = make()
+        r.tick()
+        self._strategy(d1)
+        d1.query("INSERT INTO lab_control(k,v,updated_at,updated_by) VALUES ('strategy_profile:a1','acct-1',1,'owner')")
+        for i, f in enumerate(spec.REQUIRED_VERIFICATIONS):
+            d1.query("INSERT INTO lab_instrument_evidence VALUES (?,?,?,?,?,?,?,?,?,?)", [f"old{i}", "STEP_INDEX", f, '"ok"', "VERIFIED", "legacy", None, "owner/operator supplied verification", 1, "t"])
+        st = spec.execution_status_for(d1, "a1")
+        self.assertFalse(st["verified"])
+        self.assertGreaterEqual(st["unscoped_verified_rows_ignored"], len(spec.REQUIRED_VERIFICATIONS))
 
     def test_other_markets_are_blocked_until_their_own_execution_evidence_is_verified(self):
         """Owner policy 2026-12-23: unverified execution assumptions never produce a discovery or demo notice, for any instrument."""

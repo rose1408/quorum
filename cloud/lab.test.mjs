@@ -277,3 +277,155 @@ test("the cached overview is never served to an unauthenticated caller or to the
   assert.equal(bot.status,403);
   const own=await ask(db,"/api/lab/overview");assert.equal(own.status,200);                   // the owner still gets the memo
 });
+
+test("a candidate whose eligibility was withdrawn is never shown or counted as demo-eligible",async()=>{
+  resetOverviewCache();
+  const db=d1();db.exec(schema());
+  db.exec(`CREATE TABLE rl_states(seq INTEGER PRIMARY KEY AUTOINCREMENT,artifact_id TEXT,root_id TEXT,state TEXT,at INTEGER,evidence TEXT);
+    CREATE TABLE rl_rejections(seq INTEGER PRIMARY KEY AUTOINCREMENT,artifact_id TEXT,reason TEXT,at INTEGER,detail TEXT);
+    CREATE TABLE rl_experiments(seq INTEGER PRIMARY KEY AUTOINCREMENT,artifact_id TEXT,kind TEXT,outcome TEXT,at INTEGER,detail TEXT);
+    CREATE TABLE pp_watch(artifact_id TEXT,symbol TEXT,state TEXT,reason TEXT,frozen_at INTEGER,last_ts INTEGER,last_issue TEXT,updated INTEGER);
+    CREATE TABLE pp_trades(artifact_id TEXT);`);
+  for(const id of ["a","b"]){db.raw.prepare("INSERT INTO rl_states(artifact_id,root_id,state,at,evidence) VALUES (?,?,?,?,?)").run(id,id,"REVIEW_ELIGIBLE",1,"{}");}
+  db.raw.prepare("INSERT INTO pp_watch VALUES ('a','X','REVIEW_ELIGIBLE',null,1,1,null,2)").run();
+  db.raw.prepare("INSERT INTO pp_watch VALUES ('b','X','SUSPENDED','ELIGIBILITY_WITHDRAWN',1,1,null,3)").run();
+  const o=await (await ask(db,"/api/lab/overview")).json();
+  assert.equal(o.stages.find(s=>s.artifactId==="a").state,"REVIEW_ELIGIBLE");
+  const b=o.stages.find(s=>s.artifactId==="b");
+  assert.equal(b.state,"ELIGIBILITY_WITHDRAWN");assert.equal(b.ledgerState,"REVIEW_ELIGIBLE","the append-only ledger row is preserved, only the display state changes");
+  assert.deepEqual(o.paper.filter(p=>p.demoEligible).map(p=>p.artifact_id),["a"]);
+  assert.match(o.paper.find(p=>p.artifact_id==="b").note,/withdrawn/i);
+});
+
+test("strategies show their shared lineage; unregistered earlier records say so; no extra tab is involved",async()=>{
+  resetOverviewCache();
+  const db=d1();db.exec(schema());
+  db.exec(`CREATE TABLE rl_states(seq INTEGER PRIMARY KEY AUTOINCREMENT,artifact_id TEXT,root_id TEXT,state TEXT,at INTEGER,evidence TEXT);
+    CREATE TABLE rl_rejections(seq INTEGER PRIMARY KEY AUTOINCREMENT,artifact_id TEXT,reason TEXT,at INTEGER,detail TEXT);
+    CREATE TABLE rl_experiments(seq INTEGER PRIMARY KEY AUTOINCREMENT,artifact_id TEXT,kind TEXT,outcome TEXT,at INTEGER,detail TEXT);
+    CREATE TABLE pp_watch(artifact_id TEXT,symbol TEXT,state TEXT,reason TEXT,frozen_at INTEGER,last_ts INTEGER,last_issue TEXT,updated INTEGER);
+    CREATE TABLE pp_trades(artifact_id TEXT);
+    CREATE TABLE lab_strategies(artifact_id TEXT PRIMARY KEY,root_id TEXT,parent_id TEXT,filename TEXT,language TEXT,source_sha256 TEXT,source_text TEXT,symbol TEXT,provider TEXT,timeframe_seconds INTEGER,uploaded_at INTEGER,uploaded_by TEXT);`);
+  db.exec(readFileSync(new URL("./governance-schema.sql",import.meta.url),"utf8"));
+  const ins=db.raw.prepare("INSERT INTO lab_strategies(artifact_id,root_id,parent_id,filename,language,source_sha256,source_text,symbol,provider,timeframe_seconds,uploaded_at,uploaded_by) VALUES (?,?,NULL,?,'pine','abcdef0123456789','x','X','P',300,1,'o')");
+  for(const id of ["a","b","c"])ins.run(id.repeat(64),id.repeat(64),id+".pine");
+  const idn=db.raw.prepare("INSERT INTO rl_identity(artifact_id,engine,fp_version,semantic_fp,source_sha256,lineage_root,relation,linked_to,at) VALUES (?,?,?,?,?,?,?,?,?)");
+  idn.run("a".repeat(64),"lab","sfp-1","f".repeat(64),"s","a".repeat(64),"NEW",null,1);
+  idn.run("b".repeat(64),"discovery","sfp-1","f".repeat(64),"s2","a".repeat(64),"SEMANTIC_MATCH","a".repeat(64),2);
+  const o=await (await ask(db,"/api/lab/overview")).json();
+  const by=Object.fromEntries(o.strategies.map(s=>[s.artifact_id[0],s]));
+  assert.equal(by.a.lineage.relation,"NEW");assert.equal(by.b.lineage.relation,"SEMANTIC_MATCH");assert.equal(by.b.lineage.members,2);assert.equal(by.b.lineage.engine,"discovery");
+  assert.equal(by.c.lineage,null,"an earlier record without identity is shown as unregistered, never guessed");
+  assert.match(LAB_PAGE,/similarity, not proof of equivalence/);
+});
+
+// ---- scheduled drain-mode runner health (private-repo architecture) ----
+import {runnerHealth} from "./lab.mjs";
+const H=3600,NOW=1_800_000_000;
+const run=(o={})=>({run_id:"r",started_at:NOW-600,heartbeat_at:NOW-60,status:"ENDED",stop_reason:"IDLE_DRAINED",interval_s:7200,max_seconds:2400,jobs_done:3,jobs_failed:0,duration_s:300,billed_minutes_est:5,...o});
+test("drain health: finished run inside its interval is healthy and waiting",()=>{const h=runnerHealth([run()],{n:0,oldestAge:0},null,NOW);assert.equal(h.state,"HEALTHY_WAITING");assert.equal(h.healthy,true);assert.equal(h.nextExpectedAt,NOW-600+7200);});
+test("drain health: a live run is processing; a RUNNING row with a stale heartbeat is interrupted, never healthy",()=>{
+  assert.equal(runnerHealth([run({status:"RUNNING",stop_reason:null,heartbeat_at:NOW-30})],null,null,NOW).state,"ACTIVELY_PROCESSING");
+  const h=runnerHealth([run({status:"RUNNING",stop_reason:null,heartbeat_at:NOW-5000})],null,null,NOW);assert.equal(h.state,"INTERRUPTED");assert.equal(h.healthy,false);});
+test("drain health: a missed schedule is never reported healthy (late, then externally blocked)",()=>{
+  const late=runnerHealth([run({started_at:NOW-2*H*1.0-3700})],null,null,NOW);assert.equal(late.state,"DELAYED_SCHEDULE");assert.equal(late.healthy,false);
+  const blocked=runnerHealth([run({started_at:NOW-4*7200})],null,null,NOW);assert.equal(blocked.state,"EXTERNALLY_BLOCKED");assert.equal(blocked.healthy,false);});
+test("drain health: named stop reasons map to their own states",()=>{
+  for(const [stop,state] of [["PRIVATE_UNAVAILABLE","PRIVATE_UNAVAILABLE"],["GOVERNANCE_UNAVAILABLE","GOVERNANCE_UNAVAILABLE"],["BUDGET_D1","BUDGET_EXHAUSTED"],["MONTHLY_MINUTE_CAP","BUDGET_EXHAUSTED"]]){
+    const h=runnerHealth([run({stop_reason:stop})],null,null,NOW);assert.equal(h.state,state);assert.equal(h.healthy,false);}
+  assert.equal(runnerHealth([run({status:"INTERRUPTED",stop_reason:"CRASHED"})],null,null,NOW).state,"INTERRUPTED");});
+test("drain health: a very old backlog or three runs that only fail needs the owner",()=>{
+  assert.equal(runnerHealth([run()],{n:4,oldestAge:4*7200},null,NOW).state,"NEEDS_OWNER_ATTENTION");
+  const f=i=>run({run_id:"f"+i,started_at:NOW-600-i*7200,jobs_done:0,jobs_failed:2});
+  assert.equal(runnerHealth([f(0),f(1),f(2)],{n:1,oldestAge:100},null,NOW).state,"NEEDS_OWNER_ATTENTION");});
+test("drain health: an ALREADY_RUNNING record does not mask the real last run; no records falls back to the legacy heartbeat rule",()=>{
+  assert.equal(runnerHealth([run({stop_reason:"ALREADY_RUNNING",started_at:NOW-10}),run({started_at:NOW-4*7200})],null,null,NOW).state,"EXTERNALLY_BLOCKED");
+  assert.equal(runnerHealth([],null,null,NOW).state,"NEVER_STARTED");
+  assert.equal(runnerHealth([],null,{heartbeat_at:NOW-100,status:"RUNNING"},NOW).healthy,true);
+  assert.equal(runnerHealth([],null,{heartbeat_at:NOW-2000,status:"RUNNING"},NOW).healthy,false);});
+
+// ---- review corrections: delivery-time eligibility, failed reads are never zeros ----
+function failing(db,pattern,{when=()=>true}={}){
+  // D1 shim whose statements matching `pattern` fail like a broken database read (not like a missing table)
+  const wrap=db.prepare;
+  return {...db,prepare:sql=>{const w=wrap(sql);if(!pattern.test(sql))return w;
+    return {bind:(...a)=>{const b=w.bind(...a);const boom=async()=>{if(when())throw new Error("D1_ERROR: database is overloaded");};
+      return {all:async()=>{await boom();return b.all();},first:async()=>{await boom();return b.first();},run:b.run};}};}};
+}
+const seedEligible=(db,aid="a".repeat(64))=>{
+  db.exec(schema());
+  db.raw.exec(`CREATE TABLE pp_watch(artifact_id TEXT PRIMARY KEY,symbol TEXT,state TEXT,reason TEXT,frozen_at INTEGER,last_ts INTEGER,last_issue TEXT,updated INTEGER);
+    CREATE TABLE pp_trades(artifact_id TEXT);
+    CREATE TABLE rl_states(seq INTEGER PRIMARY KEY AUTOINCREMENT,artifact_id TEXT,state TEXT,at INTEGER,evidence TEXT);`);
+  db.raw.exec(`INSERT INTO pp_watch VALUES('${aid}','XAUUSD','REVIEW_ELIGIBLE',NULL,1,1,NULL,1);INSERT INTO rl_states(artifact_id,state,at,evidence) VALUES('${aid}','REVIEW_ELIGIBLE',1,'{}');
+    INSERT INTO lab_outbox(outbox_id,kind,dedupe_key,cooldown_key,evidence_ref,payload_json,status,next_attempt_at,created_at) VALUES('o1','DEMO_REVIEW_ELIGIBLE','d1','DEMO_REVIEW_ELIGIBLE|${aid}','e','{"artifact_id":"${aid}"}','PENDING',0,1);`);
+  return aid;
+};
+const pend=db=>ask(db,"/api/lab/outbox/pending",{auth:deny,automation:async()=>true});
+test("eligibility withdrawn between enqueue and delivery: the notice is withheld, kept and cannot be acknowledged as delivered",async()=>{
+  const db=d1(),aid=seedEligible(db);
+  let r=await pend(db);assert.equal((await r.json()).items.length,1,"still eligible: delivered");
+  for(const state of ["SUSPENDED","HALTED","RETIRED"]){
+    const d=d1();seedEligible(d);d.raw.exec(`UPDATE pp_watch SET state='${state}'`);
+    r=await pend(d);assert.equal(r.status,200);assert.deepEqual((await r.json()).items,[]);
+    const row=d.raw.prepare("SELECT status,last_error,attempts FROM lab_outbox WHERE outbox_id='o1'").get();
+    assert.equal(row.status,"WITHDRAWN");assert.match(row.last_error,new RegExp("WATCH_"+state));
+    assert.equal(d.raw.prepare("SELECT outcome FROM lab_outbox_attempts WHERE outbox_id='o1'").get().outcome,"WITHDRAWN_BEFORE_DELIVERY");
+    const ack=await post(d,"/api/lab/outbox/ack",{id:"o1",outcome:"DELIVERED"},undefined,{});void ack;
+    assert.equal(d.raw.prepare("SELECT status FROM lab_outbox WHERE outbox_id='o1'").get().status,"WITHDRAWN");
+  }
+  const d2=d1();seedEligible(d2);d2.raw.exec("INSERT INTO rl_states(artifact_id,state,at,evidence) VALUES('"+aid+"','REJECTED',2,'{}')");
+  assert.deepEqual((await (await pend(d2)).json()).items,[]);
+});
+test("eligibility that cannot be read: nothing eligibility-related is delivered and the notice stays pending (503)",async()=>{
+  const db=d1(),aid=seedEligible(db);void aid;
+  const r=await pend(failing(db,/FROM pp_watch/));
+  assert.equal(r.status,503);assert.equal((await r.json()).error,"ELIGIBILITY_UNAVAILABLE");
+  assert.equal(db.raw.prepare("SELECT status FROM lab_outbox WHERE outbox_id='o1'").get().status,"PENDING");
+});
+test("a failed jobs read is 'unavailable', not zero, and the zero is never cached",async()=>{
+  resetOverviewCache();
+  const db=d1();db.exec(schema());
+  db.raw.exec("CREATE TABLE lab_jobs(job_id TEXT,status TEXT,attempts INTEGER,created_at INTEGER)");
+  const bad=failing(db,/FROM lab_jobs/);
+  let o=await (await ask(bad,"/api/lab/overview?fresh=1")).json();
+  assert.equal(o.jobs,null);assert.ok(o.unavailable.includes("lab_jobs"));
+  assert.equal(o.runner.healthy,null);assert.equal(o.runner.classification,"DATA_UNAVAILABLE");
+  // the failed answer was not cached: the next call on a healthy database is a real answer, not the remembered failure
+  db.raw.exec("INSERT INTO lab_jobs VALUES('j','DONE',1,1),('k','PENDING',0,1)");
+  o=await (await ask(db,"/api/lab/overview")).json();
+  assert.deepEqual(o.jobs,{PENDING:1,DONE:1});assert.deepEqual(o.unavailable,[]);
+});
+test("a genuinely empty queue is zero jobs, not unavailable",async()=>{
+  resetOverviewCache();
+  const db=d1();db.exec(schema());db.raw.exec("CREATE TABLE lab_jobs(job_id TEXT,status TEXT,attempts INTEGER,created_at INTEGER)");
+  const o=await (await ask(db,"/api/lab/overview?fresh=1")).json();
+  assert.deepEqual(o.jobs,{});assert.deepEqual(o.unavailable,[]);
+});
+test("runner health is never derived from failed reads (workers, run history)",async()=>{
+  for(const re of [/FROM quorum_workers/,/FROM lab_runner_runs/]){
+    resetOverviewCache();
+    const db=d1();db.exec(schema());db.raw.exec("CREATE TABLE quorum_workers(worker_id TEXT,status TEXT,heartbeat_at INTEGER);INSERT INTO quorum_workers VALUES('lab-runner','RUNNING',"+(T-10)+");CREATE TABLE lab_runner_runs(run_id TEXT,started_at INTEGER,heartbeat_at INTEGER,ended_at INTEGER,status TEXT,stop_reason TEXT,interval_s INTEGER,max_seconds INTEGER,jobs_done INTEGER,jobs_failed INTEGER,duration_s INTEGER,billed_minutes_est INTEGER)");
+    const o=await (await ask(failing(db,re),"/api/lab/overview?fresh=1")).json();
+    assert.equal(o.runner.healthy,null,String(re));assert.equal(o.runner.classification,"DATA_UNAVAILABLE");
+  }
+});
+test("eligibility status is unavailable (never 'eligible') when the watch or ledger read fails",async()=>{
+  resetOverviewCache();
+  const db=d1(),aid=seedEligible(db);
+  for(const re of [/FROM pp_watch/,/FROM rl_states/]){
+    resetOverviewCache();
+    const o=await (await ask(failing(db,re),"/api/lab/overview?fresh=1")).json();
+    assert.equal(o.eligibility.status,"UNAVAILABLE",String(re));
+    assert.ok(o.paper.every(p=>p.demoEligible===false));
+    assert.ok(o.stages.every(s=>s.state!=="REVIEW_ELIGIBLE"));
+  }
+  resetOverviewCache();
+  const ok=await (await ask(db,"/api/lab/overview?fresh=1")).json();
+  assert.equal(ok.eligibility.status,"AVAILABLE");assert.equal(ok.paper[0].demoEligible,true);void aid;
+});
+test("a missing table is an empty dataset (not yet created), never a failure",async()=>{
+  resetOverviewCache();
+  const o=await (await ask(d1(),"/api/lab/overview?fresh=1")).json();
+  assert.deepEqual(o.unavailable,[]);
+});

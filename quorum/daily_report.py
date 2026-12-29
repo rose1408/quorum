@@ -215,6 +215,22 @@ def gather(b, now, targets=None):
     f["d1_yesterday"] = {"read": bud2[0]["r"], "written": bud2[0]["w"]} if bud2 and bud2[0]["r"] is not None else None
     ob = need("outbox", _q(b, "SELECT kind,status,COUNT(*) AS n FROM lab_outbox WHERE created_at>=? GROUP BY kind,status", (since,)))
     f["outbox_24h"] = [{"kind": r["kind"], "status": r["status"], "n": r["n"]} for r in (ob or [])]
+    # Exploratory MTF paper tests (Worker tables quorum_vta_*). Counts only; absent tables are reported as unavailable, never as zero.
+    st = need("mtf_paper_state", _q(b, "SELECT key,json FROM quorum_vta_state WHERE key LIKE 'status:%' OR key LIKE 'error:%' OR key LIKE 'integrity:%'"))
+    tr = need("mtf_paper_trades", _q(b, "SELECT rule,SUM(CASE WHEN status='OPEN' THEN 1 ELSE 0 END) AS open_n,SUM(CASE WHEN status<>'OPEN' THEN 1 ELSE 0 END) AS closed_n FROM quorum_vta_trades GROUP BY rule"))
+    if st is not None and tr is not None:
+        import json as _json
+        def _j(x):
+            try:
+                return _json.loads(x)
+            except Exception:
+                return {}
+        f["mtf_paper"] = {
+            "status": {r["key"][7:]: _j(r["json"]).get("status") for r in st if r["key"].startswith("status:")},
+            "errors": sorted(r["key"][6:] for r in st if r["key"].startswith("error:")),
+            "integrity": {r["key"][10:]: _j(r["json"]).get("kind") for r in st if r["key"].startswith("integrity:")},
+            "trades": {r["rule"]: {"open": r["open_n"], "closed": r["closed_n"]} for r in tr},
+        }
     errs = need("collection_errors", _q(b, "SELECT COUNT(*) AS n FROM quorum_system_events WHERE event_type='COLLECTION_ERROR' AND created_at>=?", (since,)))
     f["collection_errors_24h"] = errs[0]["n"] if errs else None
     return f
@@ -534,6 +550,34 @@ def _readiness_lines(f):
     return lines
 
 
+HEALTH_TEXT = {
+    "OWNER_ATTENTION": "needs your attention (see \"Needs a look\")",
+    "EXTERNALLY_BLOCKED": "externally blocked (waiting will not fix it; a data provider or a decision is needed)",
+    "TEMPORARILY_DEGRADED": "temporarily degraded (a provider cooldown or high database use; it recovers by itself)",
+    "WAITING_FOR_DATA": "waiting for data (history is building; nothing is wrong)",
+    "HEALTHY": "healthy",
+}
+
+
+def health_class(*, needs_you, blocked, waiting, degraded):
+    """One of five states, worst first, so a report never mixes 'needs you' with 'just waiting'."""
+    if needs_you:
+        return "OWNER_ATTENTION"
+    if blocked:
+        return "EXTERNALLY_BLOCKED"
+    if degraded:
+        return "TEMPORARILY_DEGRADED"
+    if waiting:
+        return "WAITING_FOR_DATA"
+    return "HEALTHY"
+
+
+def _degraded(f, collectors):
+    cool = any("COOLDOWN" in str(w["status"]).upper() for w in collectors)
+    reads = sum((v.get("read") or 0) for v in (f.get("d1_today") or {}).values())
+    return cool or reads > 4_000_000      # free allowance is 5,000,000 reads a day
+
+
 def render(f):
     now = f["as_of"]
     bl = blockers(f)
@@ -656,12 +700,25 @@ def render(f):
     if not (grow or blocked or ops or old_records):
         L.append("- Nothing. No action needed from you.")
     needs_you = bool(ops)
+    overall = health_class(needs_you=needs_you, blocked=bool(blocked), waiting=bool(grow), degraded=_degraded(f, collectors))
+    L.insert(L.index("SYSTEM HEALTH") + 1, f"- Overall: {HEALTH_TEXT[overall]}")
     if needs_you:
         act = "Please look at the items under \"Needs a look\" above."
     elif blocked:
         act = "Nothing urgent. Some history cannot grow past the data provider's missing data; only a new authorized data source or your decision changes that."
     else:
         act = "Nothing today. The waiting items above are the system building history; they do not need you."
+    mp = f.get("mtf_paper")
+    if mp is not None:
+        names = {"vta_asia_breakout": "Gold Asia breakout", "vta_momentum_stall": "Gold momentum stall", "vta_hypershot": "Gold HYP3RSHOT",
+                 "vta_fvg_choch": "Gold H1 FVG + M5 CHoCH", "us30_overnight": "US30 overnight hold", "us30_stretch_fade": "US30 stretch fade"}
+        L += ["", "MTF PAPER RESEARCH (exploratory tests; they are not strategy candidates and never mean demo eligibility)"]
+        for rule, label in names.items():
+            t = mp["trades"].get(rule, {"open": 0, "closed": 0})
+            note = f"; integrity flag {mp['integrity'][rule]}: not usable as evidence" if rule in mp["integrity"] else ""
+            L.append(f"- {label}: {mp['status'].get(rule) or 'no status yet'}, {t['closed']} closed paper trade(s), {t['open']} open{note}.")
+        if mp["errors"]:
+            L.append("- Some evaluations failed recently (" + ", ".join(mp["errors"]) + "); see the dashboard.")
     L += ["", "WHAT YOU NEED TO DO", "- " + act]
     L += ["", "Technical figures (database usage, gap counts, worker details) are on the dashboard if you want them."]
     return "\n".join(L)

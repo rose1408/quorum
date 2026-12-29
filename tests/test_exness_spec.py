@@ -43,9 +43,9 @@ class ExnessSpec(unittest.TestCase):
 
     def test_no_gate_is_touched_and_profiles_stay_separate(self):
         d = self._db()
-        before = spec.execution_status(d)
+        before = spec.execution_status(d, spec.SYMBOL, "DERIV_PUBLIC")
         ex.seed(d, 100)
-        self.assertEqual(spec.execution_status(d), before)
+        self.assertEqual(spec.execution_status(d, spec.SYMBOL, "DERIV_PUBLIC"), before)
         self.assertFalse(before["verified"])
         self.assertNotEqual(ex.PROFILE, spec.SYMBOL)
         self.assertEqual(d.query("SELECT COUNT(*) AS n FROM lab_instrument_evidence WHERE symbol='XAUUSD'")[0]["n"], 0)

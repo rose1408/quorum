@@ -123,3 +123,5 @@ export async function evaluateRules(db,now,rules=RULES){
   }
   return done;
 }
+
+export function ruleSpecs(rules=RULES){return rules.map(r=>({engine:"rule_runner",spec:{rule:r.rule},symbol:r.symbol,provider:(r.sources||["ANY"]).join("+"),timeframe:r.tf}));}
