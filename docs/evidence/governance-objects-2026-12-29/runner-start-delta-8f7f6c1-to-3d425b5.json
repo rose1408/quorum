@@ -1,0 +1,18 @@
+{
+ "added": [
+  "index|rl_exp_claims_key",
+  "index|rl_identity_fp",
+  "table|rl_exp_claims",
+  "table|rl_identity",
+  "table|rl_reservations",
+  "trigger|rl_exp_claims_no_delete",
+  "trigger|rl_exp_claims_no_update",
+  "trigger|rl_identity_no_delete",
+  "trigger|rl_identity_no_update",
+  "trigger|rl_reservations_no_delete",
+  "trigger|rl_reservations_no_update"
+ ],
+ "removed": [],
+ "changed": [],
+ "dml_at_start_head": []
+}
