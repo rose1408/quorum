@@ -1,14 +1,23 @@
-// Read-only configuration snapshot and comparison for a Worker. Never prints or stores secret VALUES (the API returns names only).
-// usage: node snapshot.mjs take <accountId> <scriptName> <outFolder>       |       node snapshot.mjs compare <folderBefore> <folderAfter>
+// Read-only configuration snapshot and comparison for a Worker. Stores NAMES only: no secret value, no variable value (values become keyed hashes so a change is still detectable), no token, no e-mail address.
+// usage: node snapshot.mjs take <accountId> <scriptName> <outFolder> [<earlier folder whose .salt to reuse>]       |       node snapshot.mjs compare <folderBefore> <folderAfter>
 // CF_API_TOKEN (read permissions) comes from the environment. An endpoint that answers an error is recorded as {"unavailable":<status>}: check that item in the dashboard instead.
-import {mkdirSync,writeFileSync,readFileSync,readdirSync} from "node:fs";import {join} from "node:path";import {createHash} from "node:crypto";
-const [cmd,a,b,c]=process.argv.slice(2);const API=process.env.CF_API_BASE||"https://api.cloudflare.com/client/v4",TOKEN=process.env.CF_API_TOKEN;
+import {mkdirSync,writeFileSync,readFileSync,readdirSync,existsSync} from "node:fs";import {join} from "node:path";import {createHash,createHmac,randomBytes} from "node:crypto";
+const [cmd,a,b,c,d]=process.argv.slice(2);const API=process.env.CF_API_BASE||"https://api.cloudflare.com/client/v4",TOKEN=process.env.CF_API_TOKEN;
+if(process.env.CF_API_BASE&&!/^http:\/\/127\.0\.0\.1[:/]/.test(API)){console.error("CF_API_BASE may only point to 127.0.0.1");process.exit(1);}
+process.on("uncaughtException",e=>{console.error("STOP: "+String(e&&e.message||e).replace(TOKEN||"\u0000","[token]").slice(0,200));process.exit(1);});
 const NOISE=new Set(["modified_on","created_on","etag","last_deployed_from","deployment_id","id_version","version_id","handlers"]);
 const clean=x=>Array.isArray(x)?x.map(clean):x&&typeof x==="object"?Object.fromEntries(Object.keys(x).filter(k=>!NOISE.has(k)).sort().map(k=>[k,clean(x[k])])):x;
-const strip=x=>{if(Array.isArray(x))return x.map(strip);if(x&&typeof x==="object"){const o={};for(const k of Object.keys(x))o[k]=(k==="text"&&x.type==="secret_text")?"[not stored]":strip(x[k]);return o;}return x;};
+let SALT="";const vh=v=>"hmac:"+createHmac("sha256",SALT).update(String(v)).digest("hex").slice(0,16);
+const SENSITIVE=/(token|secret|password|passwd|api[_-]?key|authorization|credential|private|email)/i;
+const strip=(x,k="")=>{if(Array.isArray(x))return x.map(i=>strip(i,k));if(x&&typeof x==="object"){const o={};for(const kk of Object.keys(x)){
+  if(kk==="text"&&typeof x[kk]==="string")o[kk]=vh(x[kk]);                                 // binding values (plain_text and secret_text): never stored
+  else if(SENSITIVE.test(kk)&&typeof x[kk]==="string")o[kk]="[redacted]";
+  else o[kk]=strip(x[kk],kk);}return o;}return x;};
 if(cmd==="take"){
   if(!TOKEN||!a||!b||!c){console.error("usage: node snapshot.mjs take <accountId> <scriptName> <outFolder> (set CF_API_TOKEN first)");process.exit(1);}
   mkdirSync(c,{recursive:true});
+  if(!/^[0-9a-f]{32}$/.test(a)){console.error("accountId must be 32 hex characters");process.exit(1);}
+  SALT=d&&existsSync(join(d,".salt"))?readFileSync(join(d,".salt"),"utf8"):randomBytes(16).toString("hex");writeFileSync(join(c,".salt"),SALT);   // keep .salt on your computer; do NOT send it
   const items={settings:`/accounts/${a}/workers/scripts/${b}/settings`,schedules:`/accounts/${a}/workers/scripts/${b}/schedules`,subdomain:`/accounts/${a}/workers/scripts/${b}/subdomain`,
     secret_names:`/accounts/${a}/workers/scripts/${b}/secrets`,domains:`/accounts/${a}/workers/domains?service=${b}`,deployments:`/accounts/${a}/workers/scripts/${b}/deployments`};
   for(const [k,p] of Object.entries(items)){
