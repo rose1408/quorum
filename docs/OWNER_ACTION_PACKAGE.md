@@ -8,6 +8,8 @@ Done: T1, T1B and T1C (T1C 20/20, archive reviewed by ChatGPT and Claude), #114 
 5. After ChatGPT certifies: your written approval of the exact cutover text in `docs/G1_GO_NO_GO_REPORT.md`. Governance schema step stays VERIFY-ONLY.
 Later gates unchanged: G3 credentials, billing and trial authorization; G4 and G5 acceptance; G6 proprietary source removal.
 
+**The complete, consolidated procedure (one token, preflight, guided cutover, G2, path to G3) is `docs/CUTOVER_OWNER_PROCEDURE.md`; use it instead of the checkpoints below where they differ.**
+
 ### Day-of check (one command; read-only; replaces the earlier Wrangler commands)
 Wrangler returned Cloudflare errors 6003, 6111 and 10000 on the owner's computer; `docs/PREFLIGHT.md` explains the likely causes. Use the single fail-closed script instead (no Wrangler, hidden token prompt, nothing changed, sanitized evidence):
 ```

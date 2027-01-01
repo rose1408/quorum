@@ -1,0 +1,5 @@
+secret CF_API_TOKEN present: True
+endpoint: user
+token identifier: 83a6db0f1309217ad5a2e8fd540efe4e
+status: active
+matches the audit identifier 83a6db0f...efe4e: True

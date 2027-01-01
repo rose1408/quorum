@@ -85,3 +85,11 @@ test("a test API base that is not local is refused; without a terminal and witho
   r=await new Promise(res=>{const p=spawn(process.execPath,[join(TOOLS,"preflight.mjs"),ACCT,dir],{env,stdio:["pipe","pipe","pipe"]});let o="";p.stdout.on("data",d=>o+=d);p.stderr.on("data",d=>o+=d);p.on("close",c=>res({c,o}));p.stdin.end();});
   assert.equal(r.c,1);assert.match(r.o,/no interactive terminal/);assert.ok(!r.o.includes(TOKEN));rmSync(dir,{recursive:true,force:true});});
 test("bad account id is refused",async()=>{const m=await makeMock();const r=await run(m.port,{args:["not-hex"]});m.close();assert.equal(r.code,2);assert.equal(m.S.log.length,0);rmSync(r.dir,{recursive:true,force:true});});
+
+test("--token-env with a local mock works and is not mistaken for the output folder; without a terminal or token it makes no request",async()=>{
+  const m=await makeMock();const dir=mkdtempSync(join(tmpdir(),"pf-"));
+  const r=await new Promise(res=>{const p=spawn(process.execPath,[join(TOOLS,"preflight.mjs"),ACCT,join(dir,"o"),"--token-env"],{env:{...process.env,QUORUM_TEST_API_BASE:"http://127.0.0.1:"+m.port,CF_API_TOKEN:TOKEN}});let o="";p.stdout.on("data",d=>o+=d);p.stderr.on("data",d=>o+=d);p.on("close",c=>res({c,o}));});
+  m.close();assert.equal(r.c,0,r.o);assert.ok(existsSync(join(dir,"o","preflight-evidence.json")));rmSync(dir,{recursive:true,force:true});
+  const env={...process.env};delete env.QUORUM_TEST_API_BASE;delete env.CF_API_TOKEN;
+  const r2=await new Promise(res=>{const p=spawn(process.execPath,[join(TOOLS,"preflight.mjs"),ACCT,"--token-env"],{env,stdio:["pipe","pipe","pipe"],cwd:tmpdir()});let o="";p.stdout.on("data",d=>o+=d);p.stderr.on("data",d=>o+=d);p.on("close",c=>res({c,o}));p.stdin.end();});
+  assert.equal(r2.c,1);assert.match(r2.o,/no interactive terminal/);});

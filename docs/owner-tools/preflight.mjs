@@ -1,14 +1,15 @@
 // Quorum G1 day-of PREFLIGHT: one read-only, fail-closed check that replaces the separate Wrangler commands.
 // It talks to the official Cloudflare HTTPS API directly (no Wrangler), so Wrangler's own account/membership lookups (the usual source of "Authentication error 10000")
 // and CMD paste problems (the usual source of 6003 / 6111) cannot occur. It CHANGES NOTHING: the only requests it can send are GET requests and one guarded SELECT-only D1 query path.
-// usage:  node preflight.mjs <accountId> [outFolder]
+// usage:  node preflight.mjs <accountId> [outFolder] [--token-env]
 // The API token is typed or pasted at a hidden prompt (nothing is echoed and nothing is saved). It is never printed, never written to a file, and redacted from every error.
 // Evidence: <outFolder>/preflight-evidence.json (sanitized: names, counts and identifiers only; no secret value, no token, account id shortened). Exit code 0 ONLY if every check passes.
 import {mkdirSync,writeFileSync,existsSync} from "node:fs";import {join,dirname} from "node:path";import {fileURLToPath} from "node:url";import {createHash} from "node:crypto";import {spawnSync} from "node:child_process";
 const HERE=dirname(fileURLToPath(import.meta.url));
 const TB=process.env.QUORUM_TEST_API_BASE,API=TB||"https://api.cloudflare.com/client/v4";
 if(TB&&!/^http:\/\/127\.0\.0\.1:\d+$/.test(TB)){console.error("QUORUM_TEST_API_BASE may only be http://127.0.0.1:<port>");process.exit(2);}
-const [ACCT,OUT="preflight-out"]=process.argv.slice(2);
+const ARGS=process.argv.slice(2),FROM_ENV=ARGS.includes("--token-env");   // --token-env: the launcher (cutover.mjs) hands over the ONE token it read at its hidden prompt, through the environment only
+const [ACCT,OUT="preflight-out"]=ARGS.filter(x=>!x.startsWith("--"));
 // ---- fixed expectations (from the verified release evidence) ------------------------------------------------------------------------------------------------
 const WORKER="quorum-ai",BASELINE="43b343b6-dd9e-4c16-a169-25a7a839e200",CRON="* * * * *";
 const PROD_DB="f1aabc02-5767-4b88-be14-25677092e369";
@@ -56,7 +57,7 @@ function checkTokenShape(raw){   // returns [ok, message]; never echoes the valu
 // ---- main ------------------------------------------------------------------------------------------------
 (async()=>{
   console.log("Quorum preflight (read-only). Nothing is changed. Account "+mask(ACCT)+", Worker "+WORKER+".\n");
-  let raw=TB&&process.env.CF_API_TOKEN?process.env.CF_API_TOKEN:await readHidden("Paste the Cloudflare API token (hidden) and press Enter: ");
+  let raw=(TB||FROM_ENV)&&process.env.CF_API_TOKEN?process.env.CF_API_TOKEN:await readHidden("Paste the Cloudflare API token (hidden) and press Enter: ");
   const sh=checkTokenShape(raw);TOKEN=(sh[2]||"");
   if(!rec("token shape",sh[0],sh[1]))return finish(2,"token input rejected before any request was sent");
   // token verification is informative: an account-owned token verifies at the account path, a user token at /user; either may be unavailable to a scoped token

@@ -179,3 +179,6 @@ candidate (gold only, weak against placebo). Five live-only paper tests keep run
 ## Handoff 2027-01-01: where G1 stands
 Read `docs/G1_GO_NO_GO_REPORT.md` first (decision, prerequisites, exact cutover approval text, G2 to G6 steps, incident assessment), then `docs/OWNER_ACTION_PACKAGE.md` and `docs/PREFLIGHT.md`. The day-of checks are now one command (`docs/owner-tools/preflight.mjs`). Nothing in G1 to G6 has been executed against production; deployment needs ChatGPT's G1 go and the owner's written approval of the exact text, and is done with `deploy-inherit.mjs` on the owner's computer. Do not rebuild final-1, do not reapply governance SQL, do not activate the private runner before G3 authorization.
 
+## Handoff 2027-01-01 (later): cutover path
+Use `docs/CUTOVER_OWNER_PROCEDURE.md` (preflight, then `cutover.mjs`). The governance incident is closed (`docs/G1_GO_NO_GO_REPORT.md` section 5b). Do not re-run T1/T1B/T1C, rebuild final-1 or reapply governance SQL. Any change to `cutover.mjs`, `preflight.mjs`, `deploy-inherit.mjs` or `snapshot.mjs` changes the SHA-256 values stated in the G1 approval text and the procedure: update them together.
+

@@ -17,7 +17,7 @@ Only GET requests and one SELECT-only D1 query path exist in the code (any other
 It never deploys, restores, writes to D1, changes a binding, secret, schedule or Access policy. Exit code 0 only if every check passed.
 
 ## How to run (Windows CMD)
-1. Create ONE short-lived token (dashboard, My Profile, API Tokens): this account only, Workers Scripts **Read** (Edit also works) and D1 **Edit** (Cloudflare's D1 query API needs it even for SELECT), expiring within one day.
+1. Create ONE short-lived token (dashboard, My Profile, API Tokens): this account only, Workers Scripts **Edit** and D1 **Edit** (Cloudflare's D1 query API needs D1 Edit even for SELECT; Workers Scripts Edit is what the later cutover needs, so one token serves the preflight, the cutover and G2 and nothing has to be recreated), expiring within one day. The preflight itself only ever sends GET requests and one SELECT-only query, whatever the token allows. `docs/CUTOVER_OWNER_PROCEDURE.md` is the single consolidated procedure.
 2. In `C:\quorum-cutover` (with `snapshot.mjs` and `preflight.mjs` from `docs\owner-tools`, hashes checked as before):
 ```
 node preflight.mjs <your 32-character account id> preflight-out
