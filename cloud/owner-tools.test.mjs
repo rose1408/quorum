@@ -28,7 +28,7 @@ function makeMock(){
     if(u.startsWith("/rt")){S.rtCalls++;const v=byId(S.served);if(S.rtLag>0&&S.rtCalls<=S.rtLag){return s.end("response of "+byId(S.rtOld||S.served).msg);}return s.end("response of "+v.msg);}
     if(u==="/__state")return ok({active:S.active,served:S.served,versions:S.versions.map(v=>v.id)});
     if(u.startsWith("/__dash_edit")){const v=mk(latest().compat,"edited");v.plain=latest().plain;S.activate(v.id);return ok({id:v.id});}   // a dashboard edit: new version made from the LATEST uploaded one, and deployed
-    if(u.startsWith("/__stage")){const v=mk("2026-11-30","stranger");return ok({id:v.id});}
+    if(u.startsWith("/__stage")){const v=mk("2026-11-30","stranger");if(u.includes("d1=other"))v.d1="other-db";return ok({id:v.id});}
     if(u.startsWith("/__cron")){S.cron="*/10 * * * *";return ok(1);}
     if(u.startsWith("/__var")){S.plain="changed";latest().plain="changed";return ok(1);}
     if(u.startsWith("/__obs")){S.observability={enabled:false};return ok(1);}
@@ -160,7 +160,7 @@ test("activation refuses: no evidence, unrelated id, changed bundle, unrelated s
     assert.match((await activate(ctx,v2)).out,/active version changed since the upload/);});});
 
 test("upload refuses while the latest uploaded version is not the active one",async()=>{await withMock(async ctx=>{
-  await setup(ctx);await fetch(ctx.base+"/__stage");const r=await dep(ctx,["--apply"],`UPLOAD ${NAME}\n`);assert.equal(r.code,1);assert.match(r.out,/not the active one/);});});
+  await setup(ctx);await fetch(ctx.base+"/__stage?d1=other");const r=await dep(ctx,["--apply"],`UPLOAD ${NAME}\n`);assert.equal(r.code,1);assert.match(r.out,/not the active one.*differ/);});});
 
 // ---- no secrets, no production targets ------------------------------------------------------------------------------
 test("no token and no variable value is written to any snapshot file or printed",async()=>{await withMock(async ctx=>{
@@ -172,3 +172,11 @@ test("the production Worker is never addressed through a test API base, and a no
   await setup(ctx);
   const a=await run("deploy-inherit.mjs",[ACCT,"quorum-ai",join(ctx.dir,"b.mjs"),join(ctx.dir,"before","settings.json")],{cwd:ctx.dir,env:{QUORUM_TEST_API_BASE:ctx.base}});assert.equal(a.code,1);
   const b=await run("deploy-inherit.mjs",[ACCT,NAME,join(ctx.dir,"b.mjs"),join(ctx.dir,"before","settings.json")],{cwd:ctx.dir,env:{DEPLOY_TEST:"1",QUORUM_TEST_API_BASE:"https://example.invalid"}});assert.match(b.out,/may only be http:\/\/127\.0\.0\.1/);});});
+
+test("second cycle: a new upload after a rollback is allowed only while the latest version carries the active version's bindings",async()=>{await withMock(async ctx=>{
+  await setup(ctx);const v1=ctx.S.versions[0].id;const v2=await upload(ctx);assert.equal((await activate(ctx,v2)).code,0);assert.equal((await rollback(ctx,v1)).code,0);
+  const up=await dep(ctx,["--apply"],`UPLOAD ${NAME}\n`);assert.equal(up.code,0,up.out);assert.match(up.out,/identical, so inheritance is safe/);
+  const v3=evidence(ctx).versionId;assert.notEqual(v3,v2);const d=await activate(ctx,v3);assert.equal(d.code,0,d.out);assert.match(d.out,/DEPLOYED and VERIFIED/);
+  assert.equal((await rollback(ctx,v1)).code,0);});
+  await withMock(async ctx=>{await setup(ctx);const v1=ctx.S.versions[0].id;const v2=await upload(ctx);await activate(ctx,v2);await rollback(ctx,v1);ctx.latest().d1="drifted-db";
+    const up=await dep(ctx,["--apply"],`UPLOAD ${NAME}\n`);assert.equal(up.code,1);assert.match(up.out,/bindings differ/);});});

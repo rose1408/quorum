@@ -1,0 +1,105 @@
+{
+  "archiveSha256": "552968cf97d1b409161d2d4473809c664518f85e2982f2f2ce8beb9a183e3c8d",
+  "acceptance": {
+    "C1-names-and-protection": {
+      "ok": true,
+      "detail": "Worker and database names are free; all 5/5 protected databases present; production quorum-ai active 43b343b6-dd9e-4c16-a169-25a7a839e200 equals the approved baseline",
+      "utc": "2027-01-01T06:45:41.167Z"
+    },
+    "C2-baseline-v1": {
+      "ok": true,
+      "detail": "bindings d1,plain_text,secret_text; cron 0 3 * * *; runtime v1 | secret present | plain=hello | d1 bound | record=t1c-original; test record intact",
+      "utc": "2027-01-01T06:45:46.464Z"
+    },
+    "C3-cycle1-upload-not-live": {
+      "ok": true,
+      "detail": "uploaded version 6827d82e-cbed-4dfb-802f-a91d0ea6c548 (number 2); active is still 4ce0188e-034a-400b-aaa3-b1270db8270a",
+      "utc": "2027-01-01T06:45:53.509Z"
+    },
+    "C4-cycle1-activation": {
+      "ok": true,
+      "detail": "active 6827d82e-cbed-4dfb-802f-a91d0ea6c548 at 100%; runtime HTTP 200 exact v2 response after 1 attempt(s); deployment verification 3062 ms",
+      "utc": "2027-01-01T06:45:57.839Z"
+    },
+    "C5-cycle1-compare-after": {
+      "ok": true,
+      "detail": "compare before/after: IDENTICAL",
+      "utc": "2027-01-01T06:46:01.263Z"
+    },
+    "C7-cycle1-rollback": {
+      "ok": true,
+      "detail": "active 4ce0188e-034a-400b-aaa3-b1270db8270a at 100%; runtime HTTP 200 exact v1 response after 1 attempt(s); rollback verification 3087 ms",
+      "utc": "2027-01-01T06:46:06.473Z"
+    },
+    "C8-cycle1-compare-rolledback": {
+      "ok": true,
+      "detail": "compare before/rolled-back: IDENTICAL",
+      "utc": "2027-01-01T06:46:10.409Z"
+    },
+    "C10-cycle1-final-compare": {
+      "ok": true,
+      "detail": "final compare: IDENTICAL",
+      "utc": "2027-01-01T06:46:13.915Z"
+    },
+    "C3-cycle2-upload-not-live": {
+      "ok": true,
+      "detail": "uploaded version f0b1d4b5-9f8b-4ca2-89f1-db9246d3ab82 (number 3); active is still 4ce0188e-034a-400b-aaa3-b1270db8270a",
+      "utc": "2027-01-01T06:46:18.824Z"
+    },
+    "C4-cycle2-activation": {
+      "ok": true,
+      "detail": "active f0b1d4b5-9f8b-4ca2-89f1-db9246d3ab82 at 100%; runtime HTTP 200 exact v2 response after 1 attempt(s); deployment verification 2496 ms",
+      "utc": "2027-01-01T06:46:22.864Z"
+    },
+    "C5-cycle2-compare-after": {
+      "ok": true,
+      "detail": "compare before/after: IDENTICAL",
+      "utc": "2027-01-01T06:46:26.436Z"
+    },
+    "C6-cycle2-drift-detected": {
+      "ok": true,
+      "detail": "drift active f0b1d4b5-9f8b-4ca2-89f1-db9246d3ab82; compare exit 1; differing files schedules.json",
+      "utc": "2027-01-01T06:46:31.346Z"
+    },
+    "C7-cycle2-rollback": {
+      "ok": true,
+      "detail": "active 4ce0188e-034a-400b-aaa3-b1270db8270a at 100%; runtime HTTP 200 exact v1 response after 1 attempt(s); rollback verification 2561 ms",
+      "utc": "2027-01-01T06:46:35.325Z"
+    },
+    "C8-cycle2-rollback-with-drift": {
+      "ok": true,
+      "detail": "rolled back with the drift present: runtime restored to v1 while cron is still */10 * * * *; only schedules.json differs; active 4ce0188e-034a-400b-aaa3-b1270db8270a",
+      "utc": "2027-01-01T06:46:38.834Z"
+    },
+    "C9-cron-restored-independently": {
+      "ok": true,
+      "detail": "cron restored with PUT /schedules; the active version stayed 4ce0188e-034a-400b-aaa3-b1270db8270a",
+      "utc": "2027-01-01T06:46:40.547Z"
+    },
+    "C10-cycle2-final-compare": {
+      "ok": true,
+      "detail": "final compare: IDENTICAL",
+      "utc": "2027-01-01T06:46:44.467Z"
+    },
+    "C11-final-state": {
+      "ok": true,
+      "detail": "runtime v1 confirmed twice (HTTP 200, exact); test record intact; cron 0 3 * * *; active 4ce0188e-034a-400b-aaa3-b1270db8270a",
+      "utc": "2027-01-01T06:46:45.875Z"
+    },
+    "C12-propagation-recorded": {
+      "ok": true,
+      "detail": "7 runtime attempts recorded (persisted across restarts) with elapsed times in events.jsonl; per-cycle summary in t1c-state.json",
+      "utc": "2027-01-01T06:46:45.878Z"
+    },
+    "C13-production-unchanged": {
+      "ok": true,
+      "detail": "production active 43b343b6-dd9e-4c16-a169-25a7a839e200 before and after (read-only)",
+      "utc": "2027-01-01T06:46:46.145Z"
+    },
+    "C14-sanitised-archive": {
+      "ok": true,
+      "detail": "t1c-evidence.zip 101 files; its SHA-256 552968cf97d1b409161d2d4473809c664518f85e2982f2f2ce8beb9a183e3c8d is recorded OUTSIDE the archive (t1c-evidence.zip.sha256); no token and no .salt",
+      "utc": "2027-01-01T06:46:46.346Z"
+    }
+  }
+}

@@ -5,7 +5,7 @@
 // Optional with --deploy and --rollback:  --url <https://...> --expect "<text the response must contain>"   (bounded runtime confirmation; the token is never sent there)
 // usage: node deploy-inherit.mjs <accountId> <scriptName> <bundle> <before-settings.json> [--apply | --deploy <versionId>]       (no flag = dry run: reads only)
 // Needs CF_API_TOKEN in the environment (type it into your own window only; never printed, written or sent anywhere except the official Cloudflare API).
-// DEPLOY_TEST=1 is for the throwaway Worker quorum-deploy-test only. Requests always go to the official HTTPS API; only a LOCAL mock (QUORUM_TEST_API_BASE=http://127.0.0.1:<port>) may override it, never for quorum-ai.
+// DEPLOY_TEST=1 is for the throwaway Workers quorum-deploy-test and quorum-t1c-test only. Requests always go to the official HTTPS API; only a LOCAL mock (QUORUM_TEST_API_BASE=http://127.0.0.1:<port>) may override it, never for quorum-ai.
 import {readFileSync,writeFileSync,existsSync} from "node:fs";import {createHash} from "node:crypto";import {createInterface} from "node:readline/promises";
 const [acct,name,bundle,beforeFile,mode,vid,...rest]=process.argv.slice(2);
 const opt=n=>{const i=rest.indexOf(n);return i>=0?rest[i+1]:undefined;};const URL_=opt("--url"),EXPECT_=opt("--expect"),POLL=Math.min(5000,Math.max(10,Number(process.env.QUORUM_POLL_MS)||5000));
@@ -17,7 +17,8 @@ const die=m=>{console.error("STOP: "+m);process.exit(1);};
 process.on("uncaughtException",e=>die("unexpected error: "+String(e&&e.message||e).replace(TOKEN||"\u0000","[token]").slice(0,300)));
 if(!acct||!name||!bundle||!beforeFile)die("usage: node deploy-inherit.mjs <accountId> <scriptName> <bundle> <before-settings.json> [--apply | --deploy <versionId>]");
 if(!/^[0-9a-f]{32}$/.test(acct))die("accountId must be 32 hex characters");
-if(TEST?name!=="quorum-deploy-test":name!=="quorum-ai")die("script name must be exactly "+(TEST?"quorum-deploy-test (isolated method test)":"quorum-ai"));
+const TEST_NAMES=["quorum-deploy-test","quorum-t1c-test"];   // the only throwaway Workers this tool will touch in test mode
+if(TEST?!TEST_NAMES.includes(name):name!=="quorum-ai")die("script name must be exactly "+(TEST?"one of "+TEST_NAMES.join(", ")+" (isolated method tests)":"quorum-ai"));
 if(mode&&!["--apply","--deploy","--rollback"].includes(mode))die("unknown option "+mode);
 if((mode==="--deploy"||mode==="--rollback")&&!/^[0-9a-f-]{36}$/.test(vid||""))die(mode+" needs the full version id (from --apply, or from the dashboard version list for a rollback)");
 if((URL_===undefined)!==(EXPECT_===undefined))die("--url and --expect must be given together");
@@ -55,7 +56,12 @@ if(!act.id)die("the active deployment is not a single version at 100%; resolve t
 const vs=await versionsDesc();
 console.log("bundle sha256:",h);console.log("bindings to inherit ("+live.bindings.length+", names only):",live.bindings.map(b=>b.name).join(", "));
 if(mode!=="--deploy"&&mode!=="--rollback"){   // ---- before an upload: inheritance resolves against the LATEST uploaded version, which must be the active one
-  if(vs[0].id!==act.id)die("the latest uploaded version ("+vs[0].id+") is not the active one ("+act.id+"); inherited bindings would come from the wrong version. Investigate first.");
+  if(vs[0].id!==act.id){   // e.g. a second cycle after a rollback: inheritance copies from the LATEST uploaded version, so it must carry exactly the ACTIVE version's bindings
+    const ra=((await call("GET",A+"/versions/"+act.id)).resources||{}).bindings,rl=((await call("GET",A+"/versions/"+vs[0].id)).resources||{}).bindings;
+    if(!ra||!rl)die("the latest uploaded version ("+vs[0].id+") is not the active one ("+act.id+") and their bindings cannot be read to compare; investigate first");
+    const same=nt(ra)===nt(rl)&&ra.every(x=>{const o=rl.find(y=>y.name===x.name);return Object.keys(x).every(k=>k==="text"||JSON.stringify(x[k])===JSON.stringify(o[k]));});
+    if(!same)die("the latest uploaded version ("+vs[0].id+") is not the active one ("+act.id+") and its bindings differ; inherited bindings would come from the wrong version. Investigate first.");
+    console.log("note: the latest uploaded version is not the active one (normal after a rollback); their bindings are identical, so inheritance is safe.");}
 }
 const meta={main_module:"worker.single.mjs",compatibility_date:live.compatibility_date,compatibility_flags:live.compatibility_flags||[],
   bindings:(live.bindings||[]).map(b=>({type:"inherit",name:b.name})),annotations:{"workers/message":(TEST?"method test ":"final-1 bundle ")+h.slice(0,12),"workers/tag":TEST?"method-test":"final-1"}};
@@ -78,7 +84,7 @@ if(mode==="--apply"){
   if(ev.bundleSha256!==h)die("the bundle file now hashes to "+h+" but the upload recorded "+ev.bundleSha256+"; refusing");
   if(act.id!==ev.activeVersionAtUpload)die("the active version changed since the upload ("+ev.activeVersionAtUpload+" -> "+act.id+"); investigate before activating anything");
   if(vs[0].id!==vid||vs[0].number!==ev.number&&ev.number!==undefined)die("the requested version is not the latest uploaded version (or its number changed); another version was staged after the upload; refusing");
-  if(!vs[1]||vs[1].id!==ev.activeVersionAtUpload)die("the version uploaded just before this one is not the version that was active at upload; refusing");
+  if(!vs[1]||vs[1].id!==(ev.previousVersionId||ev.activeVersionAtUpload))die("the version uploaded just before this one is not the one that was latest at upload time; refusing");
   const v=await call("GET",A+"/versions/"+vid);
   const resolved=(v.resources&&v.resources.bindings)||null;
   if(!resolved)die("cannot read the version's resolved bindings; do not deploy; inspect the version in the dashboard and send the output to ChatGPT");

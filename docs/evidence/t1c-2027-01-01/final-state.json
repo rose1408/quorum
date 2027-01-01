@@ -1,0 +1,76 @@
+{
+  "account": "recorded",
+  "worker": "quorum-t1c-test",
+  "database": "quorum-t1c-test-db",
+  "databaseUuid": "fb3468aa-3626-4ec2-8bef-f59b65fc01c4",
+  "v1": "4ce0188e-034a-400b-aaa3-b1270db8270a",
+  "final": {
+    "utc": "2027-01-01T06:46:45.878Z",
+    "live": {
+      "active": "4ce0188e-034a-400b-aaa3-b1270db8270a",
+      "cron": "0 3 * * *",
+      "versions": 3
+    },
+    "record": "t1c-original"
+  },
+  "productionBefore": {
+    "readable": true,
+    "active": "43b343b6-dd9e-4c16-a169-25a7a839e200",
+    "unchanged": true
+  },
+  "productionAfter": {
+    "readable": true,
+    "active": "43b343b6-dd9e-4c16-a169-25a7a839e200",
+    "unchanged": true
+  },
+  "propagation": {
+    "cycle1": {
+      "deploy_verification_ms": 3062,
+      "rollback_verification_ms": 3087,
+      "runtime_attempts": 2
+    },
+    "cycle2": {
+      "deploy_verification_ms": 2496,
+      "rollback_verification_ms": 2561,
+      "runtime_attempts": 2
+    }
+  },
+  "cycles": {
+    "cycle1": {
+      "tag": "cycle1",
+      "steps": {
+        "upload": true,
+        "deploy": true,
+        "snap_after": true,
+        "rollback": true,
+        "snap_rolledback": true,
+        "snap_final": true
+      },
+      "inflight": null,
+      "n": 1,
+      "V2": "6827d82e-cbed-4dfb-802f-a91d0ea6c548",
+      "dpMs": 3062,
+      "rbMs": 3087
+    },
+    "cycle2": {
+      "tag": "cycle2",
+      "steps": {
+        "upload": true,
+        "deploy": true,
+        "snap_after": true,
+        "drift": true,
+        "snap_drift": true,
+        "rollback": true,
+        "snap_rolledback": true,
+        "restore_cron": true,
+        "snap_final": true
+      },
+      "inflight": null,
+      "n": 2,
+      "V2": "f0b1d4b5-9f8b-4ca2-89f1-db9246d3ab82",
+      "dpMs": 2496,
+      "rbMs": 2561
+    }
+  },
+  "note": "C14 (archive hash) is recorded outside the archive in t1c-evidence.zip.sha256 and T1C-ACCEPTANCE-FINAL.json"
+}

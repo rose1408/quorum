@@ -1,0 +1,11 @@
+{
+  "name": "quorum-deploy-test",
+  "versionId": "5924d05e-878f-4dc6-b73a-727078f2386b",
+  "number": 3,
+  "etag": "380f76fb0da27b5d475228e69c341a575ac2c1debf918bdf10c1927623cc5a82",
+  "bundleSha256": "abc2e59a32206798893456fa72e0b6e5e04455bffd54cbd813b401dbab263b97",
+  "activeVersionAtUpload": "426df376-ed93-45a7-a2b7-b1aea066bdd2",
+  "previousVersionId": "426df376-ed93-45a7-a2b7-b1aea066bdd2",
+  "bindingsAtUpload": "[[\"d1\",\"DB\"],[\"plain_text\",\"PLAIN\"],[\"secret_text\",\"DUMMY\"]]",
+  "uploadedAt": "2026-12-29T09:16:12.715Z"
+}

@@ -1,0 +1,11 @@
+{
+  "name": "quorum-t1c-test",
+  "versionId": "f0b1d4b5-9f8b-4ca2-89f1-db9246d3ab82",
+  "number": 3,
+  "etag": "c7e5889e98e5bb7a83fa26630df3d572516e3607d22d95cc5e7b416b49e5374a",
+  "bundleSha256": "ac6f4dba1aef8ca5a3e8966a400b1f880742827cdf5164753b2146715098b0ce",
+  "activeVersionAtUpload": "4ce0188e-034a-400b-aaa3-b1270db8270a",
+  "previousVersionId": "6827d82e-cbed-4dfb-802f-a91d0ea6c548",
+  "bindingsAtUpload": "[[\"d1\",\"DB\"],[\"plain_text\",\"PLAIN\"],[\"secret_text\",\"DUMMY\"]]",
+  "uploadedAt": "2027-01-01T06:46:18.097Z"
+}
