@@ -1,4 +1,4 @@
-# T1 certification record (consolidated T1 + T1B + T1C; prepared by Claude 2027-01-01; updated after the independent T1C archive review)
+# T1 certification record (consolidated T1 + T1B + T1C; prepared by Claude 2027-01-01; updated after the independent T1C archive review by Claude and ChatGPT and the merge of PRs #114 and #117)
 This record maps every acceptance requirement of the ACTUAL T1 owner package (`docs/T1_OWNER_PACKAGE.md`, sections 4 to 7, 8 and 10, and section 11 for T1B) to its evidence. Nothing is waived. Formal certification is ChatGPT's decision (G1 prerequisite); this record does not declare it.
 Labels: VERIFIED = Claude inspected the file or re-ran the check. CHATGPT = independently verified by ChatGPT (as reported to Claude, and for T1C also seen by Claude). OWNER = reported by the owner. NOT REVIEWED = the evidence exists per the owner but Claude has not seen it. No item is INFERRED-as-met.
 
@@ -7,7 +7,7 @@ Labels: VERIFIED = Claude inspected the file or re-ran the check. CHATGPT = inde
 |---|---|---|---|
 | T1 | 2026-12-29 | owner's `C:\quorum-t1` (not in the repository) | NOT REVIEWED; outcomes in `docs/RELEASE_EVIDENCE_final-1.md` addendum |
 | T1B | 2026-12-29 | `quorum-t1b-final-evidence.zip` SHA-256 `8b5ca0039b581de617e9f73a74da35c51b4017c5172e8ad127ad22d14f7567f9`; manifest `docs/evidence/t1b-2026-12-29/MANIFEST.sha256` | VERIFIED (60 entries, no secrets; `docs/T1B_CERTIFICATION_RECORD.md`) |
-| T1C | 2027-01-01 | `t1c-evidence.zip` SHA-256 `552968cf97d1b409161d2d4473809c664518f85e2982f2f2ce8beb9a183e3c8d` | VERIFIED by Claude (archive supplied 2027-01-01; review steps and results in `docs/evidence/t1c-2027-01-01/README.md`) and CHATGPT (101 unique files, 100 manifest hashes, 20/20, 7 attempts, logs support cycle 2 and the drift rollback) |
+| T1C | 2027-01-01 | `t1c-evidence.zip` SHA-256 `552968cf97d1b409161d2d4473809c664518f85e2982f2f2ce8beb9a183e3c8d` | VERIFIED by Claude (archive supplied 2027-01-01; review steps and results in `docs/evidence/t1c-2027-01-01/README.md`) and CHATGPT (reopened the archive directly and confirmed SHA-256, ZIP integrity, 101 unique entries, 100/100 manifest hashes, 20/20 acceptance, no salt files and no credential or e-mail pattern; 7 attempts; logs support cycle 2 and the drift rollback). Claude and ChatGPT agree; the two reviews were performed separately |
 
 ## Original acceptance requirements (T1 package section 10) and the later additions
 | # | Requirement (source) | Evidence | Status |
@@ -28,12 +28,14 @@ Labels: VERIFIED = Claude inspected the file or re-ran the check. CHATGPT = inde
 | 3, 5 (T1B runtime checks) and 11 (governance-table UPDATE/DELETE rejection) | T1C runtime checks: HTTP 200 plus exact response on every step (items 3 and 5); item 11 stays as in A3 (T1 owner report; not repeated by directive) | VERIFIED (3, 5 via T1C events); OWNER (11) |
 
 ## Tool corrections that the evidence depends on (all tested locally; no production effect)
-`snapshot.mjs` (active-version evidence, annotation normalisation of three keys only), `deploy-inherit.mjs` (activation bound to staged upload evidence, bounded rollback polling and runtime confirmation, second upload after a rollback only when bindings are identical), `t1c.mjs` (fail-closed baselines, step reconciliation, snapshot capture checks, archive and cleanup hardening). Test results: cloud suite 487/487 and T1C 19/19 on the kit commit; CI 6/6 on PR #117 head `4b9ba8931d77300096d635d0c8c9369b7ac12e8b`.
+`snapshot.mjs` (active-version evidence, annotation normalisation of three keys only), `deploy-inherit.mjs` (activation bound to staged upload evidence, bounded rollback polling and runtime confirmation, second upload after a rollback only when bindings are identical), `t1c.mjs` (fail-closed baselines, step reconciliation, snapshot capture checks, archive and cleanup hardening). Test results: cloud suite 487/487 and T1C 19/19 on the kit commit; CI 6/6 on PR #117 heads `4b9ba8931d77300096d635d0c8c9369b7ac12e8b` and `3ddbca166029cbe051a63630565c71cbd162865c`; #117 merged as `85005eeb0c09c84236b52267f0d5ebcd64115cb4`.
 
 ## Outstanding conditions before ChatGPT can certify (none waived)
 1. The first T1 folder (`C:\quorum-t1`, 2026-12-29) was never supplied to Claude; its outcomes rest on the owner's report and ChatGPT's final-state check. T1B and T1C re-prove the criteria that matter with the corrected tools, on evidence Claude has inspected. Nothing is waived: if ChatGPT requires the original folder, it is supplied for review.
 2. Manual checks (Logs, Traces, Issues OFF; no custom CPU limit, domains or routes) are owner-confirmed; the API cannot report them.
-3. ChatGPT's own certification statement.
+3. ChatGPT's own certification statement (its archive review is recorded above; the certification itself is not yet issued).
+
+Independent evidence versus owner-reported: the T1C archive contents, hashes, snapshots, compares and event timings are independent (Claude and ChatGPT re-ran or re-read them). The manual checks (Logs, Traces, Issues off; no custom CPU limit, domains or routes; token revocation; temporary resource deletion in the dashboard) are owner-reported; ChatGPT confirmed the deletion and production state from its own API view, but the API cannot report observability or limits. The T1 governance UPDATE/DELETE refusal (A3, item 11) rests on the owner report and Claude's isolated tests, and was not repeated by directive.
 
 ## Limits that stay true after certification
 The throwaway Workers differed from production (no Access, no custom domain, 3 bindings instead of 11). Rehearsal success proves the method, not the production result: the production deployment is protected by the before-snapshot, the `--expect-active` compare, the verified rollback target and the emergency procedure, and is checked again by G2.

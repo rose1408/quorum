@@ -1,6 +1,6 @@
 # Owner action package (Windows CMD; prepared 2026-12-29; nothing executed)
 ## REMAINING OWNER ACTIONS (consolidated 2027-01-01 after the #114 merge; production NO-GO; trading disabled)
-Done: T1, T1B and T1C (T1C 20/20, archive reviewed by ChatGPT and Claude), #114 merged (`fa41ebdd15d4616511bfd2362bb833f32681d7de`), temporary resources deleted, tokens revoked. See `docs/T1_CERTIFICATION_RECORD.md` and `docs/G1_GO_NO_GO_REPORT.md`. Still needed before G1:
+Done: T1, T1B and T1C (T1C 20/20, archive reviewed by ChatGPT and Claude), #114 merged (`fa41ebdd15d4616511bfd2362bb833f32681d7de`), #117 merged (`85005eeb0c09c84236b52267f0d5ebcd64115cb4`), temporary resources deleted, tokens revoked. See `docs/T1_CERTIFICATION_RECORD.md` and `docs/G1_GO_NO_GO_REPORT.md`. Still needed before G1:
 1. Authorize ChatGPT to merge PR #117 (after its final CI is 6/6; no rebase needed).
 2. Incident closure: compare, by names and identifiers only, the token behind the repository secret `CF_API_TOKEN` with identifier `83a6db0f1309217ad5a2e8fd540efe4e`, then decide whether to close it.
 3. ChatGPT's G1 certification statement.
@@ -33,7 +33,7 @@ This is the single consolidated list of owner actions for the final cutover. Ord
 
 Five checkpoints, in order. Each one stops at a result you send back to ChatGPT. Never paste a token, secret or password into chat; type them only into your own CMD window or the Cloudflare/GitHub pages, then close the window.
 Tools: Node.js (already used for the workerd test), `docs\owner-tools\snapshot.mjs`, `docs\owner-tools\deploy-inherit.mjs`, and the unzipped `final-1` folder. `ACCT` below is your Cloudflare account id (dashboard, Workers & Pages, right-hand side).
-Token for checkpoints 1-3: create ONE short-lived API token in the Cloudflare dashboard (My Profile, API Tokens) limited to this account with Workers Scripts Edit and D1 Edit; set it to expire within 1 day; revoke it after checkpoint 3. For read-only steps a read-only token is enough.
+Token for checkpoints 1-3: create ONE short-lived API token in the Cloudflare dashboard (My Profile, API Tokens) limited to this account with Workers Scripts Edit and D1 Edit; set it to expire within 1 day; revoke it after checkpoint 3. For the snapshot alone a read-only Workers token is enough; the Wrangler D1 queries in the day-of block need D1 Edit permission even though they only read.
 
 ## Checkpoint 1: read-only production snapshot (changes nothing)
 Purpose: record the exact production configuration so any change can be detected.
