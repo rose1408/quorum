@@ -1,13 +1,15 @@
-# T1C evidence (live rehearsal completed 2027-01-01; owner-run)
-Archive: `t1c-evidence.zip`, SHA-256 `552968cf97d1b409161d2d4473809c664518f85e2982f2f2ce8beb9a183e3c8d` (reported by the owner; recorded here as reported).
-Tool: `docs/owner-tools/t1c.mjs` from kit `quorum-t1c-kit.zip` SHA-256 `64175a4b1e9d9408669e6ffac9524aa5343a31af797f3d2ee3953028c5d92d11` (`t1c.mjs` `a1ab115ee763dde76a66f5e8bd1a2072160341f76dee83b966e17f87bfeea7f7`).
+# T1C evidence (live rehearsal 2027-01-01; owner-run; reviewed by Claude and ChatGPT)
+Archive `t1c-evidence.zip` SHA-256 `552968cf97d1b409161d2d4473809c664518f85e2982f2f2ce8beb9a183e3c8d` (101 entries). Tool: `docs/owner-tools/t1c.mjs` from kit SHA-256 `64175a4b1e9d9408669e6ffac9524aa5343a31af797f3d2ee3953028c5d92d11`.
 
-Status of this folder: it holds NO evidence files. The archive was not supplied to Claude in this session, so Claude has not inspected it and cannot publish its manifest. Nothing here is a restatement of its contents beyond what the owner and ChatGPT reported (see `docs/T1_CERTIFICATION_RECORD.md`, label OWNER / CHATGPT).
+Published here (sanitized; no credentials, no salts, no e-mail addresses, no account identifier): `ARCHIVE_MANIFEST.sha256` (the archive's own 100 entry hashes), `T1C-ACCEPTANCE-FINAL.json` (20 results and the archive hash, recorded outside the archive), `t1c-evidence.zip.sha256`, `events.jsonl` (every command, phase and runtime attempt), `final-state.json`, `upload-evidence-cycle1.json`, `upload-evidence-cycle2.json`. `MANIFEST.sha256` in this folder hashes these seven files. The snapshot folders and per-command logs stay in the owner's archive (not republished; `t1c-state.json` is not published because it records the account id).
 
-When the archive is supplied, the review is mechanical and the result is added to this folder as `MANIFEST.sha256` (archive entry names and hashes only, taken from the archive's own `MANIFEST.sha256`), after:
-1. SHA-256 of the archive equals the value above.
-2. Entry list contains `T1C-ACCEPTANCE.json`, `final-state.json`, `t1c-state.json`, `t1c-evidence/events.jsonl`, `upload-evidence/*`, the snapshot folders and per-command logs; no `.salt`, no token, no e-mail address (`tools/leak_scan.py` on the extracted copy).
-3. `T1C-ACCEPTANCE.json` lists C1 to C13 all `ok` (20 results including the per-cycle ones) and `T1C-ACCEPTANCE-FINAL.json` (outside the archive) carries C14 and the same archive hash.
-4. `events.jsonl` shows: two cycles; every runtime attempt with UTC time, elapsed ms, HTTP status, response and match flag; `cron_drift_introduced` (`*/10 * * * *`) before the second rollback; the second rollback's runtime matches v1 while the cron is still `*/10 * * * *`; `cron_restored_via_api` (`0 3 * * *`) afterwards with the active version unchanged; production read-only checks before and after at `43b343b6-dd9e-4c16-a169-25a7a839e200`.
-5. The final compare of each cycle is IDENTICAL with `--expect-active` (a `domains.json UNVERIFIED` note is the only tolerated exception and must be stated).
-No credential, salt or restricted data is ever published in this repository.
+## Claude's independent review (2027-01-01, from the supplied archive)
+1. Archive SHA-256 equals the recorded value; zip integrity test passes; 101 unique entries; all 100 hashes of the archive's own `MANIFEST.sha256` match; no unlisted entry.
+2. No `.salt`, `.env`, token pattern, `Bearer` string or e-mail address anywhere in the extracted copy.
+3. `T1C-ACCEPTANCE-FINAL.json`: 20 of 20 `ok` (C1 to C14 with the per-cycle items), archive hash identical to the one above.
+4. `events.jsonl`: no `stop` event; 7 runtime attempts, ALL matching on the first poll (HTTP 200, exact text; 84 to 537 ms): baseline v1, cycle 1 activation v2 and rollback v1, cycle 2 activation v2 and rollback v1, final v1 twice. `cron_drift_introduced` `*/10 * * * *` 06:46:27.9Z precedes the cycle 2 rollback runtime check 06:46:35.3Z; `cron_restored_via_api` `0 3 * * *` 06:46:40.3Z follows it. Production read-only checks before (06:45:40Z) and after (06:46:46Z): `43b343b6-dd9e-4c16-a169-25a7a839e200`.
+5. Every recorded command exited 0 except the two expected drift compares (exit 1).
+6. I re-ran the CURRENT `snapshot.mjs compare --assume-same-salt --expect-active` over the archived snapshots: before vs cycle 1 after, rolled back and final; cycle 2 after and final: IDENTICAL, exit 0, expected active version confirmed. Cycle 2 drift: exit 1, only `schedules.json` differs, active version as expected. Cycle 2 rolled back (drift still present): exit 1, only `schedules.json` differs, active version equals the original `4ce0188e-034a-400b-aaa3-b1270db8270a`.
+7. `upload-evidence-cycle2.json`: `activeVersionAtUpload` is the original version and `previousVersionId` is cycle 1's version `6827d82e-…`, which is exactly the second-upload-after-rollback path that needed the tool correction.
+## What this does NOT show
+A propagation delay: every attempt matched at once, so the slow second rollback seen in T1 was not reproduced; the bounded-polling code path for a stalled runtime is covered only by the local mock tests. Observability, limits and Access are not reported by the API; those checks are owner-confirmed.

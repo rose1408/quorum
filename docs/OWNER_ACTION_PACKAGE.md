@@ -1,12 +1,32 @@
 # Owner action package (Windows CMD; prepared 2026-12-29; nothing executed)
-## REMAINING OWNER ACTIONS (consolidated 2027-01-01; production NO-GO; trading disabled)
-Done: T1, T1B and T1C (T1C 20/20 reported 2027-01-01; criteria 6 and 9 of the T1B record addressed, not waived), temporary resources deleted, tokens revoked. See `docs/T1_CERTIFICATION_RECORD.md` and `docs/G1_GO_NO_GO_REPORT.md`. Still needed before G1:
-1. Authorize the merge sequence: #114 first, then #117 after revalidation against the new `main` (`docs/G1_GO_NO_GO_REPORT.md`, merge sequence). ChatGPT merges.
-2. Supply `t1c-evidence.zip` (SHA-256 `552968cf97d1b409161d2d4473809c664518f85e2982f2f2ce8beb9a183e3c8d`) to Claude or ChatGPT for the review in `docs/evidence/t1c-2027-01-01/README.md`.
-3. Incident closure: compare, by names and identifiers only, the token behind the repository secret `CF_API_TOKEN` with identifier `83a6db0f1309217ad5a2e8fd540efe4e`, then decide whether to close.
-4. On the day of cutover: checkpoint 1 snapshot, D1 read budget check, Time Travel bookmark.
-5. After ChatGPT's G1 certification: your written approval of the exact cutover text in `docs/G1_GO_NO_GO_REPORT.md`. Governance schema step stays VERIFY-ONLY.
+## REMAINING OWNER ACTIONS (consolidated 2027-01-01 after the #114 merge; production NO-GO; trading disabled)
+Done: T1, T1B and T1C (T1C 20/20, archive reviewed by ChatGPT and Claude), #114 merged (`fa41ebdd15d4616511bfd2362bb833f32681d7de`), temporary resources deleted, tokens revoked. See `docs/T1_CERTIFICATION_RECORD.md` and `docs/G1_GO_NO_GO_REPORT.md`. Still needed before G1:
+1. Authorize ChatGPT to merge PR #117 (after its final CI is 6/6; no rebase needed).
+2. Incident closure: compare, by names and identifiers only, the token behind the repository secret `CF_API_TOKEN` with identifier `83a6db0f1309217ad5a2e8fd540efe4e`, then decide whether to close it.
+3. ChatGPT's G1 certification statement.
+4. On the day of cutover, the block "Day-of commands" below (snapshot, D1 budget, Time Travel bookmark, protected counts), sent to ChatGPT.
+5. After ChatGPT certifies: your written approval of the exact cutover text in `docs/G1_GO_NO_GO_REPORT.md`. Governance schema step stays VERIFY-ONLY.
 Later gates unchanged: G3 credentials, billing and trial authorization; G4 and G5 acceptance; G6 proprietary source removal.
+
+### Day-of commands (read-only; run in this order; one short-lived token, revoke it after checkpoint 3)
+```
+cd C:\quorum-cutover
+set CF_API_TOKEN=
+set /p CF_API_TOKEN=Paste token then Enter: 
+set ACCT=<your account id>
+set CLOUDFLARE_API_TOKEN=%CF_API_TOKEN%
+set CLOUDFLARE_ACCOUNT_ID=%ACCT%
+rem 1. production snapshot (Worker quorum-ai; changes nothing); compare with the earlier folder if one exists
+node snapshot.mjs take %ACCT% quorum-ai before2 before
+node snapshot.mjs compare before before2
+rem 2. D1 read budget: daily rows read (CRITICAL = 3,800,000 or more for the current UTC day; NORMAL below 2,800,000)
+npx wrangler@4.177.0 d1 execute quorum-ai-research-db --remote --command "SELECT day, SUM(rows_read) AS rows_read, SUM(rows_written) AS rows_written FROM quorum_read_budget GROUP BY day ORDER BY day DESC LIMIT 4"
+rem 3. protected counts and governance objects (expect 3, 274 or higher, 326 or higher, 568 or higher, 23 or higher, 0; 14 objects; three governance tables empty unless the runner legitimately wrote)
+npx wrangler@4.177.0 d1 execute quorum-ai-research-db --remote --command "SELECT (SELECT COUNT(*) FROM rl_holdouts) holdouts,(SELECT COUNT(*) FROM rl_rejections) rejections,(SELECT COUNT(*) FROM rl_experiments) experiments,(SELECT COUNT(*) FROM rl_states) states,(SELECT COUNT(*) FROM rl_datasets) datasets,(SELECT COUNT(*) FROM lab_calendar_evidence) calendar,(SELECT COUNT(*) FROM sqlite_master WHERE tbl_name IN ('rl_identity','rl_reservations','rl_exp_claims')) gov_objects,(SELECT COUNT(*) FROM rl_identity) identity_rows"
+rem 4. Time Travel bookmark (read-only; record the bookmark and the time in Manila and UTC)
+npx wrangler@4.177.0 d1 time-travel info quorum-ai-research-db
+```
+Expected: step 1 `IDENTICAL` with the active version `43b343b6-dd9e-4c16-a169-25a7a839e200` at 100%; step 2 no recent day at or above 3,800,000 and today not CRITICAL (also glance at the D1 metrics page for the same day); step 3 as written; step 4 prints a bookmark. Also in the dashboard: the Access application and policy. Send all outputs to ChatGPT. Stop and do not continue to checkpoint 3 if: the active version differs, the compare differs, the budget is CRITICAL, or any protected count is lower. If `wrangler` asks to log in, it is reading `CLOUDFLARE_API_TOKEN`: check the two `set` lines. Step 4's restore command is NOT run; restoring needs separate written approval.
 
 Status 2026-12-29 15:51 Manila: PR #115 (approved governance SQL, `a79dc97`) and PR #116 (CI time limit, `82e7402`) are merged; production Worker unchanged at `43b343b6-dd9e-4c16-a169-25a7a839e200`; production NO-GO; trading disabled.
 This is the single consolidated list of owner actions for the final cutover. Order: checkpoint 1 (read-only snapshot, redo on the day), T1B (isolated), then G1 execution only after ChatGPT certifies and you approve in writing.

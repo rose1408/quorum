@@ -8,12 +8,12 @@ Production Worker `quorum-ai`: rollback baseline version `43b343b6-dd9e-4c16-a16
 | Prerequisite | State | Who |
 |---|---|---|
 | PR #115 (migration SQL) merged with green CI | DONE: `a79dc97eb41e90f8bc2484e1ccce5a7e6f44e6b4` | ChatGPT |
-| PR #114 (docs) merged with green CI | OPEN, head `1df80a610045524789af1afccfe4fd2d563c1e37`, 6/6 green, clean | needs owner merge authorization |
-| Isolated deployment-method test passed and returned | T1 + T1B + T1C done; record prepared (`docs/T1_CERTIFICATION_RECORD.md`); T1C archive not yet reviewed by Claude | ChatGPT to certify |
+| PR #114 (docs) merged with green CI | DONE: merge commit `fa41ebdd15d4616511bfd2362bb833f32681d7de` (parents `a79dc97e…` and `1df80a61…`, verified by Claude and ChatGPT); main's tree equals #114's head tree | ChatGPT, owner-authorized |
+| Isolated deployment-method test passed and returned | T1 + T1B + T1C done; T1C archive independently reviewed by ChatGPT and Claude (20/20, 101 files, hashes match); record `docs/T1_CERTIFICATION_RECORD.md` | ChatGPT to certify |
 | ChatGPT certification | NOT YET | ChatGPT |
 | Production before-snapshot, independently compared | NOT YET (repeat on the day: checkpoint 1) | owner, ChatGPT |
-| D1 read budget not CRITICAL | check on the day, dashboard | owner |
-| Time Travel bookmark recorded | NOT YET: `npx wrangler@4.177.0 d1 time-travel info quorum-ai-research-db` needs the owner's Wrangler (Claude has no Wrangler); window 7 days on Free, 30 on Paid | owner |
+| D1 read budget not CRITICAL | Claude's read-only reading 2027-01-01 (below); repeat on the day with the owner command | owner |
+| Time Travel bookmark recorded | NOT YET (commands in `OWNER_ACTION_PACKAGE.md` day-of block): `npx wrangler@4.177.0 d1 time-travel info quorum-ai-research-db` needs the owner's Wrangler (Claude has no Wrangler); window 7 days on Free, 30 on Paid | owner |
 | Owner approval of the exact cutover | NOT YET (request below) | owner |
 Also open and independent of G1 mechanics: governance incident closure (see section 5).
 
@@ -32,11 +32,11 @@ Production already holds the 11 governance objects, identical to the merged SQL 
 - Database: Time Travel only on separate written owner approval (1c). The additive governance objects need no schema action on rollback.
 - Emergency triggers and the ten-minute procedure: `FINAL_CUTOVER_PACKAGE.md` section 1.
 
-## Merge sequence (nothing merged; needs explicit owner authorization per step)
-1. Merge #114 (head `1df80a61…`). Preferred method: a merge commit, so its commits stay in #117's history. Any method works if step 2 is followed.
-2. Revalidate #117 against the new `main`: `git fetch`; `git rebase --onto origin/main 1df80a610045524789af1afccfe4fd2d563c1e37 docs/t1b-certification` (carries only #117's own commits; safe for squash, merge-commit or rebase merges of #114); push (force-with-lease, #117's own branch only); confirm the diff is only the T1B/T1C/G1 files and `tools/runner_init_delta.py`, no `quorum/`, workflow, cloud-runtime or final-1 change; wait for 6/6 CI on the new head (the Python jobs take about 20 to 70 minutes); run `tools/leak_scan.py`.
-3. Merge #117 only with a second explicit authorization. Neither merge touches the Worker: the repository `main` is not deployed automatically (no deploy workflow), production changes only through checkpoint 3.
-Branch rewrite note: the force push in step 2 rewrites only the #117 feature branch, never `main` or history of merged work.
+## Read budget (Claude, read-only, `quorum_read_budget`; the worker's own thresholds: daily 4,000,000; CONSTRAINED from 70% = 2,800,000; CRITICAL from 95% = 3,800,000)
+Rows read per day: 12-26 1,732,269; 12-27 1,875,824; 12-28 3,539,430 (CONSTRAINED level, below CRITICAL); 12-29 2,226,906; 12-30 2,154,731; 12-31 2,178,432; 2027-01-01 1,307,057 (partial day). No day reached CRITICAL since 12-26; the last three full days are NORMAL. These are Quorum's own tracked reads, not Cloudflare's billing analytics; the owner compares with the D1 metrics page on the day.
+
+## PR relationship after the #114 merge (verified 2027-01-01)
+`main` = `fa41ebdd15d4616511bfd2362bb833f32681d7de`. PR #117 (head `f6ff227bda2b574a17ed9bedaf67021c3686e00a`, base `main`) has merge-base `1df80a61…` (an ancestor of `main`), is 7 commits ahead of `main` and 1 merge commit behind. Because #114 was merged with a merge commit, NO rebase and NO force push is needed: #117 merges cleanly as it is. Its diff is only its own files (T1B and T1C records and evidence, owner tools, tests, `tools/runner_init_delta.py`, the certification, G1 and owner-package documents); nothing under `quorum/`, no workflow, no cloud runtime, no final-1 change. Merge #117 only with ChatGPT and the owner's authorization, after 6/6 CI on its final head.
 
 ## Exact production deployment approval request (to be sent ONLY after every row above is DONE; values in brackets are filled on the day)
 "I approve, in writing, cutover of production Worker `quorum-ai` (account [id]) from version `43b343b6-dd9e-4c16-a169-25a7a839e200` to the version uploaded from bundle `worker.single.mjs` SHA-256 `96996b3955c3eb4449643cd125ad46657953e397f81c5689189b42dc4482e987`, by API version upload with strict inheritance of all 11 existing bindings and a separate activation, using `deploy-inherit.mjs` SHA-256 `cb98f186…`. The governance schema step is verify-only. Preconditions confirmed: before-snapshot `before2` IDENTICAL to `before` and independently compared by ChatGPT; D1 read budget [not CRITICAL]; Time Travel bookmark [recorded]; rollback target as above. Time window: [Manila / UTC]. Abort conditions: any script refusal, strict error, compare difference, hash mismatch. Trading stays disabled; the private runner is NOT activated."

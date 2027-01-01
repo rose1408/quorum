@@ -1,0 +1,66 @@
+{"utc":"2027-01-01T06:45:40.324Z","type":"production_read_only_before","readable":true,"active":"43b343b6-dd9e-4c16-a169-25a7a839e200","unchanged":true}
+{"utc":"2027-01-01T06:45:40.350Z","type":"phase_start","name":"preflight"}
+{"utc":"2027-01-01T06:45:41.167Z","type":"acceptance","id":"C1-names-and-protection","ok":true,"detail":"Worker and database names are free; all 5/5 protected databases present; production quorum-ai active 43b343b6-dd9e-4c16-a169-25a7a839e200 equals the approved baseline"}
+{"utc":"2027-01-01T06:45:41.173Z","type":"phase_done","name":"preflight"}
+{"utc":"2027-01-01T06:45:41.723Z","type":"phase_start","name":"create"}
+{"utc":"2027-01-01T06:45:42.279Z","type":"database_created","name":"quorum-t1c-test-db","uuid":"fb3468aa-3626-4ec2-8bef-f59b65fc01c4"}
+{"utc":"2027-01-01T06:45:43.807Z","type":"worker_created","name":"quorum-t1c-test"}
+{"utc":"2027-01-01T06:45:45.212Z","type":"phase_done","name":"create"}
+{"utc":"2027-01-01T06:45:45.213Z","type":"phase_start","name":"baseline"}
+{"utc":"2027-01-01T06:45:45.751Z","type":"runtime_attempt","label":"baseline-v1","attempt":1,"elapsed_ms":537,"status":200,"response":"v1 | secret present | plain=hello | d1 bound | record=t1c-original","match":true}
+{"utc":"2027-01-01T06:45:46.465Z","type":"acceptance","id":"C2-baseline-v1","ok":true,"detail":"bindings d1,plain_text,secret_text; cron 0 3 * * *; runtime v1 | secret present | plain=hello | d1 bound | record=t1c-original; test record intact"}
+{"utc":"2027-01-01T06:45:49.073Z","type":"command","name":"01-snapshot-before","script":"snapshot.mjs","exit":0,"elapsed_ms":2606}
+{"utc":"2027-01-01T06:45:49.085Z","type":"phase_done","name":"baseline"}
+{"utc":"2027-01-01T06:45:49.086Z","type":"phase_start","name":"cycle1"}
+{"utc":"2027-01-01T06:45:52.894Z","type":"command","name":"cycle1-02-apply","script":"deploy-inherit.mjs","exit":0,"elapsed_ms":2029}
+{"utc":"2027-01-01T06:45:53.510Z","type":"acceptance","id":"C3-cycle1-upload-not-live","ok":true,"detail":"uploaded version 6827d82e-cbed-4dfb-802f-a91d0ea6c548 (number 2); active is still 4ce0188e-034a-400b-aaa3-b1270db8270a"}
+{"utc":"2027-01-01T06:45:57.388Z","type":"command","name":"cycle1-03-deploy","script":"deploy-inherit.mjs","exit":0,"elapsed_ms":3061}
+{"utc":"2027-01-01T06:45:57.838Z","type":"runtime_attempt","label":"cycle1-activation-v2","attempt":1,"elapsed_ms":165,"status":200,"response":"v2 | secret present | plain=hello | d1 bound | record=t1c-original","match":true}
+{"utc":"2027-01-01T06:45:57.842Z","type":"acceptance","id":"C4-cycle1-activation","ok":true,"detail":"active 6827d82e-cbed-4dfb-802f-a91d0ea6c548 at 100%; runtime HTTP 200 exact v2 response after 1 attempt(s); deployment verification 3062 ms"}
+{"utc":"2027-01-01T06:46:01.113Z","type":"command","name":"cycle1-04-snapshot-after","script":"snapshot.mjs","exit":0,"elapsed_ms":2262}
+{"utc":"2027-01-01T06:46:01.262Z","type":"command","name":"cycle1-05-compare-after","script":"snapshot.mjs","exit":0,"elapsed_ms":141}
+{"utc":"2027-01-01T06:46:01.264Z","type":"acceptance","id":"C5-cycle1-compare-after","ok":true,"detail":"compare before/after: IDENTICAL"}
+{"utc":"2027-01-01T06:46:06.048Z","type":"command","name":"cycle1-08-rollback","script":"deploy-inherit.mjs","exit":0,"elapsed_ms":3086}
+{"utc":"2027-01-01T06:46:06.472Z","type":"runtime_attempt","label":"cycle1-rollback-v1","attempt":1,"elapsed_ms":123,"status":200,"response":"v1 | secret present | plain=hello | d1 bound | record=t1c-original","match":true}
+{"utc":"2027-01-01T06:46:06.474Z","type":"acceptance","id":"C7-cycle1-rollback","ok":true,"detail":"active 4ce0188e-034a-400b-aaa3-b1270db8270a at 100%; runtime HTTP 200 exact v1 response after 1 attempt(s); rollback verification 3087 ms"}
+{"utc":"2027-01-01T06:46:10.276Z","type":"command","name":"cycle1-09-snapshot-rolledback","script":"snapshot.mjs","exit":0,"elapsed_ms":2615}
+{"utc":"2027-01-01T06:46:10.408Z","type":"command","name":"cycle1-10-compare-rolledback","script":"snapshot.mjs","exit":0,"elapsed_ms":124}
+{"utc":"2027-01-01T06:46:10.409Z","type":"acceptance","id":"C8-cycle1-compare-rolledback","ok":true,"detail":"compare before/rolled-back: IDENTICAL"}
+{"utc":"2027-01-01T06:46:13.782Z","type":"command","name":"cycle1-11-snapshot-final","script":"snapshot.mjs","exit":0,"elapsed_ms":2546}
+{"utc":"2027-01-01T06:46:13.914Z","type":"command","name":"cycle1-12-compare-final","script":"snapshot.mjs","exit":0,"elapsed_ms":124}
+{"utc":"2027-01-01T06:46:13.915Z","type":"acceptance","id":"C10-cycle1-final-compare","ok":true,"detail":"final compare: IDENTICAL"}
+{"utc":"2027-01-01T06:46:13.920Z","type":"phase_done","name":"cycle1"}
+{"utc":"2027-01-01T06:46:13.921Z","type":"phase_start","name":"cycle2"}
+{"utc":"2027-01-01T06:46:18.117Z","type":"command","name":"cycle2-02-apply","script":"deploy-inherit.mjs","exit":0,"elapsed_ms":2301}
+{"utc":"2027-01-01T06:46:18.826Z","type":"acceptance","id":"C3-cycle2-upload-not-live","ok":true,"detail":"uploaded version f0b1d4b5-9f8b-4ca2-89f1-db9246d3ab82 (number 3); active is still 4ce0188e-034a-400b-aaa3-b1270db8270a"}
+{"utc":"2027-01-01T06:46:22.299Z","type":"command","name":"cycle2-03-deploy","script":"deploy-inherit.mjs","exit":0,"elapsed_ms":2495}
+{"utc":"2027-01-01T06:46:22.864Z","type":"runtime_attempt","label":"cycle2-activation-v2","attempt":1,"elapsed_ms":149,"status":200,"response":"v2 | secret present | plain=hello | d1 bound | record=t1c-original","match":true}
+{"utc":"2027-01-01T06:46:22.865Z","type":"acceptance","id":"C4-cycle2-activation","ok":true,"detail":"active f0b1d4b5-9f8b-4ca2-89f1-db9246d3ab82 at 100%; runtime HTTP 200 exact v2 response after 1 attempt(s); deployment verification 2496 ms"}
+{"utc":"2027-01-01T06:46:26.307Z","type":"command","name":"cycle2-04-snapshot-after","script":"snapshot.mjs","exit":0,"elapsed_ms":2579}
+{"utc":"2027-01-01T06:46:26.435Z","type":"command","name":"cycle2-05-compare-after","script":"snapshot.mjs","exit":0,"elapsed_ms":121}
+{"utc":"2027-01-01T06:46:26.437Z","type":"acceptance","id":"C5-cycle2-compare-after","ok":true,"detail":"compare before/after: IDENTICAL"}
+{"utc":"2027-01-01T06:46:27.937Z","type":"cron_drift_introduced","cron":"*/10 * * * *"}
+{"utc":"2027-01-01T06:46:31.201Z","type":"command","name":"cycle2-06-snapshot-drift","script":"snapshot.mjs","exit":0,"elapsed_ms":2392}
+{"utc":"2027-01-01T06:46:31.345Z","type":"command","name":"cycle2-07-compare-drift","script":"snapshot.mjs","exit":1,"elapsed_ms":137}
+{"utc":"2027-01-01T06:46:31.347Z","type":"acceptance","id":"C6-cycle2-drift-detected","ok":true,"detail":"drift active f0b1d4b5-9f8b-4ca2-89f1-db9246d3ab82; compare exit 1; differing files schedules.json"}
+{"utc":"2027-01-01T06:46:34.814Z","type":"command","name":"cycle2-08-rollback","script":"deploy-inherit.mjs","exit":0,"elapsed_ms":2560}
+{"utc":"2027-01-01T06:46:35.324Z","type":"runtime_attempt","label":"cycle2-rollback-v1","attempt":1,"elapsed_ms":125,"status":200,"response":"v1 | secret present | plain=hello | d1 bound | record=t1c-original","match":true}
+{"utc":"2027-01-01T06:46:35.326Z","type":"acceptance","id":"C7-cycle2-rollback","ok":true,"detail":"active 4ce0188e-034a-400b-aaa3-b1270db8270a at 100%; runtime HTTP 200 exact v1 response after 1 attempt(s); rollback verification 2561 ms"}
+{"utc":"2027-01-01T06:46:38.409Z","type":"command","name":"cycle2-09-snapshot-rolledback","script":"snapshot.mjs","exit":0,"elapsed_ms":2343}
+{"utc":"2027-01-01T06:46:38.537Z","type":"command","name":"cycle2-10-compare-rolledback","script":"snapshot.mjs","exit":1,"elapsed_ms":120}
+{"utc":"2027-01-01T06:46:38.834Z","type":"acceptance","id":"C8-cycle2-rollback-with-drift","ok":true,"detail":"rolled back with the drift present: runtime restored to v1 while cron is still */10 * * * *; only schedules.json differs; active 4ce0188e-034a-400b-aaa3-b1270db8270a"}
+{"utc":"2027-01-01T06:46:40.275Z","type":"cron_restored_via_api","cron":"0 3 * * *"}
+{"utc":"2027-01-01T06:46:40.548Z","type":"acceptance","id":"C9-cron-restored-independently","ok":true,"detail":"cron restored with PUT /schedules; the active version stayed 4ce0188e-034a-400b-aaa3-b1270db8270a"}
+{"utc":"2027-01-01T06:46:44.328Z","type":"command","name":"cycle2-11-snapshot-final","script":"snapshot.mjs","exit":0,"elapsed_ms":2944}
+{"utc":"2027-01-01T06:46:44.465Z","type":"command","name":"cycle2-12-compare-final","script":"snapshot.mjs","exit":0,"elapsed_ms":129}
+{"utc":"2027-01-01T06:46:44.468Z","type":"acceptance","id":"C10-cycle2-final-compare","ok":true,"detail":"final compare: IDENTICAL"}
+{"utc":"2027-01-01T06:46:44.472Z","type":"phase_done","name":"cycle2"}
+{"utc":"2027-01-01T06:46:44.473Z","type":"phase_start","name":"final"}
+{"utc":"2027-01-01T06:46:44.571Z","type":"runtime_attempt","label":"final-v1","attempt":1,"elapsed_ms":98,"status":200,"response":"v1 | secret present | plain=hello | d1 bound | record=t1c-original","match":true}
+{"utc":"2027-01-01T06:46:44.655Z","type":"runtime_attempt","label":"final-v1-second","attempt":1,"elapsed_ms":84,"status":200,"response":"v1 | secret present | plain=hello | d1 bound | record=t1c-original","match":true}
+{"utc":"2027-01-01T06:46:45.877Z","type":"acceptance","id":"C11-final-state","ok":true,"detail":"runtime v1 confirmed twice (HTTP 200, exact); test record intact; cron 0 3 * * *; active 4ce0188e-034a-400b-aaa3-b1270db8270a"}
+{"utc":"2027-01-01T06:46:45.879Z","type":"acceptance","id":"C12-propagation-recorded","ok":true,"detail":"7 runtime attempts recorded (persisted across restarts) with elapsed times in events.jsonl; per-cycle summary in t1c-state.json"}
+{"utc":"2027-01-01T06:46:46.145Z","type":"production_read_only_after","readable":true,"active":"43b343b6-dd9e-4c16-a169-25a7a839e200","unchanged":true}
+{"utc":"2027-01-01T06:46:46.146Z","type":"acceptance","id":"C13-production-unchanged","ok":true,"detail":"production active 43b343b6-dd9e-4c16-a169-25a7a839e200 before and after (read-only)"}
+{"utc":"2027-01-01T06:46:46.148Z","type":"phase_done","name":"final"}
+{"utc":"2027-01-01T06:46:46.149Z","type":"phase_start","name":"archive"}
