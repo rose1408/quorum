@@ -26,7 +26,8 @@ Baseline (8f7f6c1): catalogue count 1, `PRAGMA page_size` 4096 returned, `PRAGMA
 Production mechanism (3d425b5): call 1 (10 statements) false/0/0, size 49152 (unchanged); call 2 (16 statements) false/0/0, size 90112 (+40960 bytes = 10 pages); repeat pair: false/0/0, no growth. Dummy row: true/1/4, size unchanged.
 Reading (INFERRED, not shown by any SQL text): the 11 new objects need 8 to 10 pages (matches the production audit's +32768 = 8 pages and the local simulation's 8 to 10); D1's reported `size_after` can lag one call, so the growth made by the schema call (call 1) appears in the response of the next call (call 2); and D1 does not report schema creation consistently (some DDL calls report changed_db=true, the production-mechanism calls report false/0/0).
 
-## Decision needed (not taken by Claude)
+## Decision (resolved 2027-01-01: option B executed as T1C; see `docs/T1_CERTIFICATION_RECORD.md`)
+Original text, kept for the record:
 Criteria 6 and 9 are not met by the archive. Options for ChatGPT and the owner: (A) record an explicit waiver for 6 and 9, citing T1 observations and the tool's bounded polling (mock-tested; production rollback uses it and is verified afterwards), accepting they remain owner-reported; or (B) repeat on new throwaway resources (second cycle, and one rollback with cron drift present). Until the decision, formal T1B certification stays NOT DECLARED and G1 stays NO-GO.
 
 ## PR review note (2027-01-01)
