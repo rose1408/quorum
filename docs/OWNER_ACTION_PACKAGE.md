@@ -4,29 +4,17 @@ Done: T1, T1B and T1C (T1C 20/20, archive reviewed by ChatGPT and Claude), #114 
 1. Authorize ChatGPT to merge PR #117 (after its final CI is 6/6; no rebase needed).
 2. Incident closure: compare, by names and identifiers only, the token behind the repository secret `CF_API_TOKEN` with identifier `83a6db0f1309217ad5a2e8fd540efe4e`, then decide whether to close it.
 3. ChatGPT's G1 certification statement.
-4. On the day of cutover, the block "Day-of commands" below (snapshot, D1 budget, Time Travel bookmark, protected counts), sent to ChatGPT.
+4. On the day of cutover, the one-command "Day-of check" below (`preflight.mjs`: snapshot, D1 budget, Time Travel bookmark, protected counts), its evidence sent to ChatGPT.
 5. After ChatGPT certifies: your written approval of the exact cutover text in `docs/G1_GO_NO_GO_REPORT.md`. Governance schema step stays VERIFY-ONLY.
 Later gates unchanged: G3 credentials, billing and trial authorization; G4 and G5 acceptance; G6 proprietary source removal.
 
-### Day-of commands (read-only; run in this order; one short-lived token, revoke it after checkpoint 3)
+### Day-of check (one command; read-only; replaces the earlier Wrangler commands)
+Wrangler returned Cloudflare errors 6003, 6111 and 10000 on the owner's computer; `docs/PREFLIGHT.md` explains the likely causes. Use the single fail-closed script instead (no Wrangler, hidden token prompt, nothing changed, sanitized evidence):
 ```
 cd C:\quorum-cutover
-set CF_API_TOKEN=
-set /p CF_API_TOKEN=Paste token then Enter: 
-set ACCT=<your account id>
-set CLOUDFLARE_API_TOKEN=%CF_API_TOKEN%
-set CLOUDFLARE_ACCOUNT_ID=%ACCT%
-rem 1. production snapshot (Worker quorum-ai; read-only): a NEW folder named before; its hidden .salt stays on your computer, never send it
-node snapshot.mjs take %ACCT% quorum-ai before
-rem 2. D1 read budget: daily rows read (CRITICAL = 3,800,000 or more for the current UTC day; NORMAL below 2,800,000)
-npx wrangler@4.177.0 d1 execute quorum-ai-research-db --remote --command "SELECT day, SUM(rows_read) AS rows_read, SUM(rows_written) AS rows_written FROM quorum_read_budget GROUP BY day ORDER BY day DESC LIMIT 4"
-rem 3. protected counts and governance objects (expect 3, 274 or higher, 326 or higher, 568 or higher, 23 or higher, 0; 14 objects; three governance tables empty unless the runner legitimately wrote)
-npx wrangler@4.177.0 d1 execute quorum-ai-research-db --remote --command "SELECT (SELECT COUNT(*) FROM rl_holdouts) holdouts,(SELECT COUNT(*) FROM rl_rejections) rejections,(SELECT COUNT(*) FROM rl_experiments) experiments,(SELECT COUNT(*) FROM rl_states) states,(SELECT COUNT(*) FROM rl_datasets) datasets,(SELECT COUNT(*) FROM lab_calendar_evidence) calendar,(SELECT COUNT(*) FROM sqlite_master WHERE tbl_name IN ('rl_identity','rl_reservations','rl_exp_claims')) gov_objects,(SELECT COUNT(*) FROM rl_identity) identity_rows"
-rem 4. Time Travel bookmark (read-only; record the bookmark and the time in Manila and UTC)
-npx wrangler@4.177.0 d1 time-travel info quorum-ai-research-db
+node preflight.mjs <your 32-character account id> preflight-out
 ```
-Expected: step 1 prints the snapshot lines and the active version `43b343b6-dd9e-4c16-a169-25a7a839e200` at 100% (ChatGPT compares `before` with its 2026-12-29 inspection: 7 plain, 3 secret, 1 D1 binding, cron `* * * * *`; checkpoint 3 later re-takes `before2` and runs the IDENTICAL compare); step 2 no recent day at or above 3,800,000 and today not CRITICAL (also glance at the D1 metrics page for the same day); step 3 as written; step 4 prints a bookmark. Also in the dashboard: the Access application and policy. Send all outputs to ChatGPT. Stop and do not continue to checkpoint 3 if: the active version differs, the compare differs, the budget is CRITICAL, or any protected count is lower. If `wrangler` asks to log in, it is reading `CLOUDFLARE_API_TOKEN`: check the two `set` lines. Step 4's restore command is NOT run; restoring needs separate written approval.
-Wrangler notes (from Cloudflare's Wrangler documentation): `d1 execute` runs locally unless `--remote` is given, which these commands include; `--yes` is deliberately NOT used: if it asks to confirm a remote SELECT, answer `y`, and answer `n` to anything that is not one of the SELECT statements above. `time-travel info` accepts an optional `--timestamp`; without it you get the current bookmark. Wrangler also reads `CF_API_TOKEN` and `CF_ACCOUNT_ID` (deprecated names), so the `CLOUDFLARE_*` lines matter only if it asks you to log in. If Wrangler says it cannot find the database, create a NEW empty folder with a file `wrangler.jsonc` containing exactly `{"name":"quorum-readonly-d1-check","compatibility_date":"2026-11-30","d1_databases":[{"binding":"DB","database_name":"quorum-ai-research-db","database_id":"f1aabc02-5767-4b88-be14-25677092e369"}]}` (no `main`, never deployed) and run the same commands there. Token for this block: the same short-lived token as checkpoint 1 (Workers Scripts read or edit, D1 edit: Cloudflare's D1 query API needs the D1 edit permission even for SELECT).
+It checks the active version `43b343b6-dd9e-4c16-a169-25a7a839e200` at 100%, cron, 11 bindings, the five protected databases, the D1 read budget, protected counts, the 14 governance objects (verify-only), records the D1 Time Travel bookmark with the time in UTC and Manila, then takes the production snapshot. When it prints `ALL CHECKS PASSED`, move `preflight-out\before` to `C:\quorum-cutover\before` (checkpoint 3 expects that folder; keep its hidden `.salt` on your computer), send ChatGPT `preflight-out\preflight-evidence.json` and the printed SHA-256, and revoke the token. If it stops, follow `docs/PREFLIGHT.md`; do not continue to checkpoint 3.
 
 Status 2026-12-29 15:51 Manila: PR #115 (approved governance SQL, `a79dc97`) and PR #116 (CI time limit, `82e7402`) are merged; production Worker unchanged at `43b343b6-dd9e-4c16-a169-25a7a839e200`; production NO-GO; trading disabled.
 This is the single consolidated list of owner actions for the final cutover. Order: checkpoint 1 (read-only snapshot, redo on the day), T1B (isolated), then G1 execution only after ChatGPT certifies and you approve in writing.

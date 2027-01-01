@@ -23,5 +23,5 @@ It never deploys, restores, writes to D1, changes a binding, secret, schedule or
 node preflight.mjs <your 32-character account id> preflight-out
 ```
 3. Paste the token at the hidden prompt and press Enter. Nothing is shown and nothing is saved. Do not type it into `set`.
-4. Send ChatGPT `preflight-out\preflight-evidence.json` and the printed SHA-256. Do not send the token or any `.salt` file (keep `preflight-out\before\.salt` on your computer). Then revoke the token.
+4. Send ChatGPT `preflight-out\preflight-evidence.json` and the printed SHA-256. Do not send the token or any `.salt` file (keep `preflight-out\before\.salt` on your computer). Then move `preflight-out\before` to `C:\quorum-cutover\before` (checkpoint 3 expects it there) and revoke the token.
 If it stops, read the FAIL line. Fix only what it names (for a shape message, paste again; for a 10000, the token lacks the permission named above), then run it again. A check that fails on the production state (version, cron, counts, budget) means stop and tell ChatGPT; do not continue to the cutover.
