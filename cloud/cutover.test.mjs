@@ -103,3 +103,28 @@ test("configuration drift after activation: rollback is offered, typed twice, an
 test("drift after activation and the rollback declined: production stays on the new version and the run fails loudly",async()=>{await withMock(async ctx=>{await prepare(ctx);const s0=await state(ctx);
   const r=await launch(ctx,{on:{"DEPLOYED and VERIFIED":()=>{fetch(ctx.base+"/__obs");}},answers:{"ROLLBACK-NOW":"no"}});
   assert.equal(r.code,1,r.out);assert.match(r.out,/STOPPED/);const s=await state(ctx);assert.notEqual(s.active,s0.active);});});
+
+// ---- interrupted-run recovery: it can never activate an unexpected version, skip the approval, or upload twice ----
+const tool=(ctx,script,args,stdin="")=>new Promise(res=>{const p=spawn(process.execPath,[join(TOOLS,script),...args],{cwd:ctx.dir,env:{PATH:process.env.PATH,CF_API_TOKEN:TOKEN,QUORUM_TEST_API_BASE:ctx.base,DEPLOY_TEST:"1",QUORUM_POLL_MS:"10"}});let o="";p.stdout.on("data",d=>o+=d);p.stderr.on("data",d=>o+=d);p.on("close",c=>res({code:c,out:o}));p.stdin.end(stdin);});
+const manualUpload=async ctx=>{const b=join(ctx.dir,"preflight-out","before");const r1=await tool(ctx,"snapshot.mjs",["take",ACCT,NAME,join(ctx.dir,"cutover-out","before2"),b]);assert.equal(r1.code,0,r1.out);
+  const r2=await tool(ctx,"deploy-inherit.mjs",[ACCT,NAME,join(ctx.dir,"worker.single.mjs"),join(ctx.dir,"cutover-out","before2","settings.json"),"--apply"],"UPLOAD "+NAME+"\n");assert.equal(r2.code,0,r2.out);};
+test("resume with upload evidence that this launcher did not create: the approval phrase is required again, and a wrong one activates nothing",async()=>{await withMock(async ctx=>{await prepare(ctx);const s0=await state(ctx);await manualUpload(ctx);const s1=await state(ctx);assert.equal(s1.versions.length,s0.versions.length+1);
+  const r=await launch(ctx,{answers:new Proxy({},{get:(t,k)=>String(k).startsWith("APPROVED ")?"no":undefined})});
+  assert.equal(r.code,1,r.out);assert.match(r.out,/approval phrase is required again/);assert.ok(r.typed.some(t=>t.startsWith("APPROVED ")));assert.ok(!r.typed.some(t=>t.startsWith("DEPLOY ")));
+  const s2=await state(ctx);assert.equal(s2.active,s0.active);assert.equal(s2.versions.length,s1.versions.length);
+  const r2=await launch(ctx);assert.equal(r2.code,0,r2.out);assert.ok(r2.typed[0].startsWith("APPROVED "));const s3=await state(ctx);assert.equal(s3.versions.length,s1.versions.length,"a second upload was made");assert.equal(s3.active,s3.versions[s3.versions.length-1]);});});
+test("after a rollback the upload evidence is retired: a rerun refuses and offers no activation",async()=>{await withMock(async ctx=>{await prepare(ctx);const s0=await state(ctx);
+  const r=await launch(ctx,{on:{"DEPLOYED and VERIFIED":()=>{fetch(ctx.base+"/__obs");}}});assert.equal(r.code,1);assert.equal((await state(ctx)).active,s0.active);
+  const r2=await launch(ctx);assert.equal(r2.code,1,r2.out);assert.match(r2.out,/rollback was started in an earlier run/);assert.ok(!r2.typed.some(t=>t.startsWith("DEPLOY ")||t.startsWith("APPROVED ")));assert.equal((await state(ctx)).active,s0.active);});});
+test("a crash inside the upload (intent left, version staged, no evidence): a rerun refuses to upload again",async()=>{await withMock(async ctx=>{await prepare(ctx);const s0=await state(ctx);
+  // simulate: the upload reached Cloudflare but the evidence was lost
+  const r1=await tool(ctx,"deploy-inherit.mjs",[ACCT,NAME,join(ctx.dir,"worker.single.mjs"),join(ctx.dir,"preflight-out","before","settings.json"),"--apply"],"UPLOAD "+NAME+"\n");assert.equal(r1.code,0,r1.out);
+  rmSync(join(ctx.dir,"upload-evidence-"+NAME+".json"));mkdirSync(join(ctx.dir,"cutover-out"),{recursive:true});writeFileSync(join(ctx.dir,"cutover-out","upload-intent.json"),"{}");
+  const s1=await state(ctx);assert.equal(s1.versions.length,s0.versions.length+1);
+  const r=await launch(ctx);assert.equal(r.code,1,r.out);assert.match(r.out,/Do NOT upload again/);assert.ok(!r.typed.some(t=>t.startsWith("UPLOAD ")||t.startsWith("APPROVED ")));
+  const s2=await state(ctx);assert.equal(s2.versions.length,s1.versions.length);assert.equal(s2.active,s0.active);});});
+test("an intent file from a declined upload (nothing staged) does not block a fresh run",async()=>{await withMock(async ctx=>{await prepare(ctx);mkdirSync(join(ctx.dir,"cutover-out"),{recursive:true});writeFileSync(join(ctx.dir,"cutover-out","upload-intent.json"),"{}");
+  const r=await launch(ctx);assert.equal(r.code,0,r.out);assert.ok(!existsSync(join(ctx.dir,"cutover-out","upload-intent.json")));});});
+test("the evidence is written after every stage, so a crash mid-run leaves the record recovery depends on",async()=>{await withMock(async ctx=>{await prepare(ctx);
+  const r=await launch(ctx,{answers:new Proxy({},{get:(t,k)=>String(k).startsWith("DEPLOY ")?"no":undefined})});assert.equal(r.code,1);
+  const e=evid(ctx);assert.ok(e.stages.some(x=>x.name==="owner approval phrase typed"&&x.ok)&&e.stages.some(x=>x.name==="version uploaded, NOT live"&&x.ok));});});

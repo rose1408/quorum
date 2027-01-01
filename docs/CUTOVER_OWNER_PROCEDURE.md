@@ -6,16 +6,13 @@ This replaces every earlier list of CMD steps. Nothing here changes production u
 - PR #119 (preflight) and the launcher PR are merged into `main` by ChatGPT with your authorization.
 - ChatGPT has the certification and will review the preflight evidence before you approve.
 
-## Step 1. Prepare the folder once (about 5 minutes)
-1. Make the folder `C:\quorum-cutover`.
-2. From the unzipped `final-1` folder copy `worker.single.mjs` and `MANIFEST.json` into it.
-3. From `docs\owner-tools` of the repository (branch `main`) copy `snapshot.mjs`, `deploy-inherit.mjs`, `preflight.mjs` and `cutover.mjs` into it.
-4. In CMD, in that folder, check the two files the launcher cannot check for itself (the launcher checks the other five on every run):
+## Step 1. Prepare the folder once (about 3 minutes)
+Use the execution package `quorum-cutover-package.zip` (ChatGPT states its SHA-256; compare it first: `certutil -hashfile quorum-cutover-package.zip SHA256`). Unzip it so that the files sit directly in `C:\quorum-cutover`. It contains exactly these files, listed with their SHA-256 in `SHA256SUMS.txt`: `worker.single.mjs` and `MANIFEST.json` (the verified final-1 release), `snapshot.mjs`, `deploy-inherit.mjs`, `preflight.mjs`, `cutover.mjs`, this procedure and `APPROVAL-TEXT.txt`. (If you prefer to copy the four tools from `docs\owner-tools` of `main`, the hashes must equal the ones in `SHA256SUMS.txt`.)
+The launcher checks the bundle, the manifest, `deploy-inherit.mjs`, `snapshot.mjs` and `preflight.mjs` against pinned values on every run and refuses to start if any differ. The one file it cannot check for itself is `cutover.mjs`:
 ```
 certutil -hashfile cutover.mjs SHA256
-certutil -hashfile preflight.mjs SHA256
 ```
-   `cutover.mjs` must be `5045356b94318cadfe1e58bc4004666f64cbb0e33dd578825988c5f5e9f4cf27` and `preflight.mjs` must be `35741c9bb772d66e0430d177c73de2c50de96ce1ba4a6b8b6cfea71132f1ff00` (if ChatGPT's merged versions differ, use the hashes ChatGPT states). The launcher itself refuses to run if the bundle, the manifest, `deploy-inherit.mjs`, `snapshot.mjs` or `preflight.mjs` are not the verified ones.
+It must print `acfdf5948839786ef6ee62f47b9d9214746a444a0b9f601efea8535ec078f11a` (or the hash ChatGPT states for the merged file).
 
 ## Step 2. Create ONE token (about 3 minutes)
 Cloudflare dashboard, My Profile, API Tokens, Create Custom Token: permissions **Account, Workers Scripts, Edit** and **Account, D1, Edit**; Account Resources: this account only; an end date no later than tomorrow. Nothing else. Copy it straight into a password manager or keep the page open. You will paste it at hidden prompts (nothing shows on the screen) in steps 3 and 5 and again for G2 if needed. Never type it after `set`, never put it in chat. Why one token: the preflight reads, the cutover uploads and activates, and both need only these two permissions; Wrangler is no longer used, which avoids the earlier 6003, 6111 and 10000 errors (`docs/PREFLIGHT.md`).
@@ -45,7 +42,7 @@ The launcher then, in this order and stopping at the first problem:
 6. **upload, not live**: the deploy tool asks you to type `UPLOAD quorum-ai`; it uploads with strict inheritance of all 11 bindings and writes its upload evidence;
 7. **activation, a separate stage**: the deploy tool re-checks the uploaded version against that evidence and asks you to type `DEPLOY quorum-ai <8 characters it shows>`; it makes that version live at 100% and verifies it;
 8. takes `cutover-out\after` and compares it with `before2` using the expected new version: it must print IDENTICAL.
-If step 8 differs, the launcher offers a rollback to `43b343b6-…`: type `ROLLBACK-NOW`, and then the deploy tool's own `ROLLBACK quorum-ai 43b343b6`. A rollback changes only which version serves traffic; it does not restore cron or other edits (`docs/FINAL_CUTOVER_PACKAGE.md` sections 1a to 1c). If the run is interrupted, run the same command again: it resumes from the existing upload evidence and never uploads twice.
+If step 8 differs, the launcher offers a rollback to `43b343b6-…`: type `ROLLBACK-NOW`, and then the deploy tool's own `ROLLBACK quorum-ai 43b343b6`. A rollback changes only which version serves traffic; it does not restore cron or other edits (`docs/FINAL_CUTOVER_PACKAGE.md` sections 1a to 1c). If the run is interrupted, run the same command again. Recovery rules (tested): it never uploads twice (an upload attempt leaves `cutover-out\upload-intent.json`; if that file is found after a crash and a not-live version exists, it stops and tells you to check the dashboard version list); it activates only the version recorded in the upload evidence, and only after the deploy tool re-checks it and you type its `DEPLOY` confirmation; the `APPROVED` phrase is skipped on a resume only if this launcher itself recorded both your approval and that upload, otherwise you must type it again; after any rollback the upload evidence is retired and the launcher refuses to resume, so nothing is re-activated by accident. The evidence file is written after every stage.
 Send ChatGPT `cutover-out\cutover-evidence.json` with its SHA-256, and zip `cutover-out` without any `.salt` file.
 
 ## Step 6. G2 acceptance

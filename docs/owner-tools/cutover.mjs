@@ -4,7 +4,7 @@
 // usage (Windows CMD, in C:\quorum-cutover):  node cutover.mjs <accountId>
 // Files that must sit next to it: worker.single.mjs, MANIFEST.json, deploy-inherit.mjs, snapshot.mjs, preflight.mjs (each is hash-checked before anything runs).
 // The API token (one token for the whole run: Workers Scripts Edit + D1 Edit) is read once at a hidden prompt and handed to the child tools through their environment only.
-import {mkdirSync,writeFileSync,readFileSync,existsSync} from "node:fs";import {join,dirname} from "node:path";import {fileURLToPath} from "node:url";import {createHash} from "node:crypto";import {spawnSync} from "node:child_process";import {createInterface} from "node:readline/promises";
+import {mkdirSync,writeFileSync,readFileSync,existsSync,unlinkSync} from "node:fs";import {join,dirname} from "node:path";import {fileURLToPath} from "node:url";import {createHash} from "node:crypto";import {spawnSync} from "node:child_process";import {createInterface} from "node:readline/promises";
 const HERE=dirname(fileURLToPath(import.meta.url));
 const TB=process.env.QUORUM_TEST_API_BASE,TEST=process.env.DEPLOY_TEST==="1";
 if(TB&&!/^http:\/\/127\.0\.0\.1:\d+$/.test(TB)){console.error("QUORUM_TEST_API_BASE may only be http://127.0.0.1:<port>");process.exit(2);}
@@ -20,9 +20,13 @@ let TOKEN="";const redact=s=>{let t=String(s);if(TOKEN)t=t.split(TOKEN).join("[t
 const sha=f=>createHash("sha256").update(readFileSync(f)).digest("hex");
 const ev={tool:"cutover.mjs",worker:WORKER,startedUtc:new Date().toISOString(),stages:[]};
 let PREV=null;try{PREV=JSON.parse(readFileSync(join(OUT,"cutover-evidence.json"),"utf8"));}catch{}   // a resumed run keeps the earlier run's evidence
+const persist=()=>{try{mkdirSync(OUT,{recursive:true});writeFileSync(join(OUT,"cutover-evidence.json"),JSON.stringify(PREV?{...ev,previousRun:PREV}:ev,null,2));}catch{}};   // written after every stage, so a crash still leaves the record that recovery relies on
+const chain=o=>o?[o,...chain(o.previousRun)]:[];
+const recorded=(name,has)=>chain(PREV?{...ev,previousRun:PREV}:ev).some(r=>(r.stages||[]).some(x=>x.name===name&&x.ok&&(!has||String(x.detail).includes(has))));
+const anyStage=name=>chain(PREV?{...ev,previousRun:PREV}:ev).some(r=>(r.stages||[]).some(x=>x.name===name));
 const manila=d=>new Date(d.getTime()+8*3600e3).toISOString().replace("Z","+08:00");
 const say=m=>console.log(m);
-function stage(name,ok,detail){ev.stages.push({name,ok,atUtc:new Date().toISOString(),detail:redact(detail||"")});say((ok?"PASS ":"FAIL ")+name+(detail?"  "+redact(detail):""));return ok;}
+function stage(name,ok,detail){ev.stages.push({name,ok,atUtc:new Date().toISOString(),detail:redact(detail||"")});persist();say((ok?"PASS ":"FAIL ")+name+(detail?"  "+redact(detail):""));return ok;}
 function finish(code,why){ev.finishedUtc=new Date().toISOString();if(PREV)ev.previousRun=PREV;ev.result=code===0?"CUTOVER STEPS COMPLETED":"STOPPED: "+redact(why||"");ev.exitCode=code;
   try{mkdirSync(OUT,{recursive:true});const t=JSON.stringify(ev,null,2);writeFileSync(join(OUT,"cutover-evidence.json"),t);say("\nEvidence: "+join(OUT,"cutover-evidence.json")+"\nSHA-256 : "+createHash("sha256").update(t).digest("hex"));}catch(e){say("(evidence not written: "+redact(e.message)+")");}
   say("\n"+ev.result);process.exit(code);}
@@ -61,6 +65,8 @@ const cmp=(a,b,active)=>node("snapshot.mjs",["compare",a,b,"--expect-active",act
   // 3. where are we? (derived from files, so an interrupted run resumes without uploading twice)
   const haveEvid=existsSync(join(process.cwd(),EVID));let up=haveEvid?JSON.parse(readFileSync(join(process.cwd(),EVID),"utf8")):null;
   if(up&&up.bundleSha256!==got.bundle)return finish(1,EVID+" belongs to a different bundle; move it away and start again");
+  if(up&&up.name!==WORKER)return finish(1,EVID+" is for a different Worker; move it away and start again");
+  if(up&&anyStage("rollback to baseline"))return finish(1,"a rollback was started in an earlier run, so this upload evidence is retired: move "+EVID+" and the cutover-out folder away and tell ChatGPT before any new attempt");
   const before=join(PF,"before"),before2=join(OUT,"before2"),after=join(OUT,"after");
   if(TEST){try{BASELINE=JSON.parse(readFileSync(join(before,"active_meta.json"),"utf8")).active_version_id;}catch{}}
   if(!up){
@@ -75,6 +81,11 @@ const cmp=(a,b,active)=>node("snapshot.mjs",["compare",a,b,"--expect-active",act
       say("Running the preflight (read-only) ...");const r=node("preflight.mjs",[ACCT,"preflight-out","--token-env"]);
       if(r.code!==0)return finish(1,"preflight did not pass (see docs/PREFLIGHT.md)");stage("preflight passed",true,"");ev.preflightEvidenceSha256=sha(pe);}
     // 3b. a fresh second snapshot with the SAME hidden salt, compared with the first: nothing may have changed since the preflight
+    const intent=join(OUT,"upload-intent.json");   // written just before an upload is attempted; a crash inside the upload leaves it behind
+    if(existsSync(intent)){const ck=node("deploy-inherit.mjs",[ACCT,WORKER,BUNDLE,join(before,"settings.json")]);
+      if(/latest uploaded version is not the active one/.test(ck.out))return finish(1,"an earlier attempt may already have uploaded a version that is not live (upload-intent.json). Do NOT upload again: look at the version list in the dashboard and tell ChatGPT");
+      if(ck.code!==0)return finish(1,"could not confirm the state after an earlier upload attempt; tell ChatGPT");
+      try{unlinkSync(intent);}catch{}}
     if(existsSync(before2))return finish(1,"cutover-out\\before2 already exists without an upload: rename the cutover-out folder and start again");
     let r=snap(before2,before);if(r.code!==0)return finish(1,"snapshot before2 failed");
     r=cmp(before,before2,BASELINE);if(r.code!==0)return finish(1,"before and before2 differ or the active version is not the baseline: stop and tell ChatGPT");
@@ -87,11 +98,22 @@ const cmp=(a,b,active)=>node("snapshot.mjs",["compare",a,b,"--expect-active",act
     if(!(await confirm("APPROVED "+WORKER+" "+got.bundle.slice(0,8))))return finish(1,"approval phrase not typed; nothing was changed");
     stage("owner approval phrase typed",true,"");
     // 3e. upload: stays separate from activation; deploy-inherit asks its own UPLOAD confirmation
+    writeFileSync(intent,JSON.stringify({atUtc:new Date().toISOString(),bundleSha256:got.bundle,note:"an upload was about to be attempted; if this file is still here after a crash, do not upload again before checking the version list"}));
     r=node("deploy-inherit.mjs",[ACCT,WORKER,BUNDLE,join(before2,"settings.json"),"--apply"],{inherit:true});
-    if(r.code!==0||!existsSync(join(process.cwd(),EVID)))return finish(1,"upload did not complete; production traffic was not changed by this step");
+    if(r.code!==0||!existsSync(join(process.cwd(),EVID))){
+      const ck=node("deploy-inherit.mjs",[ACCT,WORKER,BUNDLE,join(before2,"settings.json")]);
+      if(/latest uploaded version is not the active one/.test(ck.out))return finish(1,"the upload may have reached Cloudflare without leaving evidence (upload-intent.json kept). Do NOT upload again: check the version list and tell ChatGPT");
+      try{unlinkSync(intent);}catch{}
+      return finish(1,"upload did not complete; production traffic was not changed by this step");}
+    try{unlinkSync(intent);}catch{}
     up=JSON.parse(readFileSync(join(process.cwd(),EVID),"utf8"));stage("version uploaded, NOT live",true,"version "+up.versionId);
   }else say("Resuming: an upload from this folder exists (version "+up.versionId+"); skipping the steps before it.");
   if(!existsSync(before2)||!existsSync(join(before,".salt")))return finish(1,"the before and before2 snapshot folders of this cutover are missing; do not continue, tell ChatGPT");
+  // the launcher's own approval gate cannot be skipped by resuming: it is bypassed only when THIS launcher recorded both the approval and the upload of this very version
+  if(!(recorded("owner approval phrase typed")&&recorded("version uploaded, NOT live",up.versionId))){
+    say("\nThis upload evidence was not created by this launcher's own approved run, so the approval phrase is required again before anything is activated.");
+    if(!(await confirm("APPROVED "+WORKER+" "+got.bundle.slice(0,8))))return finish(1,"approval phrase not typed; nothing was changed");
+    stage("owner approval phrase typed (resume)",true,"");}
   // 4. activation (separate stage; deploy-inherit re-verifies everything against the upload evidence and asks its own DEPLOY confirmation)
   const dep=node("deploy-inherit.mjs",[ACCT,WORKER,BUNDLE,join(before2,"settings.json")]);   // read-only state read
   const activeNow=(/active deployment:\s*([0-9a-f-]{36})/.exec(dep.out)||[])[1];
