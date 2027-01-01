@@ -1,0 +1,62 @@
+{
+ "database": "quorum-ai-research-db",
+ "queried_utc": "2026-12-29T06:2x",
+ "read_only": true,
+ "objects": [
+  {
+   "type": "index",
+   "name": "rl_exp_claims_key",
+   "sql": "CREATE INDEX rl_exp_claims_key ON rl_exp_claims(exp_key, seq)"
+  },
+  {
+   "type": "index",
+   "name": "rl_identity_fp",
+   "sql": "CREATE INDEX rl_identity_fp ON rl_identity(fp_version, semantic_fp)"
+  },
+  {
+   "type": "table",
+   "name": "rl_exp_claims",
+   "sql": "CREATE TABLE rl_exp_claims(\n  seq INTEGER PRIMARY KEY AUTOINCREMENT, exp_key TEXT NOT NULL, token TEXT NOT NULL UNIQUE, phase TEXT NOT NULL, engine TEXT NOT NULL,\n  artifact_id TEXT NOT NULL, at INTEGER NOT NULL)"
+  },
+  {
+   "type": "table",
+   "name": "rl_identity",
+   "sql": "CREATE TABLE rl_identity(\n  seq INTEGER PRIMARY KEY AUTOINCREMENT, artifact_id TEXT NOT NULL UNIQUE, engine TEXT NOT NULL, fp_version TEXT NOT NULL,\n  semantic_fp TEXT, source_sha256 TEXT NOT NULL, lineage_root TEXT NOT NULL, relation TEXT NOT NULL, linked_to TEXT, at INTEGER NOT NULL)"
+  },
+  {
+   "type": "table",
+   "name": "rl_reservations",
+   "sql": "CREATE TABLE rl_reservations(\n  seq INTEGER PRIMARY KEY AUTOINCREMENT, token TEXT NOT NULL UNIQUE, engine TEXT NOT NULL, artifact_id TEXT NOT NULL, lineage_root TEXT NOT NULL,\n  symbol TEXT NOT NULL, provider TEXT NOT NULL, timeframe INTEGER NOT NULL, start_ts INTEGER NOT NULL, end_ts INTEGER NOT NULL, at INTEGER NOT NULL)"
+  },
+  {
+   "type": "trigger",
+   "name": "rl_exp_claims_no_delete",
+   "sql": "CREATE TRIGGER rl_exp_claims_no_delete BEFORE DELETE ON rl_exp_claims BEGIN SELECT RAISE(ABORT,'research evidence is append-only'); END"
+  },
+  {
+   "type": "trigger",
+   "name": "rl_exp_claims_no_update",
+   "sql": "CREATE TRIGGER rl_exp_claims_no_update BEFORE UPDATE ON rl_exp_claims BEGIN SELECT RAISE(ABORT,'research evidence is append-only'); END"
+  },
+  {
+   "type": "trigger",
+   "name": "rl_identity_no_delete",
+   "sql": "CREATE TRIGGER rl_identity_no_delete BEFORE DELETE ON rl_identity BEGIN SELECT RAISE(ABORT,'research evidence is append-only'); END"
+  },
+  {
+   "type": "trigger",
+   "name": "rl_identity_no_update",
+   "sql": "CREATE TRIGGER rl_identity_no_update BEFORE UPDATE ON rl_identity BEGIN SELECT RAISE(ABORT,'research evidence is append-only'); END"
+  },
+  {
+   "type": "trigger",
+   "name": "rl_reservations_no_delete",
+   "sql": "CREATE TRIGGER rl_reservations_no_delete BEFORE DELETE ON rl_reservations BEGIN SELECT RAISE(ABORT,'research evidence is append-only'); END"
+  },
+  {
+   "type": "trigger",
+   "name": "rl_reservations_no_update",
+   "sql": "CREATE TRIGGER rl_reservations_no_update BEFORE UPDATE ON rl_reservations BEGIN SELECT RAISE(ABORT,'research evidence is append-only'); END"
+  }
+ ]
+}

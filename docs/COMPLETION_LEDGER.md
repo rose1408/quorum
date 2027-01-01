@@ -956,3 +956,38 @@ Existing market-data collection and Worker paper-observation schedules are uncha
 
 ## 2026-12-29 checkpoint 7: independent code review corrections (findings 1-7)
 Exact files and regression evidence are in `docs/REVIEW_FINDINGS_2026-12-29.md`. Commit 36618ed on `batch7/eligibility-withdrawal`. Reconciliation with #109/#112 and full CI remain pending their merge.
+
+## 2026-12-29 checkpoint 8: final-1 release evidence and cutover package (docs only)
+Public main `3d425b5`; private build `c477d1b`; bundle `96996b39…e987`; manifest pin `9b8890c3…7602`. Evidence: `docs/RELEASE_EVIDENCE_final-1.md`. Procedures: `docs/FINAL_CUTOVER_PACKAGE.md`, `docs/PROPRIETARY_REMOVAL_APPROVAL_PACKAGE.md`.
+
+| Item | Status |
+|---|---|
+| Post-merge regression on `3d425b5` (Python 1003 OK / JS 447) | VERIFIED (build workspace) |
+| Real workerd, Windows, Wrangler 4.177.0: 24 passed, 0 failed | VERIFIED (owner-executed) |
+| Isolated upload rehearsal: remote SHA-256 equals local, 11 ms startup, temporary Worker deleted and absence verified | VERIFIED (owner, ChatGPT) |
+| Production `43b343b6-…` unchanged, 100% traffic | VERIFIED (ChatGPT) |
+| Rollback rehearsal (isolated) | VERIFIED |
+| Production rollback scope, configuration-preserving deployment method, migration verification, credential and $0 billing checklist, dashboard acceptance, 7-day trial (20% billing tolerance) and 14-day acceptance | PREPARED, NOT EXECUTED |
+| Proprietary removal approval package | PREPARED, NOT EXECUTED |
+| Governance migration, deployment, credentials, schedule, trial, authenticated dashboard check, 14-day acceptance | OWNER-ONLY, NOT DONE |
+| Gates (G1 migration and deployment, G2 post-deployment acceptance, G3 trial GO, G4 trial acceptance, G5 14-day acceptance, G6 removal) | defined in `FINAL_CUTOVER_PACKAGE.md` section 0; none satisfied yet |
+| Seven-day trial authorization request | PREPARED (`TRIAL_AUTHORIZATION_REQUEST.md`); trial NOT approved, NOT started |
+| Production recommendation | NO-GO until G1 prerequisites are met |
+
+## 2026-12-29 checkpoint 9: governance migration resolved, deployment method decided, readiness classification
+Production inspected read-only (2026-12-29): none of `rl_identity`, `rl_reservations`, `rl_exp_claims` exists. Defect found and fixed in PR #115: `cloud/governance-schema.sql` created only `rl_identity` and its index (no append-only triggers, no runner tables), contradicting the Python ledger and the governance map. Governance map corrected (UNMIGRATED refuses promotion; qp-3 section added). Bundle and manifest unchanged (the SQL is not bundled).
+
+| Item | Classification |
+|---|---|
+| Release identity final-1 (bundle `96996b39…e987`, manifest `9b8890c3…7602`, public `3d425b5`, private build `c477d1b`) | VERIFIED COMPLETE (hashes also checked by ChatGPT) |
+| Regression and runtime: Python 1003, JS 447, private 53 / 22, Node runtime 33, Windows workerd 24/0 | VERIFIED COMPLETE (re-executed 2026-12-29 in the build workspace; workerd and upload rehearsal executed by the owner) |
+| Seven review corrections, frozen semantics, qp-3, notification eligibility and withdrawal, data-rights guard, drain runner, read-budget protections, dashboard unavailable-data handling | VERIFIED COMPLETE (covered by the full suites above) |
+| Governance migration SQL (complete additive set), isolated migration, interruption, idempotency, fail-closed tests | VERIFIED COMPLETE in isolation and on a throwaway real D1 database (14 objects, idempotent, triggers fire, old rows intact; database deleted); PR #115 awaiting merge. Wrangler `d1 execute --file` path and production application: AWAITING OWNER AUTHORIZATION (T1, G1) |
+| Configuration-preserving deployment method | IMPLEMENTED BUT UNVERIFIED (script tested against a local mock only; Cloudflare behaviour proven only by test T1 and the before/after snapshot) |
+| Rollback and recovery procedure (version, configuration, database, schema kept distinct; Time Travel limits documented) | PARTIAL: documented; version rollback and snapshot comparison are not rehearsed on Cloudflare (owner T1 covers the snapshot and upload path) |
+| Production snapshot of bindings, secrets (names), cron, routes, Access | MISSING (needs owner checkpoint 1; the connector cannot read them) |
+| Authenticated dashboard acceptance | AWAITING OWNER AUTHORIZATION (after deployment) |
+| Credentials, $0 billing evidence, private runner activation, 7-day trial | AWAITING OWNER AUTHORIZATION |
+| 14-day operational acceptance | AWAITING GENUINE OBSERVATION |
+| Gold parity, calendar evidence, terminal evidence re-recording | EXTERNALLY BLOCKED |
+| Proprietary source removal | AWAITING OWNER AUTHORIZATION (prepared, not executed) |

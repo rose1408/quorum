@@ -15,3 +15,6 @@ Provider 429/outage -> cooldown and backoff; D1 quota -> reads are budgeted and 
 Original uploads are immutable; a challenger is a new artifact with lineage; a renamed duplicate shares the original's lineage, rejections and holdout use; no strategy semantic change is activated without evidence, comparison and your approval (docs/SEMANTIC_CHANGE_REGISTER.md).
 
 ## Maintenance (see MAINTENANCE_CHECKLIST.md)
+
+## Final release (final-1)
+The release is one gated single-file bundle plus a private package; see RELEASE_EVIDENCE_final-1.md. Cutover, rollback, migration order, billing safeguards and the trial are in FINAL_CUTOVER_PACKAGE.md. Governance reports UNMIGRATED until the additive schema is applied (promotion refused, collection unaffected). The runner dashboard state is the first thing to read each day: a silent schedule is never healthy, and unavailable data is shown as unavailable, not zero. Notifications are limited to DEMO_REVIEW_ELIGIBLE and CRITICAL_RESEARCH_BLOCKER.
