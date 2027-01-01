@@ -10,7 +10,7 @@ import {fileURLToPath} from "node:url";
 import {randomUUID} from "node:crypto";
 
 const TOOLS=join(dirname(fileURLToPath(import.meta.url)),"..","docs","owner-tools");
-const ACCT="b".repeat(32),W="quorum-t1c-test",DB="quorum-t1c-test-db",TOKEN="tok-TOPSECRET-t1c-999",PROD="43b343b6-dd9e-4c16-a169-25a7a839e200";
+const ACCT="b".repeat(32),W="quorum-t1c-test",DB="quorum-t1c-test-db",TOKEN="tok-TOPSECRET-t1c",PROD="43b343b6-dd9e-4c16-a169-25a7a839e200";
 const PROT=["fd1c8249-14f6-4782-87ab-01621c40c6e7","30ae81ab-b3e4-4495-886b-4940079ba778","3b21620c-a575-4820-a8c1-f1d271a095c5","f1aabc02-5767-4b88-be14-25677092e369","2efc1b10-91b4-486a-abbc-2f878fcd8ab2"];
 const FRESH=n=>n;const RUN=`RUN T1C ${W} ${DB}\n`;
 
