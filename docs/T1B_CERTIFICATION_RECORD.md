@@ -28,3 +28,6 @@ Reading (INFERRED, not shown by any SQL text): the 11 new objects need 8 to 10 p
 
 ## Decision needed (not taken by Claude)
 Criteria 6 and 9 are not met by the archive. Options for ChatGPT and the owner: (A) record an explicit waiver for 6 and 9, citing T1 observations and the tool's bounded polling (mock-tested; production rollback uses it and is verified afterwards), accepting they remain owner-reported; or (B) repeat on new throwaway resources (second cycle, and one rollback with cron drift present). Until the decision, formal T1B certification stays NOT DECLARED and G1 stays NO-GO.
+
+## PR review note (2027-01-01)
+PR #117 was retargeted to `main` with owner authorization. Its diff (43 files) was checked: documentation, owner tools, evidence files, two test files and `tools/runner_init_delta.py`. It contains no change to `quorum/`, `cloud/` runtime code, workflows, or the final-1 bundle and manifest. `docs/owner-tools/t1/governance-schema.sql` is byte-identical to `cloud/governance-schema.sql` on `main`. Retargeting alone does not trigger the CI workflows, so this commit exists to start them. #117 contains #114's commits; it must be revalidated against `main` after #114 is merged.
