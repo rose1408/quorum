@@ -1,0 +1,61 @@
+# TEMPORARY, ONE-OFF, READ-ONLY. Owner-authorized 2027-01-01 (Manila) to compare the repository secret CF_API_TOKEN with the token identifier seen in the
+# Cloudflare audit events of 2026-12-29. It prints ONLY: which verify endpoint answered, the token's 32-hex identifier, its status, and whether the identifier
+# equals the audit identifier. It never prints the token, the account id, or any response body. It is removed (PR closed unmerged, branch deleted) after the run.
+name: token-identity-check
+on:
+  pull_request:
+    types: [opened]
+    paths: [".github/workflows/token-identity-check.yml"]
+permissions: {}
+jobs:
+  identity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Verify the token and print its identifier only
+        env:
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, urllib.request, urllib.error
+          EXPECTED = "83a6db0f1309217ad5a2e8fd540efe4e"
+          tok = os.environ.get("CF_API_TOKEN", "")
+          acct = os.environ.get("CF_ACCOUNT_ID", "")
+          print("secret CF_API_TOKEN present:", bool(tok))
+          if not tok:
+              raise SystemExit(0)
+          def verify(url):
+              req = urllib.request.Request(url, headers={"Authorization": "Bearer " + tok})
+              try:
+                  with urllib.request.urlopen(req, timeout=20) as r:
+                      return r.status, json.loads(r.read().decode("utf-8", "replace"))
+              except urllib.error.HTTPError as e:
+                  try:
+                      return e.code, json.loads(e.read().decode("utf-8", "replace"))
+                  except Exception:
+                      return e.code, {}
+              except Exception:
+                  return 0, {}
+          urls = [("user", "https://api.cloudflare.com/client/v4/user/tokens/verify")]
+          if re.fullmatch(r"[0-9a-f]{32}", acct):
+              urls.append(("account", "https://api.cloudflare.com/client/v4/accounts/" + acct + "/tokens/verify"))
+          found = False
+          for name, url in urls:
+              code, body = verify(url)
+              res = body.get("result") if isinstance(body, dict) else None
+              tid = res.get("id") if isinstance(res, dict) else None
+              status = res.get("status") if isinstance(res, dict) else None
+              if code == 200 and isinstance(tid, str) and re.fullmatch(r"[0-9a-f]{32}", tid):
+                  print("endpoint:", name)
+                  print("token identifier:", tid)
+                  print("status:", status if status in ("active", "disabled", "expired") else "other")
+                  print("matches the audit identifier 83a6db0f...efe4e:", tid == EXPECTED)
+                  found = True
+                  break
+              errs = body.get("errors") if isinstance(body, dict) else None
+              codes = [e.get("code") for e in errs if isinstance(e, dict) and isinstance(e.get("code"), int)] if isinstance(errs, list) else []
+              print("endpoint:", name, "-> HTTP", code, "error codes:", codes)
+          if not found:
+              print("identifier not obtainable with this token through the verify endpoints")
+          PY
