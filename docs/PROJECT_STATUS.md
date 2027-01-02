@@ -323,3 +323,9 @@ See docs/COMPLETION_LEDGER.md (last section): Premium Fusion M5 round died on a 
   zones and the last 7 candles in `quorum_vta_state` key "fvg" (one small state row read and written per new M5 candle).
 - Checked locally against the Python study on the owner's gold history: every JS signal matched the study's time and side.
   Tests: `cloud/fvg-choch.test.mjs`. Matching Pine v6 script given to the owner for manual backtests (not stored here).
+
+## 2027-01-01 — G1 readiness (advisory; production unchanged)
+- Merged to `main`: #114 (`fa41ebdd`), #117 (`85005eeb`), #118 (`5a72bd23`). T1, T1B and T1C rehearsals complete (T1C 20/20, archive independently reviewed); ChatGPT issued the deployment-method certification. Final-1 bundle and manifest unchanged; production still on Worker version `43b343b6…`; governance migration verify-only (14 objects present, tables empty, protected counts unchanged); trading disabled; private runner inactive.
+- Wrangler 4.177.0 returned Cloudflare errors 6003, 6111 and 10000 on the owner's machine. Replaced by `docs/owner-tools/preflight.mjs` (direct HTTPS API, hidden token prompt, read-only, fail-closed, sanitized evidence); diagnosis and instructions in `docs/PREFLIGHT.md`; tests in `cloud/preflight.test.mjs` (mock API, no network).
+- Governance incident remains open: token `83a6db0f…` versus the repository secret `CF_API_TOKEN` is unverified (secret metadata not reachable from the assistant's session; Cloudflare token lookups returned 404 and 403 for ChatGPT). Risk assessment is in `docs/G1_GO_NO_GO_REPORT.md` section 5a.
+

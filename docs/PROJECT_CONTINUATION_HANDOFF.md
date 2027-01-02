@@ -175,3 +175,7 @@ VTA paper tests added (see docs/PROJECT_STATUS.md, 2026-12-22). Owner steps: app
 Candlestick and SMC reference added (`docs/CANDLESTICK_SMC_PLAYBOOK.md`) at the owner's request, for manual setups. About 30
 infographic setups were tested on local data and rejected; the owner's H1 FVG -> M5 CHoCH + engulfing method is the closest
 candidate (gold only, weak against placebo). Five live-only paper tests keep running; none has traded yet over the holidays.
+
+## Handoff 2027-01-01: where G1 stands
+Read `docs/G1_GO_NO_GO_REPORT.md` first (decision, prerequisites, exact cutover approval text, G2 to G6 steps, incident assessment), then `docs/OWNER_ACTION_PACKAGE.md` and `docs/PREFLIGHT.md`. The day-of checks are now one command (`docs/owner-tools/preflight.mjs`). Nothing in G1 to G6 has been executed against production; deployment needs ChatGPT's G1 go and the owner's written approval of the exact text, and is done with `deploy-inherit.mjs` on the owner's computer. Do not rebuild final-1, do not reapply governance SQL, do not activate the private runner before G3 authorization.
+
